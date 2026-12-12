@@ -28,6 +28,13 @@ DEFAULTS: dict[str, Any] = {
         # across tasks, so <year>_<pair> plus the participant identifies a signer.
         "signer_pattern": r"^(?P<session>CFINSL\d{4}_\d{3})",
         "signer_map": None,
+        # IMDI metadata beside an EAF (<session>.imdi) names each signer <pair>_<participant>;
+        # that name, with this prefix, is the signer ID when no signer map entry applies.
+        # Files of a session besides those its EAF links: <stem><suffix>.<ext>, e.g. the
+        # CFinSL camera files <stem>_CAM2_0.mp4 and the previews <stem>_CAM1_0_small.mp4.
+        "session_video_suffix": r"(_CAM\d+_\d+(_small)?)?",
+        "imdi_signer_pattern": r"^(?P<pair>\d+)_(?P<participant>\d+)$",
+        "imdi_signer_prefix": "cfinsl-",
         # Use the tier's PARTICIPANT attribute as the signer ID when it holds a signer code
         # (not a placeholder such as "P1"); a camera file whose name contains that code is
         # taken as the signer's own view.
@@ -37,9 +44,30 @@ DEFAULTS: dict[str, Any] = {
         # Two hand annotations with the same gloss are one two-handed token when they
         # overlap by at least this share of the shorter one.
         "merge_min_overlap": 0.5,
-        # Rules that pick the camera view per participant when an EAF links several videos:
-        # [{"pattern": "<regex on file name>", "participant": 1, "view": "front", "crop": null}]
-        "camera_views": [],
+        # Rules that pick the camera view per participant when a session has several videos,
+        # tried in order; the first rule matching exactly one candidate wins. CFinSL records
+        # up to six cameras: CAM2 and CAM4 film participant 1 from the front (CAM4 closer),
+        # CAM3 and CAM5 participant 2, CAM1 is a wide shot of both (participant 1 on the
+        # left) and CAM6 another angle. Established by correlating hand height in each
+        # camera with each participant's annotated signing (sessions 2014_011, 2015_023).
+        "camera_views": [
+            {"pattern": r"_CAM2_\d+\.\w+$", "participant": 1, "view": "front", "crop": None},
+            {"pattern": r"_CAM3_\d+\.\w+$", "participant": 2, "view": "front", "crop": None},
+            {"pattern": r"_CAM4_\d+\.\w+$", "participant": 1, "view": "front-close", "crop": None},
+            {"pattern": r"_CAM5_\d+\.\w+$", "participant": 2, "view": "front-close", "crop": None},
+            {
+                "pattern": r"_CAM1_\d+\.\w+$",
+                "participant": 1,
+                "view": "wide-left",
+                "crop": [0.0, 0.0, 0.5, 1.0],
+            },
+            {
+                "pattern": r"_CAM1_\d+\.\w+$",
+                "participant": 2,
+                "view": "wide-right",
+                "crop": [0.5, 0.0, 1.0, 1.0],
+            },
+        ],
         # When a single video shows both signers: participant 1 sits on the left.
         "joint_view_crops": {"1": [0.0, 0.0, 0.5, 1.0], "2": [0.5, 0.0, 1.0, 1.0]},
         "privacy_notice_url": None,
