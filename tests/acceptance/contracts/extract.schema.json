@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "finsl.extract/1",
+  "title": "Summary printed by `finsl landmarks extract` (FR-DAT-05)",
+  "type": "object",
+  "required": ["schema", "videos_total", "extracted", "cached", "failed"],
+  "properties": {
+    "schema": {"const": "finsl.extract/1"},
+    "videos_total": {"type": "integer", "minimum": 0},
+    "extracted": {"type": "integer", "minimum": 0},
+    "cached": {"type": "integer", "minimum": 0},
+    "failed": {"type": "integer", "minimum": 0}
+  }
+}
