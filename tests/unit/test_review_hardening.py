@@ -1,0 +1,344 @@
+"""Regression tests for the adversarial review of the M0 code: each test pins one finding."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from finsl.cli import main
+from finsl.data.folds import assign_folds
+from finsl.data.manifest import merge_source, read_manifest
+from finsl.errors import DataFormatError, InputMissingError
+from finsl.phase0.checks import check_hardware, check_transfer
+from finsl.phase0.gate import gate_m0
+from finsl.phase0.hardware import benchmark, read_evidence
+
+from .conftest import PRIVACY, write_eaf, write_video
+
+CFG = {
+    "checks": {
+        "min_candidate_signs": 30,
+        "min_hands_detected_share": 0.8,
+        "min_landmark_coverage": 0.95,
+        "min_fps": 20.0,
+        "max_response_ms_p95": 1000.0,
+    },
+    "audit": {"min_tokens": 20, "min_signers": 5},
+}
+
+
+def _report(reports: Path, check: str, thresholds: dict[str, Any], **extra: Any) -> None:
+    body = {
+        "schema": "finsl.check/1",
+        "check": check,
+        "status": "pass",
+        "decision": "ok",
+        "pending_on": None,
+        "metrics": {"candidate_signs": 30} if check == "data-audit" else {},
+        "thresholds": thresholds,
+        "inputs": extra.get("inputs", {}),
+        "code_version": "test",
+        "generated_at": "2026-01-01T00:00:00Z",
+    }
+    reports.mkdir(parents=True, exist_ok=True)
+    (reports / f"{check}.json").write_text(json.dumps(body), encoding="utf-8")
+
+
+def _all_pass(reports: Path) -> None:
+    from finsl.phase0.gate import required_thresholds
+
+    for check, t in required_thresholds(CFG).items():
+        if check == "data-audit":
+            _report(
+                reports,
+                check,
+                {"min_candidate_signs": 30},
+                inputs={"audit_thresholds": {"min_tokens": 20, "min_signers": 5}},
+            )
+        else:
+            _report(reports, check, dict(t))
+    _report(reports, "landmark-compat", {})
+
+
+def _gate(reports: Path) -> dict[str, Any]:
+    from finsl.phase0.gate import required_thresholds
+
+    return gate_m0(reports, 30, required_thresholds(CFG))
+
+
+# Finding 1: lowered thresholds cannot pass the gate.
+def test_gate_passes_with_configured_thresholds(tmp_path: Path) -> None:
+    _all_pass(tmp_path)
+    assert _gate(tmp_path)["status"] == "pass"
+
+
+@pytest.mark.parametrize(
+    ("check", "thresholds", "inputs"),
+    [
+        ("landmark-quality", {"min_hands_detected_share": 0.1}, {}),
+        ("landmark-quality", {"min_landmark_coverage": 0.1}, {}),
+        ("hardware-benchmark", {"min_fps": 5, "max_response_ms_p95": 1000}, {}),
+        ("hardware-benchmark", {"min_fps": 20, "max_response_ms_p95": 5000}, {}),
+        ("data-audit", {"min_candidate_signs": 2}, {}),
+        (
+            "data-audit",
+            {"min_candidate_signs": 30},
+            {"audit_thresholds": {"min_tokens": 1, "min_signers": 1}},
+        ),
+    ],
+)
+def test_gate_blocks_weakened_thresholds(
+    tmp_path: Path, check: str, thresholds: dict[str, Any], inputs: dict[str, Any]
+) -> None:
+    _all_pass(tmp_path)
+    _report(tmp_path, check, thresholds, inputs=inputs)
+    g = _gate(tmp_path)
+    assert g["status"] == "blocked" and g["checks"][check] == "blocked"
+    assert any("weaker" in p for p in g["pending_on"])
+
+
+# Finding 3: folds never forget a signer.
+def test_folds_keep_signers_absent_from_the_manifest() -> None:
+    rows = [{"source": "cfinsl-p2", "signer_id": "B"}]
+    folds = assign_folds(rows, {"A": 3})
+    assert folds == {"A": 3, "B": 0}
+
+
+# Finding 4: clip_id collisions are errors, not silent overwrites.
+def test_merge_rejects_duplicate_clip_ids() -> None:
+    row = {"clip_id": "x", "source": "cfinsl-p1"}
+    with pytest.raises(DataFormatError):
+        merge_source([], [row, dict(row)], {"cfinsl-p1"})
+    with pytest.raises(DataFormatError):
+        merge_source([{"clip_id": "x", "source": "signbank"}], [row], {"cfinsl-p1"})
+    assert merge_source([row], [row], {"cfinsl-p1"}) == [row]  # re-import replaces
+
+
+def _signbank(tmp_path: Path, videos: str) -> tuple[int, Path]:
+    src = tmp_path / "sb"
+    src.mkdir(exist_ok=True)
+    (src / "export.csv").write_text(
+        f'Signbank ID,Annotation ID Gloss,Finnish,Video\n1,TALO,talo,"{videos}"\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "root"
+    rc = main(["import", "signbank", "--source", str(src), "--out", str(out)])
+    return rc, out
+
+
+def test_signbank_same_basename_in_two_folders(tmp_path: Path) -> None:
+    for d in ("a", "b"):
+        write_video(tmp_path / "sb" / d / "talo.mp4", frames=5)
+    rc, out = _signbank(tmp_path, "a/talo.mp4;b/talo.mp4")
+    assert rc == 0
+    rows = read_manifest(out / "manifest.jsonl")
+    assert sorted(r["video_path"] for r in rows) == ["a/talo.mp4", "b/talo.mp4"]
+    assert len({r["clip_id"] for r in rows}) == 2
+
+
+# Finding 6: export paths cannot reach outside the export folder.
+@pytest.mark.parametrize("bad", ["../secret.mp4", "/etc/passwd", "C:/x.mp4", "a/../../x.mp4"])
+def test_signbank_rejects_unsafe_video_paths(tmp_path: Path, bad: str) -> None:
+    rc, out = _signbank(tmp_path, bad)
+    assert rc == 0
+    report = json.loads((out / "import_report_signbank.json").read_text())
+    assert read_manifest(out / "manifest.jsonl") == []
+    assert "unsafe video path" in json.dumps(report["entries_invalid"])
+
+
+def test_video_resolver_refuses_paths_outside_the_root(tmp_path: Path) -> None:
+    from finsl.cli import _video_resolver
+
+    (tmp_path / "sources.json").write_text(
+        json.dumps({"schema": "finsl.sources/1", "sources": {"signbank": {"video_root": "v"}}})
+    )
+    resolve = _video_resolver(tmp_path / "manifest.jsonl", [])
+    with pytest.raises(DataFormatError):
+        resolve({"source": "signbank", "clip_id": "c", "video_path": "../../etc/passwd"})
+
+
+# Finding 7: hardware evidence is validated, never trusted by truthiness.
+def _evidence(**over: Any) -> dict[str, Any]:
+    ev: dict[str, Any] = {
+        "machine": {
+            "meets_minimum": True,
+            "physical_cores": 4,
+            "ram_gb": 8.0,
+            "instruction_set": "x86-64-avx2",
+        },
+        "benchmark": {"fps_sustained": 30.0, "frame_ms_p95": 40.0},
+        "attested_not_above_minimum_class": True,
+    }
+    ev.update(over)
+    return ev
+
+
+def test_valid_evidence_passes() -> None:
+    spec, bench, attested = read_evidence(_evidence(), "ev")
+    assert check_hardware(spec, bench, attested, 20, 1000).status == "pass"
+
+
+@pytest.mark.parametrize("value", ["no", "yes", 1, None])
+def test_attestation_must_be_literally_true(value: Any) -> None:
+    spec, bench, attested = read_evidence(_evidence(attested_not_above_minimum_class=value), "ev")
+    assert attested is False
+    assert check_hardware(spec, bench, attested, 20, 1000).status == "blocked"
+
+
+def test_declared_minimum_is_recomputed() -> None:
+    ev = _evidence()
+    ev["machine"]["physical_cores"] = 2
+    spec, bench, attested = read_evidence(ev, "ev")
+    assert spec["meets_minimum"] is False
+    assert check_hardware(spec, bench, attested, 20, 1000).status == "blocked"
+
+
+@pytest.mark.parametrize(
+    "ev",
+    [
+        [],
+        {"machine": {}, "benchmark": None},
+        {"machine": {"meets_minimum": "no"}, "benchmark": {"fps_sustained": 1, "frame_ms_p95": 1}},
+        {"machine": {"meets_minimum": True}, "benchmark": {"fps_sustained": "fast"}},
+    ],
+)
+def test_malformed_evidence_is_a_data_error(ev: Any) -> None:
+    with pytest.raises(DataFormatError):
+        read_evidence(ev, "ev")
+
+
+# Finding 9: typed errors instead of crashes.
+def test_benchmark_with_too_few_frames_is_missing_input() -> None:
+    frames = [(i * 40, np.zeros((4, 4, 3), np.uint8)) for i in range(5)]
+    with pytest.raises(InputMissingError):
+        benchmark(object(), frames)
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [
+        [],
+        [{"vocabulary_size": 30, "pretrained": True, "top5_folds": []}],
+        [{"vocabulary_size": 30, "pretrained": True}],
+        [{"vocabulary_size": 30, "pretrained": "yes", "top5_folds": [0.9]}],
+        [{"vocabulary_size": 30, "pretrained": True, "top5_folds": [93]}],
+    ],
+)
+def test_malformed_cv_results_are_data_errors(tmp_path: Path, runs: list[Any]) -> None:
+    p = tmp_path / "cv.json"
+    p.write_text(json.dumps({"schema": "finsl.cv-results/1", "runs": runs}))
+    with pytest.raises(DataFormatError):
+        check_transfer(p, 0.9, 30)
+
+
+# Findings 5, 8, 11, 14: CFinSL importer details.
+def _import(eaf_dir: Path, video_dir: Path, out: Path) -> dict[str, Any]:
+    rc = main(
+        [
+            "import",
+            "cfinsl",
+            "--eaf",
+            str(eaf_dir),
+            "--video",
+            str(video_dir),
+            "--out",
+            str(out),
+            "--privacy-notice",
+            PRIVACY,
+        ]
+    )
+    assert rc == 0
+    return json.loads((out / "import_report.json").read_text())
+
+
+def test_stem_match_needs_a_delimiter(tmp_path: Path) -> None:
+    write_eaf(
+        tmp_path / "eaf" / "CFINSL2014_011_1.eaf", [("ID_1_oik", 100, 400, "TALO", None, None)]
+    )
+    write_video(tmp_path / "v" / "CFINSL2014_011_1.mp4", frames=20)
+    write_video(tmp_path / "v" / "CFINSL2014_011_10.mp4", frames=20)
+    _import(tmp_path / "eaf", tmp_path / "v", tmp_path / "out")
+    rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
+    assert [r["video_path"] for r in rows] == ["CFINSL2014_011_1.mp4"]
+
+
+def test_time_origin_comes_from_the_matched_media(tmp_path: Path) -> None:
+    eaf = write_eaf(
+        tmp_path / "eaf" / "CFINSL2014_011_01.eaf",
+        [
+            ("ID_1_oik", 1000, 1400, "TALO", None, None),
+            ("ID_1_oik", 100, 300, "KOIRA", None, None),  # before the video starts
+        ],
+        media=["other.wav", "CFINSL2014_011_01.mp4"],
+    )
+    xml = eaf.read_text(encoding="utf-8").replace(
+        'RELATIVE_MEDIA_URL="./CFINSL2014_011_01.mp4"',
+        'RELATIVE_MEDIA_URL="./CFINSL2014_011_01.mp4" TIME_ORIGIN="-500"',
+    )
+    eaf.write_text(xml, encoding="utf-8")
+    write_video(tmp_path / "v" / "CFINSL2014_011_01.mp4", frames=50)
+    report = _import(tmp_path / "eaf", tmp_path / "v", tmp_path / "out")
+    rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
+    assert [(r["gloss"], r["start_ms"], r["end_ms"]) for r in rows] == [("TALO", 500, 900)]
+    assert report["tokens_outside_video"] == 1
+
+
+def test_two_handed_merge_ignores_inline_codes(tmp_path: Path) -> None:
+    write_eaf(
+        tmp_path / "eaf" / "CFINSL2014_011_01.eaf",
+        [
+            ("ID_1_oik", 1000, 1500, "TALO", None, None),
+            ("ID_1_vas", 1000, 1500, "TALO@neg", None, None),
+        ],
+        media=["CFINSL2014_011_01.mp4"],
+    )
+    write_video(tmp_path / "v" / "CFINSL2014_011_01.mp4", frames=50)
+    report = _import(tmp_path / "eaf", tmp_path / "v", tmp_path / "out")
+    rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
+    assert report["two_handed_merged"] == 1
+    assert [r["hands"] for r in rows] == ["both"]
+
+
+def test_glosses_are_nfc_normalised(tmp_path: Path) -> None:
+    decomposed = "PA\u0308IVA\u0308"  # PÄIVÄ with combining diaeresis
+    write_eaf(
+        tmp_path / "eaf" / "CFINSL2014_011_01.eaf",
+        [("ID_1_oik", 1000, 1500, decomposed, None, None)],
+        media=["CFINSL2014_011_01.mp4"],
+    )
+    write_video(tmp_path / "v" / "CFINSL2014_011_01.mp4", frames=50)
+    _import(tmp_path / "eaf", tmp_path / "v", tmp_path / "out")
+    rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
+    assert rows[0]["gloss"] == "P\u00c4IV\u00c4"
+
+
+# Finding 14: extraction refuses a video whose content no longer matches the manifest.
+def test_extract_rehashes_the_video(corpus: dict[str, Path], capsys: Any) -> None:
+    _import(corpus["eaf"], corpus["video"], corpus["root"])
+    write_video(corpus["video"] / "CFINSL2014_011_02.mp4", frames=41)  # changed after import
+    capsys.readouterr()
+    rc = main(
+        [
+            "landmarks",
+            "extract",
+            "--manifest",
+            str(corpus["root"] / "manifest.jsonl"),
+            "--cache",
+            str(corpus["root"] / "cache"),
+            "--backend",
+            "synthetic",
+            "--quiet",
+        ]
+    )
+    summary = json.loads(capsys.readouterr().out)
+    assert rc == 1 and summary["failed"] == 2  # both crops of the changed video
+    assert all("differs from the manifest" in f["error"] for f in summary["failures"])
+
+
+def test_uncertain_pointing_is_other() -> None:
+    from finsl.data.glosses import classify
+
+    assert classify("OS:minä", ("@epä",)).category == "other"
+    assert classify("zzz_sa").category == "fingerspelling"

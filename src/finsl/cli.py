@@ -1,0 +1,468 @@
+"""Command-line interface: ``finsl <command>``.
+
+Every command prints one JSON document to standard output (its report) and writes the same
+document to ``--out`` where it has one, so scripts and agents can consume results without
+parsing prose. Diagnostics go to standard error.
+
+Exit codes: 0 success or check passed, 1 check failed, 2 usage or input format error,
+3 required input missing (check blocked).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .config import load_config, override
+from .errors import EXIT_OK, DataFormatError, FinslError, InputMissingError
+from .io_utils import read_json, write_json
+
+
+def _emit(doc: Any, out: Path | None = None) -> None:
+    if out is not None:
+        write_json(out, doc)
+    sys.stdout.write(json.dumps(doc, sort_keys=True, ensure_ascii=False, indent=2) + "\n")
+
+
+def _err(msg: str) -> None:
+    sys.stderr.write(msg + "\n")
+
+
+# ------------------------------------------------------------------------------ import
+
+
+def cmd_import_cfinsl(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from .data import folds as F
+    from .data.cfinsl import CfinslImporter
+    from .data.manifest import (
+        FOLDS_NAME,
+        MANIFEST_NAME,
+        merge_source,
+        read_manifest,
+        record_source,
+        write_manifest,
+    )
+    from .data.signbank import INDEX_NAME
+
+    c = override(
+        cfg["cfinsl"],
+        part=a.part,
+        source_version=a.source_version,
+        licence=a.licence,
+        privacy_notice_url=a.privacy_notice,
+        signer_map=a.signer_map,
+    )
+    root: Path = a.out
+    root.mkdir(parents=True, exist_ok=True)
+    index_path = root / INDEX_NAME
+    index = read_json(index_path) if index_path.is_file() else None
+    importer = CfinslImporter(c, index)
+    rows, report = importer.run(a.eaf, a.video)
+    manifest_path = root / MANIFEST_NAME
+    existing = read_manifest(manifest_path) if manifest_path.is_file() else []
+    merged = merge_source(existing, rows, {importer.source})
+    folds = F.assign_folds(merged, F.load_folds(root / FOLDS_NAME))
+    F.apply_folds(merged, folds)
+    write_manifest(manifest_path, merged)
+    F.write_folds(root / FOLDS_NAME, folds, merged)
+    record_source(
+        root,
+        importer.source,
+        {
+            "video_root": str(a.video.resolve()) if a.video else None,
+            "eaf_root": str(a.eaf.resolve()),
+        },
+    )
+    report["manifest_rows_total"] = len(merged)
+    report["signers"] = len({r["signer_id"] for r in rows})
+    write_json(root / f"import_report_{importer.source}.json", report)
+    _emit(report, root / "import_report.json")
+    return EXIT_OK
+
+
+def cmd_import_signbank(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from .data import folds as F
+    from .data.manifest import (
+        FOLDS_NAME,
+        MANIFEST_NAME,
+        merge_source,
+        read_manifest,
+        record_source,
+        write_manifest,
+    )
+    from .data.signbank import INDEX_NAME, DictionaryImporter
+
+    c = override(
+        cfg["signbank"], source=a.source_name, source_version=a.source_version, licence=a.licence
+    )
+    root: Path = a.out
+    root.mkdir(parents=True, exist_ok=True)
+    importer = DictionaryImporter(c)
+    rows, report, index = importer.run(a.source)
+    manifest_path = root / MANIFEST_NAME
+    existing = read_manifest(manifest_path) if manifest_path.is_file() else []
+    merged = merge_source(existing, rows, {importer.source})
+    folds = F.load_folds(root / FOLDS_NAME)
+    F.apply_folds(merged, folds)
+    write_manifest(manifest_path, merged)
+    if importer.source == "signbank":
+        write_json(root / INDEX_NAME, index)
+    src = a.source.resolve()
+    record_source(root, importer.source, {"video_root": str(src if src.is_dir() else src.parent)})
+    report["manifest_rows_total"] = len(merged)
+    write_json(root / f"import_report_{importer.source}.json", report)
+    _emit(report, root / "import_report.json")
+    return EXIT_OK
+
+
+# --------------------------------------------------------------------------- landmarks
+
+
+def _video_resolver(manifest: Path, overrides: list[str]) -> Any:
+    from .data.manifest import read_sources
+
+    roots = {k: v.get("video_root") for k, v in read_sources(manifest.parent).items()}
+    for item in overrides or []:
+        if "=" not in item:
+            raise FinslError(f"--video-root expects SOURCE=PATH, got {item!r}")
+        k, v = item.split("=", 1)
+        roots[k] = v
+
+    def resolve(row: dict[str, Any]) -> Path | None:
+        vp = row.get("video_path")
+        if not vp:
+            return None
+        p = Path(vp)
+        if p.is_absolute():
+            return p
+        root = roots.get(row["source"])
+        if not root:
+            return None
+        # Lexical check, so a video root that is itself a symlink keeps working.
+        base = Path(os.path.normpath(os.path.abspath(root)))
+        full = Path(os.path.normpath(base / p))
+        if not full.is_relative_to(base):
+            raise DataFormatError(
+                f"{row.get('clip_id')}: video_path {vp!r} points outside the source's video root"
+            )
+        return full
+
+    return resolve
+
+
+def cmd_landmarks_extract(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from .data.manifest import read_manifest
+    from .landmarks.backends import make_backend
+    from .landmarks.cache import extract_units, units_from_manifest
+
+    c = override(cfg["landmarks"], backend=a.backend, model_path=a.model)
+    rows = read_manifest(a.manifest)
+    if a.source:
+        rows = [r for r in rows if r["source"] in set(a.source)]
+    units, no_video = units_from_manifest(rows, _video_resolver(a.manifest, a.video_root))
+    if a.limit:
+        units = units[: a.limit]
+    backend = make_backend(c)
+    summary = extract_units(
+        units, a.cache, backend, force=a.force, progress=None if a.quiet else _err
+    )
+    summary["skipped_no_video"] = no_video
+    _emit(summary, a.out)
+    return EXIT_OK if summary["failed"] == 0 else 1
+
+
+def cmd_landmarks_fetch_model(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from .landmarks.backends import HOLISTIC_MODEL_SHA256, fetch_model
+
+    path = fetch_model(a.dest)
+    _emit({"model_path": str(path), "sha256": HOLISTIC_MODEL_SHA256})
+    return EXIT_OK
+
+
+# ------------------------------------------------------------------------------- audit
+
+
+def cmd_audit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from .audit import run_audit
+    from .data.manifest import read_manifest
+
+    c = override(cfg["audit"], min_tokens=a.min_tokens, min_signers=a.min_signers)
+    rows = read_manifest(a.manifest)
+    report = run_audit(
+        rows,
+        cache_dir=a.cache,
+        min_tokens=int(c["min_tokens"]),
+        min_signers=int(c["min_signers"]),
+        manifest_path=a.manifest,
+        backend_name=a.backend or str(cfg["landmarks"]["backend"]),
+        video_resolver=_video_resolver(a.manifest, []),
+    )
+    _emit(report, a.out)
+    return EXIT_OK
+
+
+# ------------------------------------------------------------------------------ checks
+
+
+def cmd_check(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from .phase0 import checks as C
+
+    k = cfg["checks"]
+    name = a.check_name
+    if name == "data-audit":
+        res = C.check_data_audit(
+            a.audit,
+            int(override(k, min_candidate_signs=a.min_candidates)["min_candidate_signs"]),
+            {kk: int(v) for kk, v in cfg["audit"].items()},
+        )
+    elif name == "landmark-quality":
+        res = C.check_landmark_quality(
+            a.audit,
+            float(override(k, min_hands_detected_share=a.threshold)["min_hands_detected_share"]),
+            float(k["min_landmark_coverage"]),
+        )
+    elif name == "hardware-benchmark":
+        res = _hardware(a, cfg)
+    elif name == "landmark-compat":
+        res = C.check_landmark_compat(a.reference)
+    elif name == "transfer":
+        res = C.check_transfer(
+            a.results, float(k["transfer_min_top5"]), int(k["min_candidate_signs"])
+        )
+    elif name == "test-signers":
+        res = C.check_test_signers(a.roster, int(k["min_test_signers"]))
+    else:  # pragma: no cover - argparse restricts choices
+        raise FinslError(f"unknown check {name}")
+    doc = res.to_dict()
+    _emit(doc, a.out)
+    return res.exit_code
+
+
+def _hardware(a: argparse.Namespace, cfg: dict[str, Any]) -> Any:
+    from .phase0 import checks as C
+    from .phase0.hardware import benchmark, machine_spec
+
+    k = cfg["checks"]
+    min_fps, max_ms = float(k["min_fps"]), float(k["max_response_ms_p95"])
+    if a.evidence is not None:
+        from .phase0.hardware import read_evidence
+
+        spec, bench, attested = read_evidence(read_json(a.evidence), str(a.evidence))
+        return C.check_hardware(spec, bench, attested, min_fps, max_ms, a.evidence)
+    if a.video is None and a.camera is None:
+        return C.check_hardware(None, None, False, min_fps, max_ms)
+    from .landmarks.backends import make_backend
+
+    backend = make_backend(override(cfg["landmarks"], backend=a.backend, model_path=a.model))
+    frames = _benchmark_frames(a, int(a.frames or k["benchmark_frames"]))
+    bench = benchmark(backend, frames)
+    spec = machine_spec(backend.version)
+    return C.check_hardware(spec, bench, a.attest_reference_class is True, min_fps, max_ms)
+
+
+def _benchmark_frames(a: argparse.Namespace, n: int) -> list[tuple[int, Any]]:
+    from itertools import islice
+
+    from .landmarks.video import iter_frames
+
+    if a.video is not None:
+        if not a.video.is_file():
+            raise InputMissingError(f"video not found: {a.video}")
+        return list(islice(iter_frames(a.video), n))
+    import time
+
+    import cv2
+
+    cap = cv2.VideoCapture(int(a.camera))
+    if not cap.isOpened():
+        raise InputMissingError(f"camera {a.camera} cannot be opened")
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    cap.set(cv2.CAP_PROP_FPS, 30)
+    out: list[tuple[int, Any]] = []
+    t0 = time.perf_counter()
+    try:
+        while len(out) < n:
+            ok, bgr = cap.read()
+            if not ok:
+                break
+            out.append(
+                (int((time.perf_counter() - t0) * 1000), cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+            )
+    finally:
+        cap.release()
+    return out
+
+
+def cmd_gate(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from .phase0.base import STATUS_EXIT
+    from .phase0.gate import gate_m0, required_thresholds
+
+    doc = gate_m0(a.reports, int(cfg["checks"]["min_candidate_signs"]), required_thresholds(cfg))
+    _emit(doc, a.out)
+    return STATUS_EXIT[doc["status"]]
+
+
+def cmd_schema(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from .schemas_api import SCHEMA_FILES, load_schema
+
+    if a.name is None:
+        _emit(sorted(SCHEMA_FILES))
+    else:
+        _emit(load_schema(a.name))
+    return EXIT_OK
+
+
+# ------------------------------------------------------------------------------ parser
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="finsl", description="FinSL recognition: data tooling and phase 0 checks."
+    )
+    p.add_argument("--version", action="version", version=f"finsl {__version__}")
+    p.add_argument(
+        "--config", type=Path, help="YAML configuration file; command-line flags override it"
+    )
+    sub = p.add_subparsers(dest="command", required=True)
+
+    imp = sub.add_parser("import", help="import a corpus or dictionary into a manifest")
+    isub = imp.add_subparsers(dest="importer", required=True)
+    c = isub.add_parser("cfinsl", help="CFinSL ELAN annotations and video (FR-DAT-01)")
+    c.add_argument(
+        "--eaf", type=Path, required=True, help="directory of .eaf files (searched recursively)"
+    )
+    c.add_argument("--video", type=Path, help="directory of corpus videos (searched recursively)")
+    c.add_argument(
+        "--out", type=Path, required=True, help="data root: manifest.jsonl, folds.json, reports"
+    )
+    c.add_argument("--part", choices=["p1", "p2"])
+    c.add_argument("--source-version")
+    c.add_argument("--licence")
+    c.add_argument(
+        "--privacy-notice", help="URL of the project's published privacy notice (NFR-PRIV-03)"
+    )
+    c.add_argument("--signer-map", help="CSV eaf_stem,participant,signer_id")
+    c.set_defaults(func=cmd_import_cfinsl)
+    s = isub.add_parser(
+        "signbank", help="dictionary export in finsl.dictionary-entry/1 JSON Lines (FR-DAT-02)"
+    )
+    s.add_argument("--source", type=Path, required=True, help="export file (.jsonl)")
+    s.add_argument("--out", type=Path, required=True)
+    s.add_argument("--source-name", choices=["signbank", "suvi", "spot"])
+    s.add_argument("--source-version")
+    s.add_argument("--licence")
+    s.set_defaults(func=cmd_import_signbank)
+
+    lm = sub.add_parser("landmarks", help="landmark extraction and cache (FR-DAT-05)")
+    lsub = lm.add_subparsers(dest="lm_command", required=True)
+    e = lsub.add_parser("extract", help="extract landmarks once per video into the cache")
+    e.add_argument("--manifest", type=Path, required=True)
+    e.add_argument("--cache", type=Path, required=True)
+    e.add_argument("--backend", choices=["mediapipe-holistic", "synthetic"])
+    e.add_argument("--model", help="Holistic Landmarker .task file")
+    e.add_argument(
+        "--video-root",
+        action="append",
+        metavar="SOURCE=PATH",
+        help="override a source's video directory",
+    )
+    e.add_argument("--source", action="append", help="only rows of this source (repeatable)")
+    e.add_argument("--limit", type=int, help="process at most N videos")
+    e.add_argument("--force", action="store_true", help="re-extract cached videos")
+    e.add_argument("--quiet", action="store_true")
+    e.add_argument("--out", type=Path, help="also write the summary here")
+    e.set_defaults(func=cmd_landmarks_extract)
+    fm = lsub.add_parser("fetch-model", help="download the pinned Holistic Landmarker model")
+    fm.add_argument("--dest", type=Path)
+    fm.set_defaults(func=cmd_landmarks_fetch_model)
+
+    au = sub.add_parser("audit", help="data audit report (FR-DAT-03)")
+    au.add_argument("--manifest", type=Path, required=True)
+    au.add_argument("--cache", type=Path)
+    au.add_argument("--out", type=Path)
+    au.add_argument("--min-tokens", type=int)
+    au.add_argument("--min-signers", type=int)
+    au.add_argument(
+        "--backend",
+        choices=["mediapipe-holistic", "synthetic"],
+        help="landmark backend to read from the cache (default: landmarks.backend in the config)",
+    )
+    au.set_defaults(func=cmd_audit)
+
+    ck = sub.add_parser("check", help="run one phase 0 check (PRD 9.3)")
+    csub = ck.add_subparsers(dest="check_name", required=True)
+    for name, helptext in [
+        ("data-audit", "candidate signs and corpus video properties"),
+        ("landmark-quality", "share of token frames with the signing hands detected"),
+        ("hardware-benchmark", "landmark stage speed on the minimum hardware"),
+        ("landmark-compat", "landmark subset shared with the pretraining files"),
+        ("transfer", "cross-validated top-5 against vocabulary size"),
+        ("test-signers", "eligible signers for the live test set"),
+    ]:
+        sp = csub.add_parser(name, help=helptext)
+        sp.add_argument("--out", type=Path, required=True)
+        if name in ("data-audit", "landmark-quality"):
+            sp.add_argument("--audit", type=Path, help="finsl.audit/1 report")
+        if name == "data-audit":
+            sp.add_argument("--min-candidates", type=int)
+        if name == "landmark-quality":
+            sp.add_argument("--threshold", type=float)
+        if name == "hardware-benchmark":
+            sp.add_argument("--video", type=Path, help="video to feed the backend")
+            sp.add_argument("--camera", type=int, help="camera index to feed the backend")
+            sp.add_argument("--frames", type=int)
+            sp.add_argument("--backend", choices=["mediapipe-holistic", "synthetic"])
+            sp.add_argument("--model")
+            sp.add_argument(
+                "--attest-reference-class",
+                action="store_true",
+                help="I confirm this machine does not exceed the minimum CPU class (PRD 7.2)",
+            )
+            sp.add_argument(
+                "--evidence",
+                type=Path,
+                help="re-evaluate a saved benchmark (finsl.check/1 metrics)",
+            )
+        if name == "landmark-compat":
+            sp.add_argument("--reference", type=Path, help="GISLR landmark Parquet file")
+        if name == "transfer":
+            sp.add_argument("--results", type=Path, help="finsl.cv-results/1 document")
+        if name == "test-signers":
+            sp.add_argument("--roster", type=Path, help="finsl.test-signers/1 document")
+        sp.set_defaults(func=cmd_check)
+
+    g = sub.add_parser("gate", help="aggregate the phase 0 reports into a gate decision")
+    g.add_argument("gate_name", choices=["m0"])
+    g.add_argument("--reports", type=Path, required=True)
+    g.add_argument("--out", type=Path, required=True)
+    g.set_defaults(func=cmd_gate)
+
+    sc = sub.add_parser("schema", help="print a packaged JSON Schema, or list them")
+    sc.add_argument("name", nargs="?")
+    sc.set_defaults(func=cmd_schema)
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    a = parser.parse_args(argv)
+    try:
+        cfg = load_config(a.config)
+        return int(a.func(a, cfg))
+    except FinslError as e:
+        _err(f"finsl: error: {e}")
+        return e.exit_code
+    except KeyError as e:
+        _err(f"finsl: error: {e}")
+        return 2
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())
