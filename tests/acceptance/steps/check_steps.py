@@ -44,6 +44,11 @@ def audit_hands_share(ctx: dict, share: float) -> None:
     data = load_json(ctx["audit_path"])
     data["hands_detected_share"]["overall"] = share
     data["hands_detected_share"]["per_signer"] = {s: share for s in data["hands_detected_share"].get("per_signer", {})}
+    # The share stands for a measurement over every eligible token: full landmark coverage.
+    hands = data["hands_detected_share"]
+    hands["coverage"] = 1.0
+    if "tokens_eligible" in hands:
+        hands["tokens_measured"] = hands["tokens_eligible"]
     ctx["audit_path"].write_text(json.dumps(data), encoding="utf-8")
 
 

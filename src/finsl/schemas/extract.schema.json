@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/timotejkov/FinSL-Recognition-System/schemas/extract.schema.json",
+  "title": "finsl.extract/1",
+  "description": "Summary printed by `finsl landmarks extract`.",
+  "type": "object",
+  "required": ["schema", "videos_total", "extracted", "cached", "failed", "skipped_no_video", "backend", "failures"],
+  "properties": {
+    "schema": {"const": "finsl.extract/1"},
+    "videos_total": {"type": "integer", "minimum": 0},
+    "extracted": {"type": "integer", "minimum": 0},
+    "cached": {"type": "integer", "minimum": 0},
+    "failed": {"type": "integer", "minimum": 0},
+    "skipped_no_video": {"type": "integer", "minimum": 0},
+    "backend": {"type": "object", "required": ["name", "version"]},
+    "failures": {"type": "array", "items": {"type": "object", "required": ["video_path", "error"]}}
+  },
+  "additionalProperties": true
+}

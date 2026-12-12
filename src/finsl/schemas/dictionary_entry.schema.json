@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/timotejkov/FinSL-Recognition-System/schemas/dictionary_entry.schema.json",
+  "title": "finsl.dictionary-entry/1",
+  "description": "One line of a dictionary export (Suomen Signbank, Suvi, S-pot) read by `finsl import signbank`.",
+  "type": "object",
+  "required": ["id", "gloss"],
+  "properties": {
+    "id": {"type": "integer", "minimum": 1, "description": "Suomen Signbank gloss ID."},
+    "gloss": {"type": "string", "minLength": 1},
+    "lexicon": {"type": "string"},
+    "language": {"type": "string", "description": "ISO 639-3 code; fse is FinSL, fss is Finland-Swedish Sign Language."},
+    "fi": {"type": "array", "items": {"type": "string"}},
+    "sv": {"type": "array", "items": {"type": "string"}},
+    "en": {"type": "array", "items": {"type": "string"}},
+    "url": {"type": "string"},
+    "signer_id": {"type": ["string", "null"]},
+    "videos": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "url": {"type": "string"},
+          "path": {"type": "string", "description": "Local path relative to the export file's directory."},
+          "start_ms": {"type": "integer", "minimum": 0},
+          "end_ms": {"type": ["integer", "null"], "minimum": 0}
+        },
+        "anyOf": [{"required": ["url"]}, {"required": ["path"]}]
+      }
+    }
+  },
+  "additionalProperties": true
+}
