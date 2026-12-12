@@ -1,0 +1,30 @@
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.ipynb_checkpoints/
+
+# Node
+node_modules/
+dist/
+
+# Data and models (never commit raw signer video)
+data/raw/
+data/interim/
+*.mp4
+*.mov
+*.webm
+*.tflite
+*.onnx
+*.pt
+*.ckpt
+*.safetensors
+mlruns/
+.env
