@@ -43,14 +43,14 @@ def test_cfinsl_rows(corpus: dict[str, Path], capsys: pytest.CaptureFixture[str]
     rows = read_manifest(corpus["root"] / "manifest.jsonl")
     by = {(r["eaf_path"], r["signer_id"], r["start_ms"]): r for r in rows}
 
-    talo = by[("CFINSL2014_011_01.eaf", "CFINSL2014_011_P1", 1000)]
+    talo = by[("CFINSL2014_011_01.eaf", "cfinsl-2014_011_1", 1000)]
     assert talo["hands"] == "both" and talo["end_ms"] == 1500
     assert talo["sign_id"] == "signbank:41" and talo["category"] == "lexical"
     assert talo["camera_view"] == "joint" and talo["crop"] == [0.0, 0.0, 0.5, 1.0]
     assert talo["licence"] == "CC-BY-NC-SA-4.0" and talo["source"] == "cfinsl-p1"
     assert talo["video_path"] == "CFINSL2014_011_01.mp4" and len(talo["video_sha256"]) == 64
 
-    koira = by[("CFINSL2014_011_01.eaf", "CFINSL2014_011_P2", 1000)]
+    koira = by[("CFINSL2014_011_01.eaf", "cfinsl-2014_011_2", 1000)]
     assert koira["gloss"] == "KOIRA" and koira["codes"] == ["@neg"] and koira["hands"] == "left"
     assert koira["crop"] == [0.5, 0.0, 1.0, 1.0]
 
@@ -73,7 +73,7 @@ def test_cfinsl_rows(corpus: dict[str, Path], capsys: pytest.CaptureFixture[str]
 
     # One signer's tokens are all in one fold; two signers -> two folds.
     folds = json.loads((corpus["root"] / "folds.json").read_text())["signers"]
-    assert set(folds) == {"CFINSL2014_011_P1", "CFINSL2014_011_P2"}
+    assert set(folds) == {"cfinsl-2014_011_1", "cfinsl-2014_011_2"}
     for r in rows:
         assert r["fold"] == folds[r["signer_id"]]
     assert len(set(folds.values())) == 2
@@ -92,12 +92,12 @@ def test_existing_folds_are_kept(corpus: dict[str, Path]) -> None:
     corpus["root"].mkdir(parents=True)
     (corpus["root"] / "folds.json").write_text(
         json.dumps(
-            {"schema": "finsl.folds/1", "signers": {"CFINSL2014_011_P1": 3, "CFINSL2014_011_P2": 3}}
+            {"schema": "finsl.folds/1", "signers": {"cfinsl-2014_011_1": 3, "cfinsl-2014_011_2": 3}}
         )
     )
     assert _import(corpus) == 0
     folds = json.loads((corpus["root"] / "folds.json").read_text())["signers"]
-    assert folds == {"CFINSL2014_011_P1": 3, "CFINSL2014_011_P2": 3}
+    assert folds == {"cfinsl-2014_011_1": 3, "cfinsl-2014_011_2": 3}
 
 
 def test_tokens_without_video_are_reported_not_in_manifest(
@@ -166,8 +166,8 @@ def test_camera_view_rules(corpus: dict[str, Path], tmp_path: Path) -> None:
         if r["eaf_path"].endswith("_01.eaf")
     ]
     views = {(r["signer_id"], r["camera_view"], r["video_path"]) for r in rows}
-    assert ("CFINSL2014_011_P1", "front-1", "CFINSL2014_011_01.mp4") in views
-    assert ("CFINSL2014_011_P2", "front-2", "CFINSL2014_011_01_B.mp4") in views
+    assert ("cfinsl-2014_011_1", "front-1", "CFINSL2014_011_01.mp4") in views
+    assert ("cfinsl-2014_011_2", "front-2", "CFINSL2014_011_01_B.mp4") in views
 
 
 def test_unknown_config_key_is_usage_error(corpus: dict[str, Path], tmp_path: Path) -> None:

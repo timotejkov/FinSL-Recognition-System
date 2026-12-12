@@ -10,7 +10,8 @@ Tokens that cannot be used for training (no video, or entirely outside the video
 counted in the import report and left out of the manifest. Signer identity comes, in order
 of preference, from a signer map, from the session's IMDI metadata (``<session>.imdi``
 names each signer ``<pair>_<participant>``), from a signer code in the tier's PARTICIPANT
-attribute, or as a fallback from the recording session; each row records which (``signer_id_source``),
+attribute, from the corpus file name (``CFINSL<year>_<pair>_<task>`` plus the participant
+number, the same identity IMDI gives where it exists), or as a fallback from the recording session; each row records which (``signer_id_source``),
 because a session-derived ID may split one person into several signers.
 
 The import report records the URL of the project's privacy notice (NFR-PRIV-03), or null
@@ -95,6 +96,8 @@ class CfinslImporter:
         self._codes: dict[str, str] = {}
         self._imdi: dict[str, str] = {}
         self.imdi_rx = re.compile(cfg["imdi_signer_pattern"])
+        pattern = cfg.get("filename_signer_pattern")
+        self.filename_signer_rx = re.compile(pattern) if pattern else None
 
     # ------------------------------------------------------------------ public
     def run(
@@ -448,11 +451,20 @@ class CfinslImporter:
         for participant, (pair, number) in named.items():
             if int(pair) != int(sm.group("pair")):
                 return {}, f"IMDI pair {pair} differs from the file name's pair {sm.group('pair')}"
-            out[participant] = f"{self.cfg['imdi_signer_prefix']}{sm.group('year')}_{pair}_{number}"
+            # Same form as the file-name fallback, so one signer gets one ID either way.
+            out[participant] = (
+                f"{self.cfg['imdi_signer_prefix']}{sm.group('year')}_{sm.group('pair')}_"
+                f"{int(number)}"
+            )
         return out, None
 
     def _signer_id(self, stem: str, participant: str) -> tuple[str, str]:
-        """Return (source, signer_id); source is map, imdi, participant or session."""
+        """Return (source, signer_id).
+
+        The source is ``map``, ``imdi``, ``participant``, ``filename`` (the corpus file
+        naming convention, which the IMDI metadata confirms identifies a signer within a
+        pair across tasks) or ``session`` (any other file name: not trusted for folds).
+        """
         mapped = self.signer_map.get((stem, participant))
         if mapped:
             return "map", mapped
@@ -462,6 +474,12 @@ class CfinslImporter:
         code = self._codes.get(participant)
         if code and self.cfg.get("signer_from_participant_attribute", True):
             return "participant", code
+        fm = self.filename_signer_rx.match(stem) if self.filename_signer_rx else None
+        if fm:
+            return "filename", (
+                f"{self.cfg['imdi_signer_prefix']}{fm.group('year')}_{fm.group('pair')}_"
+                f"{int(participant)}"
+            )
         m = self.signer_rx.match(stem)
         session = m.group("session") if m else stem
         return "session", f"{session}_P{participant}"
