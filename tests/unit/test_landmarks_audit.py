@@ -91,7 +91,10 @@ def test_cache_entry_format(corpus: dict[str, Path], capsys: pytest.CaptureFixtu
 def _cfg(corpus: dict[str, Path], signer_map: bool) -> Path:
     """Config with section 8.4 thresholds scaled to the two-file fixture."""
     lines = ["audit: {min_tokens: 2, min_signers: 1}"]
-    if signer_map:
+    if not signer_map:
+        # Without a signer map or a recognised file name, signer IDs fall back to the session.
+        lines.append("cfinsl: {filename_signer_pattern: null}")
+    else:
         m = corpus["tmp"] / "signers.csv"
         m.write_text(
             "eaf_stem,participant,signer_id\n"
@@ -102,6 +105,12 @@ def _cfg(corpus: dict[str, Path], signer_map: bool) -> Path:
     cfg = corpus["tmp"] / ("cfg-map.yaml" if signer_map else "cfg.yaml")
     cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return cfg
+
+
+def _reimport(corpus: dict[str, Path], cfg: Path) -> None:
+    args = ["import", "cfinsl", "--eaf", str(corpus["eaf"]), "--video", str(corpus["video"])]
+    args += ["--out", str(corpus["root"]), "--privacy-notice", PRIVACY]
+    assert main(["--config", str(cfg), *args]) == 0
 
 
 def _audit(corpus: dict[str, Path], cfg: Path, out: Path) -> dict:
@@ -136,6 +145,7 @@ def test_audit_and_checks(corpus: dict[str, Path], capsys: pytest.CaptureFixture
     reports = corpus["root"] / "reports"
     audit = reports / "audit.json"
     cfg = _cfg(corpus, signer_map=False)
+    _reimport(corpus, cfg)
     doc = _audit(corpus, cfg, audit)
     assert validation_errors("finsl.audit/1", doc) == []
     # Placeholder PARTICIPANT attributes give session-derived signer IDs: data-audit blocks.
@@ -145,25 +155,7 @@ def test_audit_and_checks(corpus: dict[str, Path], capsys: pytest.CaptureFixture
 
     # Re-import with a signer map: IDs come from the map, the cache stays valid.
     cfg = _cfg(corpus, signer_map=True)
-    assert (
-        main(
-            [
-                "--config",
-                str(cfg),
-                "import",
-                "cfinsl",
-                "--eaf",
-                str(corpus["eaf"]),
-                "--video",
-                str(corpus["video"]),
-                "--out",
-                str(corpus["root"]),
-                "--privacy-notice",
-                PRIVACY,
-            ]
-        )
-        == 0
-    )
+    _reimport(corpus, cfg)
     doc = _audit(corpus, cfg, audit)
     assert doc["signer_id_session_fallback_tokens"] == 0
     # TALO: 2 tokens (both files, signer 1); KOIRA: 2 tokens (signer 2).

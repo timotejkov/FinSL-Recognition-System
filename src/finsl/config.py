@@ -35,6 +35,10 @@ DEFAULTS: dict[str, Any] = {
         "session_video_suffix": r"(_CAM\d+_\d+(_small)?)?",
         "imdi_signer_pattern": r"^(?P<pair>\d+)_(?P<participant>\d+)$",
         "imdi_signer_prefix": "cfinsl-",
+        # Where no IMDI names a signer (part 2 ships none), the CFinSL file name gives the
+        # same ID: CFINSL<year>_<pair>_<task> and the participant -> cfinsl-<year>_<pair>_<n>.
+        # Set to null for corpora whose file names do not identify signers.
+        "filename_signer_pattern": r"^CFINSL(?P<year>\d{4})_(?P<pair>\d{3})_\d+",
         # Use the tier's PARTICIPANT attribute as the signer ID when it holds a signer code
         # (not a placeholder such as "P1"); a camera file whose name contains that code is
         # taken as the signer's own view.
