@@ -1,4 +1,4 @@
-@contract
+@contract @FR_DAT_01 @FR_DAT_04 @PRD_8_6
 Feature: Import CFinSL annotations into labelled sign segments
   As a researcher
   I want the CFinSL ELAN files turned into labelled sign segments with a manifest

@@ -66,7 +66,7 @@ jobs:
           fi
       - name: Run contract scenarios
         if: steps.install.outputs.impl == 'true'
-        run: pytest tests/acceptance -m "contract" --require-impl -p no:cacheprovider -rs --junitxml=acceptance.xml
+        run: pytest tests/acceptance -m "contract" --require-impl -p no:cacheprovider -rs --junitxml=acceptance.xml --trace-matrix trace.json
       - name: No implementation yet
         if: steps.install.outputs.impl != 'true'
         run: echo "::notice::No pyproject.toml yet; contract scenarios run once the finsl package exists."
@@ -74,4 +74,6 @@ jobs:
         if: always() && steps.install.outputs.impl == 'true'
         with:
           name: acceptance-py${{ matrix.python }}
-          path: acceptance.xml
+          path: |
+            acceptance.xml
+            trace.json

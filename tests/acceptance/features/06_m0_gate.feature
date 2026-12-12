@@ -1,4 +1,4 @@
-@contract
+@contract @PRD_12 @PRD_9_3
 Feature: The M0 gate aggregates the six phase 0 checks
   As the maintainer
   I want one command that decides the M0 gate from the check reports

@@ -9,7 +9,9 @@ Run the gate tier against a real data root:
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -23,6 +25,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("finsl-acceptance")
     group.addoption("--finsl-cmd", default=None, help="Command that runs the finsl CLI (default: finsl on PATH, or python -m finsl).")
     group.addoption("--require-impl", action="store_true", help="Fail, instead of skip, when the finsl package is not installed.")
+    group.addoption("--trace-matrix", default=None, help="Write a JSON traceability matrix (scenario -> requirement IDs) to this path.")
     group.addoption("--gate-root", default=os.environ.get("FINSL_GATE_ROOT"), help="Data root holding the real M0 manifest, reports and evidence.")
 
 
@@ -33,6 +36,7 @@ def pytest_configure(config: pytest.Config) -> None:
         "mediapipe": "needs the landmark backend installed",
         "pandas": "needs pandas and pyarrow",
         "slow": "takes more than a few seconds",
+        "req": "requirement ID the scenario verifies",
     }.items():
         config.addinivalue_line("markers", f"{marker}: {text}")
     # Without an explicit -m, run the contract tier only.
@@ -90,6 +94,30 @@ def gate_root(request: pytest.FixtureRequest) -> Path:
     if not path.is_dir():
         pytest.fail(f"gate root {path} does not exist")
     return path
+
+
+REQUIREMENT_TAG = re.compile(r"^((FR|NFR|PRD)_[A-Z0-9_]+|G[0-9]+)$")
+
+
+def pytest_bdd_apply_tag(tag: str, function) -> bool | None:
+    """Requirement tags such as @FR_DAT_01 become pytest.mark.req("FR-DAT-01")."""
+    if REQUIREMENT_TAG.match(tag):
+        req = tag.replace("_", "-") if not tag.startswith("PRD_") else "PRD " + tag[4:].replace("_", ".")
+        pytest.mark.req(req)(function)
+        return True
+    return None
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    path = session.config.getoption("--trace-matrix")
+    if not path:
+        return
+    matrix = []
+    for item in session.items:
+        reqs = sorted({m.args[0] for m in item.iter_markers("req")})
+        tiers = sorted(t for t in ("contract", "gate", "mediapipe", "slow") if t in item.keywords)
+        matrix.append({"test": item.nodeid, "scenario": item.name, "requirements": reqs, "tiers": tiers})
+    Path(path).write_text(json.dumps({"schema": "finsl.trace/1", "items": matrix}, indent=2), encoding="utf-8")
 
 
 # Step definitions live in steps/ and are registered here so that every

@@ -1,4 +1,4 @@
-@contract
+@contract @FR_DAT_03 @PRD_8_4 @PRD_9_3
 Feature: Audit the imported data and rank candidate signs
   As the maintainer
   I want an audit of tokens, signers, video properties and landmark quality

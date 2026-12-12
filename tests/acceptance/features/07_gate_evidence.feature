@@ -1,4 +1,4 @@
-@gate
+@gate @PRD_12 @PRD_9_3 @PRD_8_3 @PRD_8_6 @NFR_PRIV_02 @NFR_PRIV_03 @NFR_LIC_03 @G7
 Feature: M0 gate evidence on the real data
   As the maintainer
   I want the M0 gate verified on the imported corpus, the stored check reports and the evidence of the manual steps

@@ -1,4 +1,4 @@
-@contract @mediapipe
+@contract @mediapipe @FR_DAT_05 @FR_CAP_05
 Feature: Extract landmarks once per video and cache them
   As a researcher
   I want each video processed by the landmark backend once

@@ -1,4 +1,4 @@
-@contract
+@contract @FR_DAT_02 @FR_DAT_04 @PRD_8_6
 Feature: Import Suomen Signbank entries as citation clips
   As a researcher
   I want dictionary entries imported as citation clips linked by Signbank ID

@@ -1,4 +1,4 @@
-@contract
+@contract @PRD_9_3 @PRD_8_4 @PRD_7_2 @NFR_PERF_01 @NFR_PERF_02 @NFR_PRIV_04
 Feature: Phase 0 checks apply the PRD 9.3 decisions
   As the maintainer
   I want each phase 0 check to compare a measured value with its threshold and name the decision it triggers
