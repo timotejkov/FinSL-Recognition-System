@@ -43,7 +43,8 @@ def gate(ctx: dict) -> dict:
     return load_json(ctx["gate_path"])
 
 
-def parse_when(value: str) -> datetime:
+def parse_when(value: object, what: str = "date") -> datetime:
+    assert value, f"the evidence records no {what}"
     text = str(value).replace("Z", "+00:00")
     try:
         d = datetime.fromisoformat(text)
@@ -131,6 +132,33 @@ def evaluate_stored_gate(ctx: dict, finsl) -> None:
     evaluate_gate(ctx, finsl)
 
 
+def manifest_digest(report: dict, reports: Path, depth: int = 0) -> str | None:
+    """Return the manifest SHA-256 a report was produced from.
+
+    A report may record it directly (inputs.manifest_sha256 or
+    inputs.manifest.sha256), or through the audit it read
+    (inputs.audit.path), whose inputs.manifest.sha256 names the manifest.
+    The audit link counts only if the audit file still has the digest the
+    report recorded for it.
+    """
+    inputs = report.get("inputs") or {}
+    if inputs.get("manifest_sha256"):
+        return inputs["manifest_sha256"]
+    manifest = inputs.get("manifest")
+    if isinstance(manifest, dict) and manifest.get("sha256"):
+        return manifest["sha256"]
+    audit = inputs.get("audit")
+    if isinstance(audit, dict) and audit.get("path") and depth < 2:
+        audit_path = Path(audit["path"])
+        if not audit_path.is_absolute():
+            audit_path = reports / audit_path.name
+        assert audit_path.exists(), f"audit {audit_path} named by a check report is missing"
+        if audit.get("sha256"):
+            assert sha256_file(audit_path) == audit["sha256"], f"{audit_path} changed after the check ran"
+        return manifest_digest(load_json(audit_path), reports, depth + 1)
+    return None
+
+
 @then("every stored check report that names a manifest refers to the current manifest")
 def reports_current(ctx: dict) -> None:
     current = sha256_file(ctx["manifest"])
@@ -139,7 +167,7 @@ def reports_current(ctx: dict) -> None:
         path = report_path(ctx["reports"], check)
         if not path.exists():
             continue
-        digest = load_json(path).get("inputs", {}).get("manifest_sha256")
+        digest = manifest_digest(load_json(path), ctx["reports"])
         if digest:
             named += 1
             assert digest == current, f"{check} was produced from another manifest"
@@ -159,12 +187,12 @@ def audit_reproduces(ctx: dict, finsl) -> None:
 def privacy_notice_named(ctx: dict) -> None:
     notice = load_json(ctx["evidence"] / "privacy_notice.json")
     assert str(notice.get("url", "")).startswith("https://"), notice
-    parse_when(notice["published_at"])
+    parse_when(notice.get("published_at"), "privacy notice publication date")
 
 
 @then("the privacy notice was published before the first corpus import")
 def privacy_before_import(ctx: dict) -> None:
-    published = parse_when(load_json(ctx["evidence"] / "privacy_notice.json")["published_at"])
+    published = parse_when(load_json(ctx["evidence"] / "privacy_notice.json").get("published_at"), "privacy notice publication date")
     report = load_json(ctx["root"] / "import_report.json")
     started = report.get("started_at") or report.get("first_import_at") or report.get("generated_at")
     assert started, "import_report.json records no import time"
@@ -212,4 +240,4 @@ def nothing_tracked(ctx: dict) -> None:
 @then("the evidence records the date the Suvi and S-pot request was sent")
 def request_sent(ctx: dict) -> None:
     access = load_json(ctx["evidence"] / "access.json")
-    parse_when(access["suvi_spot_request_sent"])
+    parse_when(access.get("suvi_spot_request_sent"), "date the Suvi and S-pot request was sent")
