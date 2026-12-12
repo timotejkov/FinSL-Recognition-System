@@ -342,3 +342,74 @@ def test_uncertain_pointing_is_other() -> None:
 
     assert classify("OS:minä", ("@epä",)).category == "other"
     assert classify("zzz_sa").category == "fingerspelling"
+
+
+# Real CFinSL data: signer names come from the IMDI metadata beside each EAF.
+IMDI = """<?xml version="1.0" encoding="UTF-8"?>
+<METATRANSCRIPT xmlns="http://www.mpi.nl/IMDI/Schema/IMDI"><Session><MDGroup><Actors>
+<Actor><Role>Speaker/Signer</Role><Name>011_2</Name><FullName>Pair 11 signer 2</FullName></Actor>
+<Actor><Role>Speaker/Signer</Role><Name>011_1</Name><FullName>Pair 11 signer 1</FullName></Actor>
+<Actor><Role>Interviewer</Role><Name>Someone Else</Name></Actor>
+</Actors></MDGroup></Session></METATRANSCRIPT>"""
+
+
+def test_signer_ids_come_from_imdi_metadata(tmp_path: Path) -> None:
+    write_eaf(
+        tmp_path / "eaf" / "CFINSL2014_011_03.eaf",
+        [
+            ("ID_1_oik", 1000, 1500, "TALO", None, None),
+            ("ID_2_oik", 2000, 2500, "KOIRA", None, None),
+        ],
+        media=["CFINSL2014_011_03.mp4"],
+    )
+    (tmp_path / "eaf" / "CFINSL2014_011_03.imdi").write_text(IMDI, encoding="utf-8")
+    write_video(tmp_path / "v" / "CFINSL2014_011_03.mp4", frames=80)
+    report = _import(tmp_path / "eaf", tmp_path / "v", tmp_path / "out")
+    rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
+    got = {(r["gloss"], r["signer_id"], r["signer_id_source"]) for r in rows}
+    assert got == {("TALO", "cfinsl-011_1", "imdi"), ("KOIRA", "cfinsl-011_2", "imdi")}
+    assert report["signer_id_session_fallback"] == []
+
+
+@pytest.mark.parametrize(
+    ("cams", "expected"),
+    [
+        (
+            ["CAM1_0", "CAM1_0_small", "CAM2_0", "CAM3_0", "CAM4_0", "CAM5_0", "CAM6_0"],
+            {"1": ("CAM2_0", "front", None), "2": ("CAM3_0", "front", None)},
+        ),
+        (
+            ["CAM1_0", "CAM3_0", "CAM5_0", "CAM6_0"],
+            {"1": ("CAM1_0", "wide-left", [0.0, 0.0, 0.5, 1.0]), "2": ("CAM3_0", "front", None)},
+        ),
+        (
+            ["CAM1_0", "CAM1_0_small"],
+            {
+                "1": ("CAM1_0", "wide-left", [0.0, 0.0, 0.5, 1.0]),
+                "2": ("CAM1_0", "wide-right", [0.5, 0.0, 1.0, 1.0]),
+            },
+        ),
+    ],
+)
+def test_default_cfinsl_camera_layout(
+    tmp_path: Path, cams: list[str], expected: dict[str, Any]
+) -> None:
+    stem = "CFINSL2014_011_03"
+    write_eaf(
+        tmp_path / "eaf" / f"{stem}.eaf",
+        [("ID_1_oik", 100, 400, "TALO", None, None), ("ID_2_oik", 500, 800, "KOIRA", None, None)],
+        media=[f"{stem}_CAM1_0.mp4", f"{stem}_CAM2_0.mp4", f"{stem}_CAM3_0.mp4"],
+    )
+    for cam in cams:
+        write_video(tmp_path / "v" / stem / f"{stem}_{cam}.mp4", frames=30)
+    _import(tmp_path / "eaf", tmp_path / "v", tmp_path / "out")
+    rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
+    got = {
+        r["signer_id"][-1]: (
+            Path(r["video_path"]).stem.split("_", 3)[-1],
+            r["camera_view"],
+            r["crop"],
+        )
+        for r in rows
+    }
+    assert got == expected

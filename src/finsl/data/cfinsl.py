@@ -8,8 +8,9 @@ codes (see :mod:`finsl.data.glosses`).
 
 Tokens that cannot be used for training (no video, or entirely outside the video) are
 counted in the import report and left out of the manifest. Signer identity comes, in order
-of preference, from a signer map, from a signer code in the tier's PARTICIPANT attribute,
-or as a fallback from the recording session; each row records which (``signer_id_source``),
+of preference, from a signer map, from the session's IMDI metadata (``<session>.imdi``
+names each signer ``<pair>_<participant>``), from a signer code in the tier's PARTICIPANT
+attribute, or as a fallback from the recording session; each row records which (``signer_id_source``),
 because a session-derived ID may split one person into several signers.
 
 The import report records the URL of the project's privacy notice (NFR-PRIV-03), or null
@@ -25,7 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from ..errors import ConfigError, InputMissingError
+from defusedxml import ElementTree as SafeET
+
+from ..errors import ConfigError, DataFormatError, InputMissingError
 from ..io_utils import sha256_file, utc_now
 from .eaf import Annotation, EafDocument, MediaDescriptor, parse_eaf
 from .glosses import classify, split_codes
@@ -88,6 +91,8 @@ class CfinslImporter:
         self.gloss_to_id = _unique_gloss_index(signbank_index or {})
         self._sha_cache: dict[Path, str] = {}
         self._codes: dict[str, str] = {}
+        self._imdi: dict[str, str] = {}
+        self.imdi_rx = re.compile(cfg["imdi_signer_pattern"])
 
     # ------------------------------------------------------------------ public
     def run(
@@ -129,6 +134,7 @@ class CfinslImporter:
                 continue
             doc = parse_eaf(eaf_path)
             self._codes = {}
+            self._imdi = _imdi_signers(eaf_path.with_suffix(".imdi"), self.imdi_rx)
             report["eaf_files"] += 1
             tokens, no_time, merged, unmatched_tiers = self._tokens(doc)
             report["tokens_without_time"] += no_time
@@ -410,10 +416,13 @@ class CfinslImporter:
         return None, "unresolved"
 
     def _signer_id(self, stem: str, participant: str) -> tuple[str, str]:
-        """Return (source, signer_id); source is map, participant or session."""
+        """Return (source, signer_id); source is map, imdi, participant or session."""
         mapped = self.signer_map.get((stem, participant))
         if mapped:
             return "map", mapped
+        named = self._imdi.get(participant)
+        if named:
+            return "imdi", f"{self.cfg['imdi_signer_prefix']}{named}"
         code = self._codes.get(participant)
         if code and self.cfg.get("signer_from_participant_attribute", True):
             return "participant", code
@@ -438,17 +447,17 @@ class CfinslImporter:
     ) -> _View:
         if video_dir is None:
             return _View(None, "unknown", None, "missing", [], 0)
-        # Videos the EAF links by name come first; only when none of them is present are
-        # files named after the EAF considered, and only at a delimiter (so that _1 does
-        # not also match _10).
+        # Candidates are the videos the EAF links by name and the files named after the EAF,
+        # matched only at a delimiter (so that _1 does not also match _10): a session often
+        # ships camera files its EAF does not link. Camera rules then pick one per
+        # participant.
         cands: list[Path] = []
         for md in doc.media:
             cands.extend(videos.get(md.basename.lower(), []))
-        if not cands:
-            rx_stem = re.compile(rf"^{re.escape(stem.lower())}([._\- ]|$)")
-            for name, paths in videos.items():
-                if rx_stem.match(name):
-                    cands.extend(paths)
+        rx_stem = re.compile(rf"^{re.escape(stem.lower())}([._\- ]|$)")
+        for name, paths in videos.items():
+            if rx_stem.match(name):
+                cands.extend(paths)
         cands = sorted(set(cands))
         names = [c.relative_to(video_dir).as_posix() for c in cands]
 
@@ -517,6 +526,32 @@ def _index_videos(video_dir: Path) -> dict[str, list[Path]]:
     for p in sorted(video_dir.rglob("*")):
         if p.is_file() and p.suffix.lower() in VIDEO_SUFFIXES:
             out[p.name.lower()].append(p)
+    return out
+
+
+def _imdi_signers(path: Path, name_rx: re.Pattern[str]) -> dict[str, str]:
+    """Signer names by participant number from the session's IMDI metadata.
+
+    CFinSL ships ``<session>.imdi`` beside each EAF; its actors with the role
+    ``Speaker/Signer`` are named ``<pair>_<participant>`` (for example ``011_1``, "Pair 11
+    signer 1"), which identifies a signer across the tasks of a pair.
+    """
+    if not path.is_file():
+        return {}
+    try:
+        root = SafeET.parse(path).getroot()
+    except (SafeET.ParseError, OSError) as e:
+        raise DataFormatError(f"{path}: unreadable IMDI metadata: {e}") from e
+    out: dict[str, str] = {}
+    for actor in root.iter():
+        if not actor.tag.endswith("Actor"):
+            continue
+        fields = {child.tag.rsplit("}", 1)[-1]: (child.text or "").strip() for child in actor}
+        if "signer" not in fields.get("Role", "").lower():
+            continue
+        m = name_rx.match(fields.get("Name", ""))
+        if m:
+            out.setdefault(str(int(m.group("participant"))), fields["Name"])
     return out
 
 
