@@ -1,11 +1,15 @@
 @contract @PRD_12 @PRD_9_3
-Feature: The M0 gate aggregates the six phase 0 checks
+Feature: The M0 gate aggregates the phase 0 checks that decide it
   As the maintainer
   I want one command that decides the M0 gate from the check reports
-  So that the gate cannot pass while any check has failed, is blocked or is missing
+  So that the gate cannot pass while a deciding check has failed, is blocked or is missing
   (PRD 12, 9.3)
 
-  Scenario: All six checks pass with 30 candidate signs
+  The M0 gate is decided by data-audit, landmark-quality, hardware-benchmark and
+  landmark-compat. The transfer check decides the M1 gate and the test-signers check
+  the M2 gate; at M0 they are reported but do not decide the gate.
+
+  Scenario: The four deciding checks pass with 30 candidate signs
     Given check reports in which every check has status "pass" and 30 candidate signs
     When I evaluate the M0 gate
     Then the gate matches the gate contract
@@ -13,22 +17,29 @@ Feature: The M0 gate aggregates the six phase 0 checks
     And the gate reports 30 candidate signs
     And the command exits with the success code
 
-  Scenario: A blocked check blocks the gate
+  Scenario Outline: A blocked deciding check blocks the gate
     Given check reports in which every check has status "pass" and 30 candidate signs
-    And the "test-signers" check has status "blocked"
+    And the "<check>" check has status "blocked"
     When I evaluate the M0 gate
     Then the gate status is "blocked"
     And the command exits with the missing-input code
 
+    Examples:
+      | check              |
+      | data-audit         |
+      | landmark-quality   |
+      | hardware-benchmark |
+      | landmark-compat    |
+
   Scenario: A failed check fails the gate, even when another is blocked
     Given check reports in which every check has status "pass" and 30 candidate signs
-    And the "transfer" check has status "blocked"
+    And the "hardware-benchmark" check has status "blocked"
     And the "landmark-quality" check has status "fail"
     When I evaluate the M0 gate
     Then the gate status is "fail"
     And the command exits with the check-failed code
 
-  Scenario Outline: A missing check report never lets the gate pass
+  Scenario Outline: A missing deciding report never lets the gate pass
     Given check reports in which every check has status "pass" and 30 candidate signs
     And the "<check>" report is missing
     When I evaluate the M0 gate
@@ -40,5 +51,24 @@ Feature: The M0 gate aggregates the six phase 0 checks
       | landmark-quality   |
       | hardware-benchmark |
       | landmark-compat    |
-      | transfer           |
-      | test-signers       |
+
+  Scenario Outline: Checks of later gates are reported but do not decide M0
+    Given check reports in which every check has status "pass" and 30 candidate signs
+    And the "<check>" check has status "<status>"
+    When I evaluate the M0 gate
+    Then the gate status is "pass"
+    And the gate reports the "<check>" check as "<status>"
+
+    Examples:
+      | check        | status  |
+      | transfer     | blocked |
+      | transfer     | fail    |
+      | test-signers | blocked |
+      | test-signers | fail    |
+
+  Scenario: Missing reports of later-gate checks do not decide M0
+    Given check reports in which every check has status "pass" and 30 candidate signs
+    And the "transfer" report is missing
+    And the "test-signers" report is missing
+    When I evaluate the M0 gate
+    Then the gate status is "pass"

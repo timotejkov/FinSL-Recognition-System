@@ -30,6 +30,9 @@ CHECK_NAMES = (
     "test-signers",
 )
 
+# Checks that decide the M0 gate. "transfer" decides M1 and "test-signers" M2.
+M0_GATING_CHECKS = ("data-audit", "landmark-quality", "hardware-benchmark", "landmark-compat")
+
 # Keyword arguments of Finsl.check() mapped to CLI flags.
 CHECK_INPUT_FLAGS = {
     "audit": "--audit",

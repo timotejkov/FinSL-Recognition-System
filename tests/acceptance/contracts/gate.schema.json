@@ -4,6 +4,7 @@
   "title": "M0 gate result (PRD 12)",
   "type": "object",
   "required": ["schema", "gate", "status", "checks", "candidate_signs"],
+  "$comment": "checks lists every phase 0 check; only data-audit, landmark-quality, hardware-benchmark and landmark-compat decide status",
   "properties": {
     "schema": {"const": "finsl.gate/1"},
     "gate": {"const": "m0"},

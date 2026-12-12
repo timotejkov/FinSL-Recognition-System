@@ -96,6 +96,11 @@ def gate_status_not(ctx: dict) -> None:
     assert ctx["results"][-1].code != 0
 
 
+@then(parsers.parse('the gate reports the "{check}" check as "{status}"'))
+def gate_reports_check(ctx: dict, check: str, status: str) -> None:
+    assert gate(ctx)["checks"].get(check) == status, gate(ctx)
+
+
 @then(parsers.parse("the gate reports {n:d} candidate signs"))
 def gate_candidates(ctx: dict, n: int) -> None:
     assert gate(ctx)["candidate_signs"] == n
