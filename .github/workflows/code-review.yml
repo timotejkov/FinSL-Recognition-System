@@ -1,0 +1,62 @@
+name: code-review
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+  id-token: write
+
+concurrency:
+  group: code-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Automated code review
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check credentials
+        id: creds
+        env:
+          HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::warning::No ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN secret; automated review skipped."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.creds.outputs.enabled == 'true'
+        with:
+          fetch-depth: 1
+      - uses: anthropics/claude-code-action@v1
+        if: steps.creds.outputs.enabled == 'true'
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            Review this pull request for the FinSL recognition engine. The PR branch is checked out.
+            Requirements live in the project wiki (PRD); requirement IDs look like FR-DAT-01, NFR-PRIV-02, PRD 9.3.
+
+            Check, and report only real problems:
+            - Correctness bugs and missing error handling (typed errors, NFR-REL-01).
+            - Behaviour that contradicts the PRD or the JSON Schema contracts (tests/acceptance/contracts, src/finsl/schemas).
+            - Changed behaviour without matching tests; acceptance scenarios weakened, skipped or deleted.
+            - Corpus video, landmarks, manifests, personal data, secrets or model weights added to the repository.
+            - Network calls in recognition code paths (NFR-PRIV-01); code that can execute when loading a model (NFR-SEC-02).
+            - Non-reproducible results: unseeded randomness, unpinned backend versions, outputs without input hashes (G7).
+            - Licence problems: new dependencies or data sources without an entry in the licence inventory (NFR-LIC-05).
+            - Commit messages that do not follow Conventional Commits.
+
+            Use inline comments for specific lines and one top-level summary comment. Do not restate what the code does.
+            Only post GitHub comments; do not submit review text as messages.
+          claude_args: |
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"

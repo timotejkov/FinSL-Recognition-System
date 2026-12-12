@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "finsl.gate/1",
+  "title": "M0 gate result (PRD 12)",
+  "type": "object",
+  "required": ["schema", "gate", "status", "checks", "candidate_signs"],
+  "$comment": "checks lists every phase 0 check; only data-audit, landmark-quality, hardware-benchmark and landmark-compat decide status",
+  "properties": {
+    "schema": {"const": "finsl.gate/1"},
+    "gate": {"const": "m0"},
+    "status": {"enum": ["pass", "fail", "blocked"]},
+    "checks": {
+      "type": "object",
+      "propertyNames": {"enum": ["data-audit", "landmark-quality", "hardware-benchmark", "landmark-compat", "transfer", "test-signers"]},
+      "additionalProperties": {"enum": ["pass", "fail", "blocked", "missing"]}
+    },
+    "candidate_signs": {"type": ["integer", "null"], "minimum": 0}
+  }
+}
