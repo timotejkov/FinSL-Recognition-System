@@ -28,3 +28,28 @@ data/interim/
 *.safetensors
 mlruns/
 .env
+
+# FinSL data roots: manifests, landmark caches and reports derived from corpus video are
+# personal data (NFR-PRIV-02) and never committed.
+/data/
+/cache/
+*.npz
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+build/
+manifest.jsonl
+folds.json
+import_report*.json
+signbank_index.json
+sources.json
+*.eaf
+*.pfsx
+*.mkv
+*.avi
+*.mpg
+*.mpeg
+*.task
+*.parquet

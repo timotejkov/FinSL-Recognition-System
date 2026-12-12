@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/timotejkov/FinSL-Recognition-System/schemas/gate.schema.json",
+  "title": "finsl.gate/1",
+  "type": "object",
+  "required": ["schema", "gate", "status", "checks", "candidate_signs", "code_version", "generated_at"],
+  "properties": {
+    "schema": {"const": "finsl.gate/1"},
+    "gate": {"const": "m0"},
+    "status": {"enum": ["pass", "fail", "blocked"]},
+    "checks": {
+      "type": "object",
+      "propertyNames": {"enum": ["data-audit", "landmark-quality", "hardware-benchmark", "landmark-compat", "transfer", "test-signers"]},
+      "additionalProperties": {"enum": ["pass", "fail", "blocked"]}
+    },
+    "candidate_signs": {"type": ["integer", "null"], "minimum": 0},
+    "min_candidate_signs": {"type": "integer"},
+    "pending_on": {"type": "array", "items": {"type": "string"}},
+    "code_version": {"type": "string"},
+    "generated_at": {"type": "string"}
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,30 @@
+openapi: 3.1.0
+info:
+  title: FinSL Recognition System data contracts
+  version: 0.1.0
+  summary: Machine-readable definitions of every document the finsl tools read and write.
+  description: |
+    Version 1.0 of the engine is a Python library and command-line tool, not an HTTP
+    service, so this document has no paths. It publishes the data contracts as OpenAPI
+    3.1 components (JSON Schema 2020-12), so that a later service, SDKs and code
+    generators reuse the same definitions. The schemas themselves live in
+    src/finsl/schemas/ and are packaged with the library (`finsl schema NAME`).
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+paths: {}
+components:
+  schemas:
+    ManifestRow:
+      $ref: ../src/finsl/schemas/manifest.schema.json
+    DictionaryEntry:
+      $ref: ../src/finsl/schemas/dictionary_entry.schema.json
+    ExtractSummary:
+      $ref: ../src/finsl/schemas/extract.schema.json
+    AuditReport:
+      $ref: ../src/finsl/schemas/audit.schema.json
+    CheckReport:
+      $ref: ../src/finsl/schemas/check.schema.json
+    GateReport:
+      $ref: ../src/finsl/schemas/gate.schema.json

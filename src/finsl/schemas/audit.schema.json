@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/timotejkov/FinSL-Recognition-System/schemas/audit.schema.json",
+  "title": "finsl.audit/1",
+  "description": "Data audit report (FR-DAT-03).",
+  "type": "object",
+  "required": ["schema", "thresholds", "signs", "candidates", "candidate_signs", "tokens_by_category",
+               "fingerspelled_tokens", "corpus_signers", "video", "hands_detected_share", "cache_bytes",
+               "inputs", "code_version", "generated_at"],
+  "properties": {
+    "signer_id_session_fallback_tokens": {"type": "integer", "description": "Corpus tokens whose signer ID was derived from the recording session, not a corpus signer code."},
+    "schema": {"const": "finsl.audit/1"},
+    "thresholds": {
+      "type": "object",
+      "required": ["min_tokens", "min_signers"],
+      "properties": {"min_tokens": {"type": "integer"}, "min_signers": {"type": "integer"}}
+    },
+    "signs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "sign_id", "gloss", "tokens", "signers", "dictionary_clips"],
+        "properties": {
+          "key": {"type": "string"},
+          "sign_id": {"type": ["string", "null"]},
+          "gloss": {"type": "string"},
+          "tokens": {"type": "integer"},
+          "signers": {"type": "integer"},
+          "dictionary_clips": {"type": "integer"}
+        }
+      }
+    },
+    "candidates": {"type": "array", "items": {"type": "object", "required": ["rank", "key", "tokens", "signers"]}},
+    "candidate_signs": {"type": "integer", "minimum": 0},
+    "tokens_by_category": {"type": "object", "additionalProperties": {"type": "integer"}},
+    "fingerspelled_tokens": {"type": "integer"},
+    "corpus_signers": {"type": "integer"},
+    "sign_id_coverage": {"type": ["number", "null"]},
+    "video": {
+      "type": "object",
+      "required": ["videos", "probed", "fps", "resolutions", "camera_views"],
+      "properties": {
+        "videos": {"type": "integer"},
+        "probed": {"type": "integer"},
+        "fps": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "resolutions": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "camera_views": {"type": "object", "additionalProperties": {"type": "integer"}}
+      }
+    },
+    "hands_detected_share": {
+      "type": "object",
+      "required": ["overall", "any_hand", "per_signer", "tokens_measured", "frames_measured"],
+      "properties": {
+        "overall": {"type": ["number", "null"]},
+        "any_hand": {"type": ["number", "null"]},
+        "per_signer": {"type": "object", "additionalProperties": {"type": ["number", "null"]}},
+        "tokens_measured": {"type": "integer"},
+        "frames_measured": {"type": "integer"},
+        "tokens_eligible": {"type": "integer", "description": "Lexical corpus tokens whose annotation names the active hand(s)."},
+        "tokens_without_frames": {"type": "integer", "description": "Eligible tokens with a cache entry but no frame inside the token interval."},
+        "coverage": {"type": ["number", "null"], "description": "tokens_measured / tokens_eligible."}
+      }
+    },
+    "cache_bytes": {"type": "integer", "minimum": 0},
+    "inputs": {"type": "object"},
+    "code_version": {"type": "string"},
+    "generated_at": {"type": "string"}
+  },
+  "additionalProperties": true
+}
