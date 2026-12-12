@@ -367,8 +367,56 @@ def test_signer_ids_come_from_imdi_metadata(tmp_path: Path) -> None:
     report = _import(tmp_path / "eaf", tmp_path / "v", tmp_path / "out")
     rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
     got = {(r["gloss"], r["signer_id"], r["signer_id_source"]) for r in rows}
-    assert got == {("TALO", "cfinsl-011_1", "imdi"), ("KOIRA", "cfinsl-011_2", "imdi")}
+    assert got == {
+        ("TALO", "cfinsl-2014_011_1", "imdi"),
+        ("KOIRA", "cfinsl-2014_011_2", "imdi"),
+    }
     assert report["signer_id_session_fallback"] == []
+
+
+def test_imdi_of_another_pair_is_rejected(tmp_path: Path) -> None:
+    write_eaf(
+        tmp_path / "eaf" / "CFINSL2015_023_03.eaf",
+        [("ID_1_oik", 1000, 1500, "TALO", None, None)],
+        media=["CFINSL2015_023_03.mp4"],
+    )
+    (tmp_path / "eaf" / "CFINSL2015_023_03.imdi").write_text(IMDI, encoding="utf-8")
+    write_video(tmp_path / "v" / "CFINSL2015_023_03.mp4", frames=80)
+    report = _import(tmp_path / "eaf", tmp_path / "v", tmp_path / "out")
+    rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
+    assert rows[0]["signer_id_source"] == "session"
+    assert "differs" in report["imdi_rejected"][0]["reason"]
+
+
+def test_unlinked_camera_is_reported(tmp_path: Path) -> None:
+    stem = "CFINSL2014_015_05"
+    write_eaf(
+        tmp_path / "eaf" / f"{stem}.eaf",
+        [("ID_2_oik", 100, 400, "TALO", None, None)],
+        media=[f"{stem}_CAM1_0.mp4", f"{stem}_CAM3_0.mp4"],
+    )
+    write_video(tmp_path / "v" / f"{stem}_CAM1_0.mp4", frames=30)
+    write_video(tmp_path / "v" / f"{stem}_CAM5_0.mp4", frames=30)  # CAM3 missing, CAM5 unlinked
+    report = _import(tmp_path / "eaf", tmp_path / "v", tmp_path / "out")
+    rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
+    assert rows[0]["video_path"].endswith("_CAM5_0.mp4")
+    assert report["video_unlinked"] == [
+        {"eaf": f"{stem}.eaf", "participant": "2", "video": f"{stem}_CAM5_0.mp4"}
+    ]
+
+
+def test_linked_video_wins_over_an_unruled_preview(tmp_path: Path) -> None:
+    stem = "CFINSL2014_011_01"
+    write_eaf(
+        tmp_path / "eaf" / f"{stem}.eaf",
+        [("ID_1_oik", 100, 400, "TALO", None, None)],
+        media=[f"{stem}.mp4"],
+    )
+    write_video(tmp_path / "v" / f"{stem}.mp4", frames=30)
+    write_video(tmp_path / "v" / f"{stem}_CAM1_0_small.mp4", frames=30)
+    _import(tmp_path / "eaf", tmp_path / "v", tmp_path / "out")
+    rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
+    assert [r["video_path"] for r in rows] == [f"{stem}.mp4"]
 
 
 @pytest.mark.parametrize(

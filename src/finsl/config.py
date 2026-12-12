@@ -30,6 +30,9 @@ DEFAULTS: dict[str, Any] = {
         "signer_map": None,
         # IMDI metadata beside an EAF (<session>.imdi) names each signer <pair>_<participant>;
         # that name, with this prefix, is the signer ID when no signer map entry applies.
+        # Files of a session besides those its EAF links: <stem><suffix>.<ext>, e.g. the
+        # CFinSL camera files <stem>_CAM2_0.mp4 and the previews <stem>_CAM1_0_small.mp4.
+        "session_video_suffix": r"(_CAM\d+_\d+(_small)?)?",
         "imdi_signer_pattern": r"^(?P<pair>\d+)_(?P<participant>\d+)$",
         "imdi_signer_prefix": "cfinsl-",
         # Use the tier's PARTICIPANT attribute as the signer ID when it holds a signer code

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as SafeET
 
 from ..errors import ConfigError, DataFormatError, InputMissingError
@@ -72,6 +73,7 @@ class _View:
     status: str  # resolved | missing | ambiguous
     candidates: list[str]
     origin_ms: int
+    linked: bool = True
 
 
 class CfinslImporter:
@@ -123,6 +125,8 @@ class CfinslImporter:
             "video": {"resolved": 0, "missing": 0, "ambiguous": 0},
             "unresolved_video": [],
             "signer_id_session_fallback": [],
+            "video_unlinked": [],
+            "imdi_rejected": [],
         }
         cats: Counter[str] = Counter()
         no_video: Counter[str] = Counter()
@@ -134,7 +138,9 @@ class CfinslImporter:
                 continue
             doc = parse_eaf(eaf_path)
             self._codes = {}
-            self._imdi = _imdi_signers(eaf_path.with_suffix(".imdi"), self.imdi_rx)
+            self._imdi, imdi_problem = self._imdi_for(eaf_path)
+            if imdi_problem:
+                report["imdi_rejected"].append({"eaf": rel, "reason": imdi_problem})
             report["eaf_files"] += 1
             tokens, no_time, merged, unmatched_tiers = self._tokens(doc)
             report["tokens_without_time"] += no_time
@@ -155,6 +161,10 @@ class CfinslImporter:
                             "candidates": v.candidates,
                             "expected": [md.basename for md in doc.media] or [f"{eaf_path.stem}.*"],
                         }
+                    )
+                if v.path is not None and not v.linked:
+                    report["video_unlinked"].append(
+                        {"eaf": rel, "participant": p, "video": v.path.name}
                     )
                 source, _ = self._signer_id(eaf_path.stem, p)
                 if source == "session":
@@ -415,6 +425,32 @@ class CfinslImporter:
             return f"signbank:{gid}", "gloss_lookup"
         return None, "unresolved"
 
+    def _imdi_for(self, eaf_path: Path) -> tuple[dict[str, str], str | None]:
+        """Signer IDs by participant from the session's IMDI file, or why none are used.
+
+        IMDI names a signer ``<pair>_<participant>``; the ID adds the recording year from
+        the file name, because the pair number alone need not be unique across corpus
+        parts. An IMDI file whose pair differs from the file name's is not trusted.
+        """
+        path = eaf_path.with_suffix(".imdi")
+        if not path.is_file():
+            return {}, None
+        try:
+            named = _imdi_signers(path, self.imdi_rx)
+        except DataFormatError as e:
+            return {}, str(e)
+        m = self.signer_rx.match(eaf_path.stem)
+        session = m.group("session") if m else ""
+        sm = re.match(r"^\D*(?P<year>\d{4})_(?P<pair>\d+)$", session)
+        if not sm:
+            return {}, f"cannot read year and pair from {eaf_path.stem!r}"
+        out: dict[str, str] = {}
+        for participant, (pair, number) in named.items():
+            if int(pair) != int(sm.group("pair")):
+                return {}, f"IMDI pair {pair} differs from the file name's pair {sm.group('pair')}"
+            out[participant] = f"{self.cfg['imdi_signer_prefix']}{sm.group('year')}_{pair}_{number}"
+        return out, None
+
     def _signer_id(self, stem: str, participant: str) -> tuple[str, str]:
         """Return (source, signer_id); source is map, imdi, participant or session."""
         mapped = self.signer_map.get((stem, participant))
@@ -422,7 +458,7 @@ class CfinslImporter:
             return "map", mapped
         named = self._imdi.get(participant)
         if named:
-            return "imdi", f"{self.cfg['imdi_signer_prefix']}{named}"
+            return "imdi", named
         code = self._codes.get(participant)
         if code and self.cfg.get("signer_from_participant_attribute", True):
             return "participant", code
@@ -447,52 +483,67 @@ class CfinslImporter:
     ) -> _View:
         if video_dir is None:
             return _View(None, "unknown", None, "missing", [], 0)
-        # Candidates are the videos the EAF links by name and the files named after the EAF,
-        # matched only at a delimiter (so that _1 does not also match _10): a session often
-        # ships camera files its EAF does not link. Camera rules then pick one per
-        # participant.
-        cands: list[Path] = []
+        # Candidates are the videos the EAF links by name and the session's other files
+        # (the EAF stem plus an optional camera suffix): a session often ships camera files
+        # its EAF does not link. An unlinked file is used only when every linked file has
+        # the same TIME_ORIGIN, which it then shares (a synchronised multi-camera
+        # recording); otherwise its offset is unknown. Camera rules pick one per participant.
+        linked: set[Path] = set()
         for md in doc.media:
-            cands.extend(videos.get(md.basename.lower(), []))
-        rx_stem = re.compile(rf"^{re.escape(stem.lower())}([._\- ]|$)")
-        for name, paths in videos.items():
-            if rx_stem.match(name):
-                cands.extend(paths)
-        cands = sorted(set(cands))
-        names = [c.relative_to(video_dir).as_posix() for c in cands]
+            linked.update(videos.get(md.basename.lower(), []))
+        origins = {md.time_origin_ms for md in doc.media}
+        unlinked_origin: int | None = (
+            0 if not origins else next(iter(origins)) if len(origins) == 1 else None
+        )
+        cands = set(linked)
+        if unlinked_origin is not None:
+            rx_session = re.compile(
+                rf"^{re.escape(stem)}{self.cfg['session_video_suffix']}\.\w+$", re.IGNORECASE
+            )
+            for name, paths in videos.items():
+                if rx_session.match(name):
+                    cands.update(paths)
+        ordered = sorted(cands)
+        names = [c.relative_to(video_dir).as_posix() for c in ordered]
 
         def view(path: Path, name: str, crop: list[float] | None) -> _View:
-            return _View(path, name, crop, "resolved", names, _origin(doc.media, path))
+            origin = _origin(doc.media, path)
+            if origin is None:
+                assert unlinked_origin is not None
+                return _View(path, name, crop, "resolved", names, unlinked_origin, False)
+            return _View(path, name, crop, "resolved", names, origin, True)
 
         for rule in self.cfg.get("camera_views") or []:
             rp = rule.get("participant")
             if rp is not None and str(rp) != participant:
                 continue
-            rx = re.compile(rule["pattern"])
-            hits = [c for c in cands if rx.search(c.name)]
+            rx = re.compile(rule["pattern"], re.IGNORECASE)
+            hits = [c for c in ordered if rx.search(c.name)]
             if len(hits) == 1:
                 return view(hits[0], str(rule.get("view", "configured")), rule.get("crop"))
         code = self._codes.get(participant)
         if code:
             rx = re.compile(rf"(^|[_\-. ]){re.escape(code)}($|[_\-. ])", re.IGNORECASE)
-            hits = [c for c in cands if rx.search(c.stem)]
+            hits = [c for c in ordered if rx.search(c.stem)]
             if len(hits) == 1:
                 return view(hits[0], "signer", None)
-        if len(cands) == 1:
+        # No rule decided: one candidate, or else one linked file, is the session's video.
+        single = ordered if len(ordered) == 1 else sorted(linked) if len(linked) == 1 else []
+        if single:
             if n_participants > 1:
                 crop = (self.cfg.get("joint_view_crops") or {}).get(participant)
-                return view(cands[0], "joint", list(crop) if crop else None)
-            return view(cands[0], "single", None)
-        status = "missing" if not cands else "ambiguous"
+                return view(single[0], "joint", list(crop) if crop else None)
+            return view(single[0], "single", None)
+        status = "missing" if not ordered else "ambiguous"
         return _View(None, "unknown", None, status, names, 0)
 
 
-def _origin(media: list[MediaDescriptor], path: Path) -> int:
-    """TIME_ORIGIN of the media descriptor that links this video (0 when none does)."""
+def _origin(media: list[MediaDescriptor], path: Path) -> int | None:
+    """TIME_ORIGIN of the media descriptor that links this video (None when none does)."""
     for md in media:
         if md.basename.lower() == path.name.lower():
             return md.time_origin_ms
-    return 0
+    return None
 
 
 def _token(participant: str, hand: str, h: _HandAnn) -> Token:
@@ -529,29 +580,33 @@ def _index_videos(video_dir: Path) -> dict[str, list[Path]]:
     return out
 
 
-def _imdi_signers(path: Path, name_rx: re.Pattern[str]) -> dict[str, str]:
-    """Signer names by participant number from the session's IMDI metadata.
+def _imdi_signers(path: Path, name_rx: re.Pattern[str]) -> dict[str, tuple[str, str]]:
+    """``{participant: (pair, participant as written)}`` from a session's IMDI metadata.
 
     CFinSL ships ``<session>.imdi`` beside each EAF; its actors with the role
     ``Speaker/Signer`` are named ``<pair>_<participant>`` (for example ``011_1``, "Pair 11
-    signer 1"), which identifies a signer across the tasks of a pair.
+    signer 1"). The numbering is consistent across the tasks of a pair; it is not checked
+    against the sex or age given in the corpus's PDF metadata, which disagrees for at
+    least one pair (2014_020).
     """
-    if not path.is_file():
-        return {}
     try:
         root = SafeET.parse(path).getroot()
-    except (SafeET.ParseError, OSError) as e:
-        raise DataFormatError(f"{path}: unreadable IMDI metadata: {e}") from e
-    out: dict[str, str] = {}
+    except (SafeET.ParseError, DefusedXmlException, OSError) as e:
+        raise DataFormatError(f"{path.name}: unreadable IMDI metadata: {e}") from e
+    out: dict[str, tuple[str, str]] = {}
     for actor in root.iter():
         if not actor.tag.endswith("Actor"):
             continue
-        fields = {child.tag.rsplit("}", 1)[-1]: (child.text or "").strip() for child in actor}
-        if "signer" not in fields.get("Role", "").lower():
+        roles = [c.text or "" for c in actor if c.tag.endswith("Role")]
+        if not any("signer" in r.lower() for r in roles):
             continue
-        m = name_rx.match(fields.get("Name", ""))
-        if m:
-            out.setdefault(str(int(m.group("participant"))), fields["Name"])
+        for name_el in (c for c in actor if c.tag.rsplit("}", 1)[-1] == "Name"):
+            m = name_rx.match((name_el.text or "").strip())
+            if m:
+                out.setdefault(
+                    str(int(m.group("participant"))), (m.group("pair"), m.group("participant"))
+                )
+                break
     return out
 
 
