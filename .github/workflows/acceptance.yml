@@ -59,7 +59,9 @@ jobs:
         run: |
           pip install -r tests/acceptance/requirements.txt
           if [ -f pyproject.toml ]; then
-            pip install -e .
+            pip install build
+            python -m build --wheel --outdir dist
+            pip install dist/*.whl
             echo "impl=true" >> "$GITHUB_OUTPUT"
           else
             echo "impl=false" >> "$GITHUB_OUTPUT"
