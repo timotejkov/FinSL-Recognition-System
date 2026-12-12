@@ -1,0 +1,38 @@
+# Licences of data sources and dependencies (NFR-LIC-05). Update with every new source or
+# dependency; CI does not check this file automatically yet.
+code:
+  licence: Apache-2.0
+data_sources:
+  - name: CFinSL part 1 and part 2, narratives
+    owner: University of Jyväskylä, via the Language Bank of Finland
+    licence: CC-BY-NC-SA-4.0
+    use: training (corpus tokens)
+  - name: CFinSL conversations
+    owner: University of Jyväskylä, via the Language Bank of Finland
+    licence: restricted (RES), research plan required
+    use: not used
+  - name: Suomen Signbank
+    owner: University of Jyväskylä, Finnish Association of the Deaf
+    licence: CC-BY-NC-SA-4.0
+    use: class IDs, equivalents, citation clips
+  - name: Suvi
+    owner: Finnish Association of the Deaf
+    licence: none stated; permission required
+    use: only with written permission
+  - name: S-pot
+    owner: Finnish Association of the Deaf / Aalto University
+    licence: research use on request
+    use: only with written permission
+models:
+  - name: MediaPipe Holistic Landmarker (holistic_landmarker.task, float16)
+    owner: Google
+    licence: Apache-2.0
+dependencies:
+  numpy: BSD-3-Clause
+  defusedxml: PSF-2.0
+  jsonschema: MIT
+  pyyaml: MIT
+  psutil: BSD-3-Clause
+  mediapipe: Apache-2.0
+  opencv-contrib-python: Apache-2.0 (OpenCV), MIT (packaging)
+  pyarrow: Apache-2.0
