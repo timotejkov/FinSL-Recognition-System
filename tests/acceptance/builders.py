@@ -31,7 +31,9 @@ def make_video(path: Path, seconds: float = 4.0, fps: int = 25, width: int = 320
             [
                 "ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi",
                 "-i", f"testsrc=duration={seconds}:size={width}x{height}:rate={fps}",
-                "-pix_fmt", "yuv420p", "-c:v", "libx264", str(path),
+                "-pix_fmt", "yuv420p", "-c:v", "libx264",
+                # Distinct bytes per file: the landmark cache is content-addressed.
+                "-metadata", f"title={path.name}", str(path),
             ],
             check=True,
         )
@@ -43,7 +45,7 @@ def make_video(path: Path, seconds: float = 4.0, fps: int = 25, width: int = 320
         raise RuntimeError("synthetic video needs ffmpeg or opencv-python") from exc
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
     for i in range(int(seconds * fps)):
-        frame = np.full((height, width, 3), (i * 7) % 255, dtype=np.uint8)
+        frame = np.full((height, width, 3), (i * 7 + len(path.name) * 13) % 255, dtype=np.uint8)
         writer.write(frame)
     writer.release()
     return path

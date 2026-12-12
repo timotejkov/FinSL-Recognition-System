@@ -12,7 +12,7 @@ from pytest_bdd import given, parsers, then, when
 from ..finsl_cli import CHECK_NAMES, EXIT_MISSING_INPUT, report_path
 from ..builders import sha256_file
 from .audit_steps import run_audit
-from .common import load_json, validate
+from .common import load_json, validate, validate_package
 from .import_steps import manifest_rows
 
 
@@ -24,7 +24,7 @@ def write_report(ctx: dict, check: str, status: str, candidates: int | None = No
         "schema": "finsl.check/1",
         "check": check,
         "status": status,
-        "decision": None if status == "pass" else f"synthetic {status} for {check}",
+        "decision": "proceed" if status == "pass" else f"synthetic {status} for {check}",
         "pending_on": "synthetic pending input" if status == "blocked" else None,
         "metrics": {} if candidates is None else {"candidate_signs": candidates},
         "thresholds": {},
@@ -33,6 +33,7 @@ def write_report(ctx: dict, check: str, status: str, candidates: int | None = No
         "generated_at": "2026-01-01T00:00:00Z",
     }
     validate("check", body)
+    validate_package("check", body)
     path = report_path(ctx["reports"], check)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(body), encoding="utf-8")

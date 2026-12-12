@@ -50,7 +50,11 @@ def audit_hands_share(ctx: dict, share: float) -> None:
 @given("the audit has no landmark measurements")
 def audit_no_landmarks(ctx: dict) -> None:
     data = load_json(ctx["audit_path"])
-    data["hands_detected_share"] = {"overall": None, "per_signer": {}}
+    share = data["hands_detected_share"]
+    share.update(overall=None, per_signer={})
+    for key, empty in (("any_hand", None), ("tokens_measured", 0), ("frames_measured", 0)):
+        if key in share:
+            share[key] = empty
     ctx["audit_path"].write_text(json.dumps(data), encoding="utf-8")
 
 

@@ -53,7 +53,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg libegl1 libgles2
       - name: Install harness and package
         id: install
         run: |
@@ -61,7 +61,8 @@ jobs:
           if [ -f pyproject.toml ]; then
             pip install build
             python -m build --wheel --outdir dist
-            pip install dist/*.whl
+            whl=$(ls dist/*.whl)
+            pip install "${whl}[landmarks,compat]"
             echo "impl=true" >> "$GITHUB_OUTPUT"
           else
             echo "impl=false" >> "$GITHUB_OUTPUT"

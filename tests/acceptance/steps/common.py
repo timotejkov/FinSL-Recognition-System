@@ -28,6 +28,20 @@ def validate(name: str, instance: object) -> None:
         raise AssertionError(f"does not match contract {name}:\n" + "\n".join(lines))
 
 
+def validate_package(name: str, instance: object) -> None:
+    """Validate a synthetic fixture against the schema the finsl package ships, when it ships one."""
+    try:
+        from importlib.resources import files
+
+        path = files("finsl.schemas").joinpath(f"{name}.schema.json")
+        schema = json.loads(path.read_text(encoding="utf-8"))
+    except (ImportError, FileNotFoundError, ModuleNotFoundError, OSError):
+        return
+    errors = list(Draft202012Validator(schema).iter_errors(instance))
+    if errors:
+        raise AssertionError(f"synthetic fixture does not match the package's {name} schema: {[e.message for e in errors[:5]]}")
+
+
 def last(ctx: dict) -> Result:
     assert ctx["results"], "no command has been run in this scenario"
     return ctx["results"][-1]

@@ -66,6 +66,24 @@ def finsl(request: pytest.FixtureRequest, tmp_path: Path) -> Finsl:
     return Finsl(base, cwd=tmp_path)
 
 
+@pytest.fixture(scope="session")
+def _landmark_model(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> None:
+    if os.environ.get("FINSL_HOLISTIC_MODEL"):
+        return
+    base = resolve_base_command(request.config.getoption("--finsl-cmd"))
+    if base is None:
+        return
+    result = Finsl(base, cwd=tmp_path_factory.mktemp("model")).fetch_model()
+    if result.code != 0:
+        pytest.fail(f"could not fetch the landmark model\n{result.describe()}")
+
+
+@pytest.fixture(autouse=True)
+def _model_for_landmark_tests(request: pytest.FixtureRequest) -> None:
+    if request.node.get_closest_marker("mediapipe"):
+        request.getfixturevalue("_landmark_model")
+
+
 @pytest.fixture
 def ctx(tmp_path: Path) -> dict:
     """State shared by the steps of one scenario."""

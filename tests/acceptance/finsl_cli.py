@@ -104,6 +104,10 @@ class Finsl:
         self.history.append(result)
         return result
 
+    # Landmark backend model, fetched once and checked against its pinned SHA-256
+    def fetch_model(self) -> Result:
+        return self.run("landmarks", "fetch-model")
+
     # Data import (FR-DAT-01, FR-DAT-02)
     def import_cfinsl(self, eaf_dir: Path, video_dir: Path, out: Path) -> Result:
         return self.run("import", "cfinsl", "--eaf", eaf_dir, "--video", video_dir, "--out", out)

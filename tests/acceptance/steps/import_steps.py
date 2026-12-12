@@ -34,6 +34,8 @@ def rows_of(ctx: dict, signer: str) -> list[dict]:
 
 
 def resolve_video(ctx: dict, row: dict) -> Path:
+    if not row.get("video_path"):
+        raise AssertionError(f"{row['clip_id']} has no video")
     p = Path(row["video_path"])
     for candidate in (p, ctx["root"] / p, ctx["video_dir"] / p, ctx["video_dir"] / p.name):
         if candidate.is_absolute() and candidate.exists():
@@ -212,7 +214,8 @@ def rows_match_contract(ctx: dict) -> None:
     assert rows, "manifest is empty"
     for r in rows:
         validate("manifest_row", r)
-        assert r["start_ms"] < r["end_ms"], r
+        if r["end_ms"] is not None:
+            assert r["start_ms"] < r["end_ms"], r
 
 
 @then(parsers.parse('every manifest row has source "{source}" and licence "{licence}"'))
@@ -282,7 +285,10 @@ def report_lists_missing(ctx: dict, signer: str) -> None:
 def no_row_missing_video(ctx: dict) -> None:
     missing = {ctx["signers"][s][0].video_name(s) for s in ctx.get("missing_videos", [])}
     rows = manifest_rows(ctx) if ctx["manifest"].exists() else []
-    assert not [r for r in rows if Path(r["video_path"]).name in missing]
+    # A segment without its video cannot be trained on, so it must not enter the
+    # manifest, where the audit would count it toward candidate signs (FR-DAT-04).
+    bad = [r for r in rows if not r.get("video_path") or Path(r["video_path"]).name in missing]
+    assert not bad, f"manifest rows without a usable video: {[r['clip_id'] for r in bad]}"
 
 
 # --------------------------------------------------------------------------- dictionary import
