@@ -95,6 +95,7 @@ class CfinslImporter:
         self._sha_cache: dict[Path, str] = {}
         self._codes: dict[str, str] = {}
         self._imdi: dict[str, str] = {}
+        self._imdi_problem: str | None = None
         self.imdi_rx = re.compile(cfg["imdi_signer_pattern"])
         pattern = cfg.get("filename_signer_pattern")
         self.filename_signer_rx = re.compile(pattern) if pattern else None
@@ -142,6 +143,7 @@ class CfinslImporter:
             doc = parse_eaf(eaf_path)
             self._codes = {}
             self._imdi, imdi_problem = self._imdi_for(eaf_path)
+            self._imdi_problem = imdi_problem
             if imdi_problem:
                 report["imdi_rejected"].append({"eaf": rel, "reason": imdi_problem})
             report["eaf_files"] += 1
@@ -461,9 +463,9 @@ class CfinslImporter:
     def _signer_id(self, stem: str, participant: str) -> tuple[str, str]:
         """Return (source, signer_id).
 
-        The source is ``map``, ``imdi``, ``participant``, ``filename`` (the corpus file
-        naming convention, which the IMDI metadata confirms identifies a signer within a
-        pair across tasks) or ``session`` (any other file name: not trusted for folds).
+        The source is ``map``, ``imdi``, ``filename`` (the corpus file naming convention,
+        which the IMDI metadata confirms identifies a signer within a pair across tasks),
+        ``participant`` or ``session`` (any other file name: not trusted for folds).
         """
         mapped = self.signer_map.get((stem, participant))
         if mapped:
@@ -471,15 +473,18 @@ class CfinslImporter:
         named = self._imdi.get(participant)
         if named:
             return "imdi", named
+        # The corpus file name outranks a PARTICIPANT code, so a code present in only some
+        # tasks of a pair cannot split a signer. It is not used when the session's IMDI was
+        # rejected: conflicting metadata leaves the identity to a signer map.
+        fm = self.filename_signer_rx.match(stem) if self.filename_signer_rx else None
+        if fm and not self._imdi_problem:
+            n = str(int(participant)) if participant.isdigit() else participant
+            return "filename", (
+                f"{self.cfg['imdi_signer_prefix']}{fm.group('year')}_{fm.group('pair')}_{n}"
+            )
         code = self._codes.get(participant)
         if code and self.cfg.get("signer_from_participant_attribute", True):
             return "participant", code
-        fm = self.filename_signer_rx.match(stem) if self.filename_signer_rx else None
-        if fm:
-            return "filename", (
-                f"{self.cfg['imdi_signer_prefix']}{fm.group('year')}_{fm.group('pair')}_"
-                f"{int(participant)}"
-            )
         m = self.signer_rx.match(stem)
         session = m.group("session") if m else stem
         return "session", f"{session}_P{participant}"

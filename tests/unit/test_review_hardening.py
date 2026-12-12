@@ -384,9 +384,10 @@ def test_imdi_of_another_pair_is_rejected(tmp_path: Path) -> None:
     write_video(tmp_path / "v" / "CFINSL2015_023_03.mp4", frames=80)
     report = _import(tmp_path / "eaf", tmp_path / "v", tmp_path / "out")
     rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
-    assert (rows[0]["signer_id"], rows[0]["signer_id_source"]) == ("cfinsl-2015_023_1", "filename")
+    # Conflicting metadata: neither IMDI nor the file name is trusted; data-audit will block.
+    assert rows[0]["signer_id_source"] == "session"
     assert "differs" in report["imdi_rejected"][0]["reason"]
-    assert report["signer_id_session_fallback"] == []
+    assert report["signer_id_session_fallback"] != []
 
 
 def test_unlinked_camera_is_reported(tmp_path: Path) -> None:
@@ -479,3 +480,20 @@ def test_imdi_without_the_participant_falls_back_to_the_file_name(tmp_path: Path
     rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
     got = {(r["signer_id"], r["signer_id_source"]) for r in rows}
     assert got == {("cfinsl-2014_011_1", "imdi"), ("cfinsl-2014_011_3", "filename")}
+
+
+def test_one_signer_one_id_with_and_without_imdi(tmp_path: Path) -> None:
+    for task, imdi in (("03", True), ("04", False)):
+        stem = f"CFINSL2014_011_{task}"
+        write_eaf(
+            tmp_path / "eaf" / f"{stem}.eaf",
+            [("ID_1_oik", 1000, 1500, "TALO", None, None)],
+            media=[f"{stem}.mp4"],
+        )
+        if imdi:
+            (tmp_path / "eaf" / f"{stem}.imdi").write_text(IMDI, encoding="utf-8")
+        write_video(tmp_path / "v" / f"{stem}.mp4", frames=80)
+    _import(tmp_path / "eaf", tmp_path / "v", tmp_path / "out")
+    rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
+    assert {r["signer_id"] for r in rows} == {"cfinsl-2014_011_1"}
+    assert {r["signer_id_source"] for r in rows} == {"imdi", "filename"}
