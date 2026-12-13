@@ -850,11 +850,14 @@ class SignModel:
         self,
         clip: np.ndarray,
         span: tuple[int, int],
-        mirrored: bool | None = None,
+        mirrored: bool | None = False,
         prior_correction: bool = True,
     ) -> np.ndarray | None:
         """Probabilities of the signs for one segment (see :func:`live_view` and
-        :meth:`probabilities`), or None when it has no shoulder reference."""
+        :meth:`probabilities`), or None when it has no shoulder reference. By default the
+        signer is taken as right-handed: on held-out corpus tokens that costs 2 points of
+        top-1 against the annotated hand, where letting the wrist motion of the segment
+        decide (``mirrored`` None) costs 11."""
         view = live_view(clip, span, mirrored, self.net.cfg.max_len, self.min_window)
         if view is None:
             return None

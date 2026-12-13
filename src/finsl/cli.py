@@ -913,8 +913,9 @@ def build_parser() -> argparse.ArgumentParser:
     dm.add_argument(
         "--hand",
         choices=("auto", "right", "left"),
-        default="auto",
-        help="the signer's dominant hand; auto takes the hand that moves more in each sign",
+        default="right",
+        help="the signer's dominant hand; auto takes the hand that moves more in each sign, "
+        "which is wrong for about a third of signs",
     )
     dm.add_argument(
         "--min-confidence",
