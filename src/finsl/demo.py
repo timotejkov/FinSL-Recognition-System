@@ -402,7 +402,14 @@ def draw_text(
     if status:
         draw.rectangle((0, h - h // 16, img.width, h), fill=(0, 0, 0, 150))
         colour = (255, 190, 60, 255) if warn else (200, 200, 200, 255)
-        draw.text((h // 30, h - h // 18), status, font=small, fill=colour)
+        # A line too long for the picture is set smaller, not cut off at the edge.
+        room = img.width - 2 * (h // 30)
+        fits = (
+            small
+            if small.getlength(status) <= room
+            else _font(int(h // 24 * room / small.getlength(status)))
+        )
+        draw.text((h // 30, h - h // 18), status, font=fits, fill=colour)
     out = np.asarray(Image.alpha_composite(img, layer).convert("RGB"))
     return np.ascontiguousarray(out[:, :, ::-1])
 

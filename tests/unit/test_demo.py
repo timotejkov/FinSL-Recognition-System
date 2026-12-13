@@ -299,6 +299,10 @@ def test_overlay_draws_finnish_glosses_and_the_status_line() -> None:
     assert not frame.any()  # the camera frame itself is left alone
     out = draw_text(frame, None, "last sign: ÄITI 30%")
     assert out[-15:].max() > 150 and not out[:200].any()  # only the line at the bottom
+    # A line longer than the picture is wide is set smaller: its end is still drawn, and
+    # the right margin stays free.
+    out = draw_text(frame, None, "ready   |   right-handed   |   last sign: " + "ÄITI 30%  " * 6)
+    assert out[-15:, 160:312].max() > 150 and not out[-15:, 314:].max() > 150
 
 
 def test_every_cut_sign_is_described() -> None:
