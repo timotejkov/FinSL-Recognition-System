@@ -71,12 +71,16 @@ def test_cfinsl_rows(corpus: dict[str, Path], capsys: pytest.CaptureFixture[str]
         "unresolved": 2,
     }
 
-    # One signer's tokens are all in one fold; two signers -> two folds.
-    folds = json.loads((corpus["root"] / "folds.json").read_text())["signers"]
+    # One signer's tokens are all in one fold, and the two partners of a pair, recorded in
+    # the same annotation file, share it.
+    doc = json.loads((corpus["root"] / "folds.json").read_text())
+    folds = doc["signers"]
     assert set(folds) == {"cfinsl-2014_011_1", "cfinsl-2014_011_2"}
     for r in rows:
         assert r["fold"] == folds[r["signer_id"]]
-    assert len(set(folds.values())) == 2
+    assert len(set(folds.values())) == 1
+    assert doc["schema"] == "finsl.folds/2"
+    assert doc["groups"] == [["cfinsl-2014_011_1", "cfinsl-2014_011_2"]]
 
 
 def test_rerun_is_byte_identical(corpus: dict[str, Path]) -> None:
@@ -238,3 +242,41 @@ def test_signbank_then_cfinsl_resolves_by_gloss(
     assert koira and all(r["sign_id"] == "signbank:77" for r in koira)
     sources = json.loads((corpus["root"] / "sources.json").read_text())["sources"]
     assert set(sources) == {"cfinsl-p1", "signbank"}
+
+
+def test_existing_folds_that_split_a_pair_are_refused(corpus: dict[str, Path]) -> None:
+    corpus["root"].mkdir(parents=True)
+    (corpus["root"] / "folds.json").write_text(
+        json.dumps(
+            {"schema": "finsl.folds/1", "signers": {"cfinsl-2014_011_1": 3, "cfinsl-2014_011_2": 1}}
+        )
+    )
+    assert _import(corpus) == 2  # data format error: reassign the folds
+
+
+def test_folds_assign_regroups_and_keeps_links(corpus: dict[str, Path]) -> None:
+    from finsl.cli import main
+
+    assert _import(corpus) == 0
+    root = corpus["root"]
+    assert main(["folds", "assign", "--root", str(root)]) == 0
+    assert main(["folds", "assign", "--root", str(root), "--link", "cfinsl-2014_011_1"]) == 2
+    assert main(["folds", "assign", "--root", str(root), "--link", "x,cfinsl-2014_011_1"]) == 2
+    assert (
+        main(
+            [
+                "folds",
+                "assign",
+                "--root",
+                str(root),
+                "--link",
+                "cfinsl-2014_011_1,cfinsl-2014_011_2",
+            ]
+        )
+        == 0
+    )
+    doc = json.loads((root / "folds.json").read_text())
+    assert doc["links"] == [["cfinsl-2014_011_1", "cfinsl-2014_011_2"]]
+    # A re-import keeps the folds and the links.
+    assert _import(corpus) == 0
+    assert json.loads((root / "folds.json").read_text())["links"] == doc["links"]
