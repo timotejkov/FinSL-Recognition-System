@@ -16,6 +16,7 @@ from finsl.model.spot import spot_segments
 from finsl.model.store import Store, build_stream_store, open_store
 
 from .test_model import BACKEND, FPS, _corpus, _cv_store
+from .test_spot import _dictionary
 
 CFG = G.TaggerConfig(dim=32, layers=1, chunk=100, epochs=100, batch_size=8, reference_frames=25)
 
@@ -50,6 +51,9 @@ def test_stream_store_holds_each_recording_with_all_its_tokens(streams: Store) -
 def test_tags_mark_where_tokens_begin_and_last() -> None:
     got = G.tags([[2, 5, "a", "lexical", None], [5, 7, None, "pointing", None], [9, 30, "b"]], 12)
     assert got.tolist() == [2, 2, 0, 1, 1, 0, 1, 2, 2, 0, 1, 1]
+    # The other hand of a sign, annotated inside it, begins nothing; a sign that only
+    # overlaps the one before does.
+    assert G.tags([[0, 6], [2, 5], [4, 8]], 9).tolist() == [0, 1, 1, 1, 0, 1, 1, 1, 2]
 
 
 def test_reference_follows_the_shoulders_of_the_last_frames() -> None:
@@ -105,9 +109,17 @@ def test_tagger_learns_to_cut_the_signs_of_an_unseen_signer(streams: Store, tmp_
     )
     cuts = tagger.segments(clip)
     assert G.match(cuts, [(t[0], t[1]) for t in streams.items[0]["tokens"]]) >= 15
-    # Without a held-out fold every stream is trained on and nothing is scored.
+    # Without a held-out fold every stream is trained on and nothing is scored. Dictionary
+    # clips come in as streams of one sign.
     quick = G.TaggerConfig(dim=8, layers=1, chunk=50, epochs=1, batch_size=2)
-    assert G.fit_tagger(streams, quick, tmp_path / "all")["held_out"] is None
+    report = G.fit_tagger(streams, quick, tmp_path / "all")
+    assert report["held_out"] is None and report["dictionary_clips"] == 0
+    dictionary = _dictionary(tmp_path / "dictionary")
+    both = G.fit_tagger(streams, quick, tmp_path / "both", dictionary=dictionary)
+    assert both["dictionary_clips"] == 12
+    assert both["signing_share_trained"] < report["signing_share_trained"]
+    with pytest.raises(DataFormatError, match="not a dictionary store"):
+        G.fit_tagger(streams, quick, tmp_path / "bad", dictionary=streams)
 
 
 def test_cut_signs_are_named_by_the_classifier(streams: Store, tmp_path: Path) -> None:

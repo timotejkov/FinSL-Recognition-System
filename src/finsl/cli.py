@@ -514,9 +514,14 @@ def cmd_model_tagger(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     if a.epochs is not None:
         tc = replace(tc, epochs=a.epochs)
     doc = fit_tagger(
-        open_store(a.streams), tc, a.out, seed=a.seed, holdout_fold=a.holdout_fold,
+        open_store(a.streams),
+        tc,
+        a.out,
+        seed=a.seed,
+        holdout_fold=a.holdout_fold,
+        dictionary=open_store(a.dictionary_store) if a.dictionary_store else None,
         log=_progress(a),
-    )  # fmt: skip
+    )
     _emit(doc)
     return EXIT_OK
 
@@ -850,6 +855,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--holdout-fold",
         type=_non_negative_int,
         help="leave this fold's signers out of training and score the tagger on them",
+    )
+    tg.add_argument(
+        "--dictionary-store",
+        type=Path,
+        help="dictionary clips to train on as well: one sign between two rests",
     )
     tg.add_argument("--quiet", action="store_true")
     tg.set_defaults(func=cmd_model_tagger)

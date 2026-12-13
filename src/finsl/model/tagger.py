@@ -52,8 +52,14 @@ class TaggerConfig:
     batch_size: int = 32
     lr: float = 1e-3
     weight_decay: float = 0.01
-    scale: tuple[float, float] = (0.85, 1.15)  # size of the signer in the picture
-    hand_drop: float = 0.05  # share of frames that lose a hand, as tracking does
+    # Augmentation. Size and place of the signer cancel against the shoulders, so what is
+    # varied is what does not: x against y, the tilt of the camera, hands that tracking
+    # loses, and a camera slower than the model frame rate, which repeats frames.
+    stretch: tuple[float, float] = (0.9, 1.1)
+    rotate_deg: float = 10.0
+    hand_drop: float = 0.05  # share of frames that lose a hand
+    slow_camera: float = 0.3  # share of examples seen through a slower camera
+    slow_fps: tuple[float, float] = (12.0, 20.0)
     device: str = "auto"
 
     def __post_init__(self) -> None:
@@ -63,7 +69,7 @@ class TaggerConfig:
             raise ConfigError("delay must be 0 or more and shorter than a chunk")
 
     def to_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "scale": list(self.scale)}
+        return {**asdict(self), "stretch": list(self.stretch), "slow_fps": list(self.slow_fps)}
 
 
 def reference(points: np.ndarray, frames: int) -> tuple[np.ndarray, np.ndarray]:
@@ -106,12 +112,17 @@ def inputs(points: np.ndarray, frames: int) -> np.ndarray:
 
 def tags(tokens: list[list[Any]], length: int) -> np.ndarray:
     """The tag of every frame of a stream with these tokens ([first frame, end frame, ...]):
-    BEGIN on the first frame of each token, INSIDE on its others, OUTSIDE elsewhere."""
+    BEGIN on the first frame of each token, INSIDE on its others, OUTSIDE elsewhere. A
+    token that starts after another and ends no later than it is part of that one."""
     out = np.full(length, OUTSIDE, np.int64)
     for s0, s1, *_ in tokens:
         out[s0:s1] = INSIDE
-    for s0, *_ in tokens:
-        if s0 < length:
+    spans = [(int(t[0]), int(t[1])) for t in tokens]
+    for s0, s1 in spans:
+        # The other hand of a sign in progress, annotated as a token of its own, begins
+        # nothing.
+        within = any(a < s0 and s1 <= b for a, b in spans)
+        if s0 < length and not within:
             out[s0] = BEGIN
     return out
 
@@ -277,16 +288,25 @@ def fit_tagger(
     *,
     seed: int = 0,
     holdout_fold: int | None = None,
+    dictionary: Store | None = None,
     log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Train a tagger on the streams of a stream store and save it as ``tagger.pt``.
 
     With ``holdout_fold``, the streams of that fold's signers are left out of training and
     the tagger is scored on them (:func:`evaluate`); without, every stream with a fold is
-    trained on and there is no score.
+    trained on and there is no score. The clips of a ``dictionary`` store are trained on as
+    well, each a stream with one sign, its span: a signer at rest who makes one sign and
+    rests again, which corpus recordings of continuous signing hardly show.
     """
     if store.meta.get("source_kind") != "stream":
         raise DataFormatError(f"{store.root}: not a stream store (`finsl model store streams`)")
+    if dictionary is not None and (
+        dictionary.meta.get("source_kind") != "dictionary"
+        or dictionary.meta["layout"] != store.meta["layout"]
+        or dictionary.meta["fps"] != store.meta["fps"]
+    ):
+        raise DataFormatError(f"{dictionary.root}: not a dictionary store of the same layout")
     folded = [i for i, it in enumerate(store.items) if it.get("fold") is not None]
     train = [i for i in folded if store.items[i]["fold"] != holdout_fold]
     held = [i for i in folded if store.items[i]["fold"] == holdout_fold]
@@ -297,26 +317,39 @@ def fit_tagger(
     device = resolve_device(cfg.device)
     net = TaggerNet(cfg.dim, cfg.layers).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
-    lengths = np.array([store.items[i]["length"] for i in train], np.float64)
+    # What is trained on: (store, item, tags of its frames).
+    sources = [(store, i, tags(store.items[i]["tokens"], store.items[i]["length"])) for i in train]
+    for i, it in enumerate(dictionary.items if dictionary is not None else []):
+        sources.append((dictionary, i, tags([it["span"]], it["length"])))  # type: ignore[arg-type]
+    lengths = np.array([len(y) for _, _, y in sources], np.float64)
     steps = max(1, int(lengths.sum() / (cfg.chunk * cfg.batch_size)))
     total = steps * cfg.epochs
     lead = cfg.reference_frames  # frames before a chunk that only settle the reference
-    targets = {i: tags(store.items[i]["tokens"], store.items[i]["length"]) for i in train}
+    fps = float(store.meta["fps"])
 
     def example() -> tuple[np.ndarray, np.ndarray]:
-        i = train[int(rng.choice(len(train), p=lengths / lengths.sum()))]
-        n = store.items[i]["length"]
+        src, i, target = sources[int(rng.choice(len(sources), p=lengths / lengths.sum()))]
+        n = len(target)
         a = int(rng.integers(0, max(1, n - cfg.chunk + 1)))
         b = min(n, a + cfg.chunk)
-        at = store.items[i]["offset"]
-        clip = np.array(store.frames[at + max(0, a - lead) : at + b], np.float32)
+        at = src.items[i]["offset"]
+        clip = np.array(src.frames[at + max(0, a - lead) : at + b], np.float32)
+        if rng.random() < cfg.slow_camera:
+            # Each frame shows what a camera of that rate last delivered.
+            step = fps / rng.uniform(*cfg.slow_fps)
+            clip = clip[(np.floor(np.arange(len(clip)) / step) * step).astype(np.int64)]
         if rng.integers(2):
             clip = F.mirror(clip)
-        clip *= np.float32(rng.uniform(*cfg.scale))
+        angle = math.radians(rng.uniform(-cfg.rotate_deg, cfg.rotate_deg))
+        turn = np.array(
+            [[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]], np.float32
+        )
+        turn[0] *= rng.uniform(*cfg.stretch)
+        clip = clip @ turn.T
         for hand in ("right_hand", "left_hand"):
             clip[rng.random(len(clip)) < cfg.hand_drop, F.SLICES[hand]] = np.nan
         x = inputs(clip, cfg.reference_frames)[a - max(0, a - lead) :]
-        y = targets[i][a:b]
+        y = target[a:b]
         # The answer for a frame comes ``delay`` frames later; the first ones have none.
         y = np.concatenate([np.full(cfg.delay, -100), y])[: len(y)]
         pad = cfg.chunk - len(x)
@@ -365,12 +398,19 @@ def fit_tagger(
         "schema": "finsl.tagger-fit/1",
         "tagger_sha256": sha256_file(out / "tagger.pt"),
         "train_streams": len(train),
-        "train_minutes": round(float(lengths.sum()) / float(store.meta["fps"]) / 60.0, 1),
+        "train_minutes": round(float(lengths.sum()) / fps / 60.0, 1),
+        "dictionary_clips": len(sources) - len(train),
+        "signing_share_trained": round(
+            float(np.mean(np.concatenate([y for _, _, y in sources]) != OUTSIDE)), 4
+        ),
         "holdout_fold": holdout_fold,
         "held_out": evaluate(tagger, store, held) if held and holdout_fold is not None else None,
         "seed": seed,
         "config": cfg.to_dict(),
         "store_sha256": sha256_file(store.root / "store.json"),
+        "dictionary_store_sha256": sha256_file(dictionary.root / "store.json")
+        if dictionary is not None
+        else None,
         "device": device.type,
         "torch_version": torch.__version__,
         "code_version": __version__,
