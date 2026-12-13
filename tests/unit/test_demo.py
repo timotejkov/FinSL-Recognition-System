@@ -385,6 +385,10 @@ def test_guide_finds_reference_videos_and_scores_answers(tmp_path: Path, model_p
         guide_items(model, ["SAMA"], videos)
     with pytest.raises(InputMissingError):
         guide_items(model, ["KOIRA"], tmp_path / "none")
+    # An entry can hold videos of several forms: the one to show can be named.
+    assert guide_items(model, ["KOIRA@vid7"], videos)[0][1].name == "KOIRA-100_vid7.mp4"
+    with pytest.raises(InputMissingError, match="no reference video vid9 for KOIRA"):
+        guide_items(model, ["KOIRA@vid9"], videos)
 
     guide = Guide(items[:2])
     assert guide.current == items[0]
@@ -396,6 +400,9 @@ def test_guide_finds_reference_videos_and_scores_answers(tmp_path: Path, model_p
         guide.record([("KOIRA", 1.0)])
     guide.undo()  # the second answer was a stray movement
     assert guide.current == items[1] and guide.summary() == "1 of 1 right, 1 of 1 in the top 3"
+    missed = guide.skip()  # made, and not recognised
+    assert missed["expected"] == "KOIRA" and not missed["top1"] and not missed["top3"]
+    assert guide.current is None and guide.summary() == "1 of 2 right, 1 of 2 in the top 3"
 
     import cv2
 

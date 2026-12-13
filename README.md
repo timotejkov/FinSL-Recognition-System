@@ -176,6 +176,8 @@ A window opens with the camera picture and the landmarks drawn over it. Stand so
 - Left-handed signers add `--hand left`.
 - On macOS the terminal needs camera permission (System Settings > Privacy & Security > Camera).
 - To run on a video file instead of the camera, add `--video FILE`.
+- For a guided test, add `--guide KOIRA,VESI,MIES --videos DIR` (`DIR` holds the Signbank videos): the window shows which sign to make, with its reference video, and scores the answers. An answer is what the demo recognised until your hands pause; `n` marks a sign that was not recognised, `u` takes the last answer back. `KOIRA@vid3706` names the reference video where an entry holds several forms.
+- With `--log DIR`, the session is saved in `DIR` (personal data: keep it out of the repository).
 
 ### Measuring accuracy
 
