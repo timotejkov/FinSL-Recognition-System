@@ -5,7 +5,8 @@ where they rest: make the sign and bring the hands back, or out of the picture (
 shows while a sign is being followed; see :class:`Segmenter`). The segment then goes through
 the same steps as a test clip in training (aspect, resampling to the model frame rate, token
 window, shoulder normalisation, mirroring; see :func:`finsl.model.train.live_view`). The
-sign is shown when the model is confident enough; every result is printed in the terminal.
+sign is shown when the model is confident enough; a status line at the bottom (and the
+terminal) reports every sign that was cut, also the ones too unsure to show.
 
 The model was trained mostly on signs cut from conversations; a sign made from rest also
 contains the movement to and from the rest position, which is the condition the citation
@@ -14,6 +15,7 @@ test of cross-validation measures.
 
 from __future__ import annotations
 
+import json
 import time
 from collections import deque
 from collections.abc import Iterator
@@ -174,23 +176,30 @@ class Recogniser:
     min_hand_share: float = 0.5
     top: int = 3
     segmenter: Segmenter = field(default_factory=Segmenter)
+    last_segment: Segment | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.hand not in HANDS:
             raise ConfigError(f"hand must be one of {HANDS}, not {self.hand!r}")
 
     def feed(self, t_ms: int, points: np.ndarray) -> list[tuple[str, float]] | None:
-        """Add a frame. Returns (gloss, probability) of the best signs, best first, when
-        this frame completes a sign; show it only if :meth:`confident`."""
-        seg = self.segmenter.feed(t_ms, points)
-        return None if seg is None else self.classify(seg)
+        """Add a frame. When it completes a sign, returns (gloss, probability) of the best
+        signs (see :meth:`classify`); show them only if :meth:`confident`."""
+        return self._result(self.segmenter.feed(t_ms, points))
 
     def end(self) -> list[tuple[str, float]] | None:
         """The input ended: classify the sign in progress, if any."""
-        seg = self.segmenter.end()
-        return None if seg is None else self.classify(seg)
+        return self._result(self.segmenter.end())
 
-    def classify(self, seg: Segment) -> list[tuple[str, float]] | None:
+    def _result(self, seg: Segment | None) -> list[tuple[str, float]] | None:
+        if seg is None:
+            return None
+        self.last_segment = seg
+        return self.classify(seg)
+
+    def classify(self, seg: Segment) -> list[tuple[str, float]]:
+        """The best signs for a segment, best first; empty when it cannot be classified
+        (no hand detected in most of it, or no shoulders)."""
         fps = self.model.fps
         clip = F.resample(seg.points, seg.t_ms, fps)
         t0 = int(seg.t_ms[0])
@@ -199,19 +208,19 @@ class Recogniser:
         wrists = [F.SLICES["right_hand"].start, F.SLICES["left_hand"].start]
         hand = np.isfinite(clip[s0:s1, wrists, 0]).any(axis=1)
         if s1 <= s0 or hand.mean() < self.min_hand_share:
-            return None
+            return []
         # Left-handed signers are mirrored as left-hand tokens are in training. "auto" is
         # the rule used for dictionary clips: the hand that moves more is the dominant one.
         mirrored = {"auto": None, "right": False, "left": True}[self.hand]
         probs = self.model.classify(clip, (s0, s1), mirrored, self.prior_correction)
         if probs is None:
-            return None
+            return []
         best = np.argsort(-probs)[: self.top]
         return [(self.model.glosses[i], float(probs[i])) for i in best]
 
     def confident(self, result: list[tuple[str, float]]) -> bool:
         """Whether a result is sure enough to show."""
-        return result[0][1] >= self.min_confidence
+        return bool(result) and result[0][1] >= self.min_confidence
 
 
 # ------------------------------------------------------------------------------ window
@@ -266,22 +275,37 @@ def _font(size: int) -> Any:
     return ImageFont.load_default(size)
 
 
-def draw_result(bgr: np.ndarray, result: list[tuple[str, float]]) -> np.ndarray:
-    """The best sign in large type with the runners-up below it, on a dark band."""
+def draw_text(
+    bgr: np.ndarray, result: list[tuple[str, float]] | None, status: str = ""
+) -> np.ndarray:
+    """The recognised sign in large type with the runners-up below it, on a dark band at
+    the top, and a small status line at the bottom. Drawn with Pillow for Ä and Ö."""
     from PIL import Image, ImageDraw
 
     h = bgr.shape[0]
     big, small = _font(h // 10), _font(h // 24)
     img = Image.fromarray(bgr[:, :, ::-1]).convert("RGBA")
-    band = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(band)
-    draw.rectangle((0, 0, img.width, h // 5), fill=(0, 0, 0, 150))
-    gloss, p = result[0]
-    draw.text((h // 30, h // 60), f"{gloss}  {p:.0%}", font=big, fill=(255, 255, 255, 255))
-    rest = "   ".join(f"{g} {q:.0%}" for g, q in result[1:])
-    draw.text((h // 30, h // 7), rest, font=small, fill=(200, 200, 200, 255))
-    out = np.asarray(Image.alpha_composite(img, band).convert("RGB"))
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    if result:
+        draw.rectangle((0, 0, img.width, h // 5), fill=(0, 0, 0, 150))
+        gloss, p = result[0]
+        draw.text((h // 30, h // 60), f"{gloss}  {p:.0%}", font=big, fill=(255, 255, 255, 255))
+        rest = "   ".join(f"{g} {q:.0%}" for g, q in result[1:])
+        draw.text((h // 30, h // 7), rest, font=small, fill=(200, 200, 200, 255))
+    if status:
+        draw.rectangle((0, h - h // 16, img.width, h), fill=(0, 0, 0, 150))
+        draw.text((h // 30, h - h // 18), status, font=small, fill=(200, 200, 200, 255))
+    out = np.asarray(Image.alpha_composite(img, layer).convert("RGB"))
     return np.ascontiguousarray(out[:, :, ::-1])
+
+
+def describe(result: list[tuple[str, float]], sure: bool) -> str:
+    """One line on the last sign that was cut, for the status line and the terminal."""
+    if not result:
+        return "last sign: not classified (no hand detected in most of it)"
+    line = "  ".join(f"{g} {p:.0%}" for g, p in result)
+    return f"last sign: {line}" + ("" if sure else "  (too unsure to show)")
 
 
 def _frames(cv2: Any, cap: Any, live: bool) -> Iterator[tuple[int, np.ndarray]]:
@@ -297,8 +321,23 @@ def _frames(cv2: Any, cap: Any, live: bool) -> Iterator[tuple[int, np.ndarray]]:
         yield last, bgr
 
 
-def _line(result: list[tuple[str, float]]) -> str:
-    return "  ".join(f"{g} {p:.0%}" for g, p in result)
+def save_sign(
+    log: Path, n: int, seg: Segment, result: list[tuple[str, float]], aspect: float
+) -> None:
+    """Keep what the model was given for one sign: ``sign-NNN.npz`` with the frame points,
+    their times, the span and the picture's aspect, and a line in ``signs.jsonl`` with the
+    answer. Landmarks of a person are personal data: the folder stays on this machine."""
+    log.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(
+        log / f"sign-{n:03d}.npz",
+        t_ms=seg.t_ms,
+        points=seg.points,
+        span_ms=np.array([seg.start_ms, seg.end_ms]),
+        aspect=aspect,
+    )
+    with open(log / "signs.jsonl", "a", encoding="utf-8") as f:
+        row = {"sign": n, "start_ms": seg.start_ms, "end_ms": seg.end_ms, "result": result}
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def run(
@@ -306,8 +345,11 @@ def run(
     recogniser: Recogniser,
     camera: int = 0,
     video: Path | None = None,
+    log: Path | None = None,
 ) -> None:  # pragma: no cover - needs a camera or video, a display and MediaPipe
-    """Show the camera (or a video file) with landmarks and recognised signs until q or Esc."""
+    """Show the camera (or a video file) with landmarks and recognised signs until q or Esc.
+    With ``log``, every sign that is cut is saved there (:func:`save_sign`) with a picture
+    of the window at that moment."""
     import cv2
 
     if not hasattr(backend, "stream"):
@@ -336,6 +378,9 @@ def run(
 
     result: list[tuple[str, float]] | None = None
     result_at = 0
+    status = "make a sign, then bring your hands back to rest"
+    # Numbering goes on after the signs a folder already holds from earlier runs.
+    signs = len(list(log.glob("sign-*.npz"))) if log is not None else 0
     try:
         for t, parts in backend.stream(rgb_frames()):
             bgr = shown[0]
@@ -344,9 +389,10 @@ def run(
             points = frame_points(parts, w / h)
             new = recogniser.feed(t, points)
             if new is not None:
-                # Every sign is printed; only a confident one is shown in the window.
+                # Every sign that was cut is reported; only a confident one is shown large.
                 sure = recogniser.confident(new)
-                print(_line(new) + ("" if sure else "  (not shown: too unsure)"), flush=True)
+                status = describe(new, sure)
+                print(status, flush=True)
                 result, result_at = (new, t) if sure else (None, 0)
             elif recogniser.segmenter.signing or t - result_at > RESULT_SHOWN_MS:
                 result = None
@@ -355,15 +401,18 @@ def run(
                 bgr = cv2.flip(bgr, 1)  # a camera is shown like a mirror
             if recogniser.segmenter.signing:  # green dot: these frames belong to a sign
                 cv2.circle(bgr, (w - 40, h - 40), 16, (80, 220, 80), -1, cv2.LINE_AA)
-            if result is not None:
-                bgr = draw_result(bgr, result)
+            bgr = draw_text(bgr, result, status)
+            if new is not None and log is not None and recogniser.last_segment is not None:
+                signs += 1
+                save_sign(log, signs, recogniser.last_segment, new, w / h)
+                cv2.imwrite(str(log / f"sign-{signs:03d}.jpg"), bgr)
             cv2.imshow(WINDOW, bgr)
             if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
                 break
         else:
             last = recogniser.end()
             if last is not None:
-                print(_line(last), flush=True)
+                print(describe(last, recogniser.confident(last)), flush=True)
     finally:
         cap.release()
         cv2.destroyAllWindows()

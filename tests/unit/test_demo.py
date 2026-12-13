@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from finsl.demo import Recogniser, Segmenter, draw_result, frame_points
+from finsl.demo import Recogniser, Segmenter, describe, draw_text, frame_points, save_sign
 from finsl.errors import ConfigError, DataFormatError
 from finsl.model import features as F
 
@@ -170,7 +170,7 @@ def model_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def _recognised(rec: Recogniser, stream: list[tuple[int, np.ndarray]]) -> list[str]:
-    return [r[0][0] for t, p in stream if (r := rec.feed(t, p)) is not None]
+    return [r[0][0] for t, p in stream if (r := rec.feed(t, p))]
 
 
 def test_saved_model_recognises_signs_in_a_camera_stream(model_path: Path) -> None:
@@ -256,12 +256,20 @@ def test_other_files_are_not_loaded_as_models(tmp_path: Path, model_path: Path) 
         load_model(tmp_path / "old.pt")
 
 
-def test_result_overlay_draws_finnish_glosses() -> None:
+def test_overlay_draws_finnish_glosses_and_the_status_line() -> None:
     frame = np.zeros((240, 320, 3), np.uint8)
-    out = draw_result(frame, [("TIETÄÄ", 0.91), ("ÄITI", 0.05), ("YÖ", 0.02)])
+    out = draw_text(frame, [("TIETÄÄ", 0.91), ("ÄITI", 0.05), ("YÖ", 0.02)])
     assert out.shape == frame.shape and out.dtype == np.uint8
     assert out[:48].max() > 200 and not out[60:].any()  # text in the band at the top only
     assert not frame.any()  # the camera frame itself is left alone
+    out = draw_text(frame, None, "last sign: ÄITI 30%")
+    assert out[-15:].max() > 150 and not out[:200].any()  # only the line at the bottom
+
+
+def test_every_cut_sign_is_described() -> None:
+    assert describe([("KOIRA", 0.91), ("VESI", 0.05)], True) == "last sign: KOIRA 91%  VESI 5%"
+    assert describe([("KOIRA", 0.31)], False).endswith("(too unsure to show)")
+    assert "no hand detected" in describe([], False)
 
 
 @pytest.mark.parametrize(
@@ -297,3 +305,20 @@ def test_a_live_segment_gets_the_view_of_a_stored_test_clip(tmp_path: Path) -> N
         live = live_view(store.clip(i), tuple(item["span"]), None, max_len=16, min_window=12)
         assert live is not None
         np.testing.assert_array_equal(live, eval_view(store, i, max_len=16, min_window=12))
+
+
+def test_a_logged_sign_can_be_classified_again(tmp_path: Path, model_path: Path) -> None:
+    import json
+
+    from finsl.demo import Segment
+    from finsl.model.train import load_model
+
+    rec = Recogniser(load_model(model_path), segmenter=Segmenter(aspect=1.0))
+    results = [r for t, p in _stream([2]) if (r := rec.feed(t, p)) is not None]
+    assert rec.last_segment is not None
+    save_sign(tmp_path / "log", 1, rec.last_segment, results[0], aspect=1.0)
+    row = json.loads((tmp_path / "log" / "signs.jsonl").read_text(encoding="utf-8"))
+    assert row["sign"] == 1 and row["result"][0][0] == results[0][0][0]
+    z = np.load(tmp_path / "log" / "sign-001.npz")
+    seg = Segment(z["t_ms"], z["points"], int(z["span_ms"][0]), int(z["span_ms"][1]))
+    assert rec.classify(seg) == results[0]
