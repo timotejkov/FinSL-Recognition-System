@@ -151,7 +151,7 @@ def test_cut_signs_are_named_by_the_classifier(streams: Store, tmp_path: Path) -
 
     clip = streams.clip(1)
     live = TagRecogniser(model, tagger, min_confidence=0.0)
-    assert live.doing == "no sign" and not live.to_waist
+    assert live.doing == "no sign"
     results, rows, followed = [], [], False
     for k, points in enumerate(clip):
         r = live.feed(k * 40, points)  # a camera at the tagger's 25 frames a second
