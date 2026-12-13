@@ -991,6 +991,14 @@ def test_citation_clips_are_held_out_of_training_and_tested(tmp_path: Path) -> N
     lab = {"signbank:100": 0, "signbank:101": 1, "signbank:102": 2}
     kept = dictionary_examples(train_dict, lab, set(), cit)
     assert {train_dict.items[e.index]["signer_id"] for e in kept} == {"signer-9"}
+    # An unknown signer may be anyone: it is held out against every signer of the sign.
+    anon = _dict_store(
+        [dict(r, signer_id=None) for r in rows[:1]], cache, tmp_path / "anon", "anon"
+    )
+    assert all(
+        train_dict.items[e.index]["label"] != "signbank:100"
+        for e in dictionary_examples(train_dict, lab, set(), anon)
+    )
     cfg = TrainConfig.from_dict(
         {"epochs": 12, "batch_size": 16, "warmup_epochs": 1, "net": {**SMALL_NET, "dim": 32}}
     )
@@ -1012,9 +1020,20 @@ def test_citation_clips_are_held_out_of_training_and_tested(tmp_path: Path) -> N
     with np.load(tmp_path / "cv" / "runs" / "s-seed0-fold0" / "citation_probs.npz") as z:
         assert z["probs"].shape == (6, 3) and sorted(z["labels"]) == [0, 0, 1, 1, 2, 2]
     doc = summarise(st, vocab, tmp_path / "cv", seeds=[0], min_size=2, step=1)
-    rows_by_n = {r["vocabulary_size"]: r for r in doc["runs"]}
-    assert rows_by_n[2]["citation_signs"] == 2 and rows_by_n[3]["citation_signs"] == 3
-    assert rows_by_n[3]["citation_top1"] is not None
+    # One fold of five: the arm is incomplete, so no citation figure is given.
+    assert all(r["citation_top5"] is None and r["citation_runs"] == 0 for r in doc["runs"])
+    # Resuming without the citation store would train on its clips: refused.
+    with pytest.raises(ConfigError, match="citation store"):
+        cross_validate(
+            st,
+            vocab,
+            cfg,
+            tmp_path / "cv",
+            seeds=[0],
+            arms={"s": None},
+            dictionary=train_dict,
+            folds=[0],
+        )
     # A resumed job must test on the same citation clips as the saved runs ...
     cit2 = _dict_store(rows[:3], cache, tmp_path / "cit2", "signbank")
     with pytest.raises(ConfigError, match="citation store"):
@@ -1043,3 +1062,38 @@ def test_citation_clips_are_held_out_of_training_and_tested(tmp_path: Path) -> N
     )
     with pytest.raises(ConfigError, match="different citation stores"):
         summarise(st, vocab, tmp_path / "cv", seeds=[0], min_size=2, step=1)
+
+
+def test_a_diverged_validation_score_never_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import finsl.model.train as T
+
+    _, _, st = _cv_store(tmp_path)
+    real = T.train_model
+    scores = {0.01: float("nan"), 0.001: -2.0}
+
+    def fake(ex: Any, n: int, cfg: Any, seed: int, *a: Any) -> Any:
+        model, epoch, _ = real(ex, n, cfg, seed)
+        return model, epoch, scores[cfg.lr]
+
+    monkeypatch.setattr(T, "train_model", fake)
+    cfg = T.TrainConfig.from_dict(
+        {
+            "epochs": 1,
+            "batch_size": 8,
+            "warmup_epochs": 1,
+            "val_groups": 1,
+            "lr_candidates": [0.01, 0.001],
+            "net": SMALL_NET,
+        }
+    )
+    vocab = ["signbank:100", "signbank:101", "signbank:102"]
+    (run,) = T.cross_validate(
+        st, vocab, cfg, tmp_path / "cv", seeds=[0], arms={"s": None}, folds=[0]
+    )
+    assert run["lr"] == 0.001
+    with pytest.raises(ConfigError, match="duplicates"):
+        T.TrainConfig.from_dict({"lr_candidates": [0.001, 0.001]})
+    with pytest.raises(ConfigError, match="cross-validation"):
+        T.pretrain(st, cfg, tmp_path / "pre")

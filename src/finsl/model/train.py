@@ -83,6 +83,8 @@ class TrainConfig:
     def __post_init__(self) -> None:
         if any(not v > 0 for v in self.lr_candidates) or not self.lr > 0:
             raise ConfigError("learning rates must be positive")
+        if len(set(self.lr_candidates)) != len(self.lr_candidates):
+            raise ConfigError("lr_candidates has duplicates")
         if not self.backbone_lr_scale >= 0:
             raise ConfigError("backbone_lr_scale must be 0 or more")
 
@@ -342,6 +344,8 @@ def train_model(
             epoch = (k + 1) // data.per_epoch
             if select is not None and (epoch % cfg.val_every == 0 or epoch == cfg.epochs):
                 score = select(model)
+                if not math.isfinite(score):  # a diverged model never wins
+                    score = -math.inf
                 model.train()
                 if log:
                     log(f"epoch {epoch}: validation score {score:.4f}")
@@ -385,6 +389,8 @@ def pretrain(
 ) -> dict[str, Any]:
     """Train on a pretraining store and save the backbone; a few signers are held out to
     show that pretraining learned something that generalises across signers."""
+    if cfg.lr_candidates:
+        raise ConfigError("pretraining trains at lr; lr_candidates is for cross-validation")
     labels = sorted({it["label"] for it in store.items})
     lab = {k: i for i, k in enumerate(labels)}
     signers = sorted({it["signer_id"] for it in store.items})
@@ -487,6 +493,8 @@ def run_fingerprint(
     # saved before they existed (and scratch runs) still match.
     if not learn["lr_candidates"]:
         del learn["lr_candidates"]
+    else:
+        del learn["lr"]  # the candidates replace it
     if learn["backbone_lr_scale"] == 1.0 or backbone is None:
         del learn["backbone_lr_scale"]
     return {
@@ -545,7 +553,17 @@ def dictionary_examples(
         raise DataFormatError(f"{dictionary.root}: not a dictionary store")
     held = held_out.items if held_out is not None else []
     held_clips = {it["clip_id"] for it in held}
-    held_pairs = {(it.get("signer_id"), it["label"]) for it in held}
+    held_signers: dict[str, set[str | None]] = {}
+    for it in held:
+        held_signers.setdefault(it["label"], set()).add(it.get("signer_id"))
+
+    def same_signer_held(it: dict[str, Any]) -> bool:
+        # An unknown signer (None) on either side may be anyone, so it matches every signer.
+        signers = held_signers.get(it["label"], set())
+        return bool(signers) and (
+            it.get("signer_id") is None or None in signers or it.get("signer_id") in signers
+        )
+
     return [
         Example(dictionary, i, lab[it["label"]])
         for i, it in enumerate(dictionary.items)
@@ -554,7 +572,7 @@ def dictionary_examples(
         and it.get("source") in DICTIONARY_SOURCES
         and it.get("signer_id") not in exclude_signers
         and it["clip_id"] not in held_clips
-        and (it.get("signer_id"), it["label"]) not in held_pairs
+        and not same_signer_held(it)
     ]
 
 
@@ -622,6 +640,9 @@ def cross_validate(
                     f"fold {fold}: signers in both training and test data: {sorted(overlap)}"
                 )
             dict_ex = dictionary_examples(dictionary, lab, test_signers | val_signers, citation)
+            if log and citation is not None and dictionary is not None:
+                kept = len(dictionary_examples(dictionary, lab, test_signers | val_signers))
+                log(f"fold {fold}: {kept - len(dict_ex)} dictionary clips held out as citation")
             y_val = np.array([lab[items[i]["label"]] for i in val_idx], np.int64)
 
             def select(
@@ -640,13 +661,14 @@ def cross_validate(
                 if (run_dir / "probs.npz").is_file():
                     run = read_json(run_dir / "run.json")
                     _check_fingerprint(run, prints[arm], run_dir)
-                    if cit_ref is not None and (
-                        run.get("citation_store") != cit_ref
-                        or not (run_dir / "citation_probs.npz").is_file()
+                    # The citation store also decides which dictionary clips are trained on,
+                    # so saved runs must have been made with the same one, or with none.
+                    if run.get("citation_store") != cit_ref or (
+                        cit_ref is not None and not (run_dir / "citation_probs.npz").is_file()
                     ):
                         raise ConfigError(
-                            f"{run_dir}: saved run was not tested on this citation store; "
-                            "use a new output directory"
+                            f"{run_dir}: saved run was made with another citation store, or "
+                            "none; use a new output directory"
                         )
                     done.append(run)
                     continue
@@ -658,12 +680,15 @@ def cross_validate(
                 # Every arm trains once per candidate learning rate, with the same seed, and
                 # keeps the model that scores best on the validation signers.
                 rates = cfg.lr_candidates or (cfg.lr,)
+                # Ties go to the earlier candidate (and, within a training, the later epoch).
                 if len(rates) > 1 and not val_idx:
                     raise DataFormatError(
                         f"fold {fold}: no validation tokens to choose a learning rate with"
                     )
                 best_fit: tuple[float, SignNet, int, float] | None = None
                 for rate in rates:
+                    if log and len(rates) > 1:
+                        log(f"run {run_dir.name}: lr {rate:g}")
                     model, epoch, score = train_model(
                         train_ex,
                         len(vocabulary),
@@ -673,7 +698,7 @@ def cross_validate(
                         log,
                         select if val_idx else None,
                     )
-                    key = score if score is not None else -math.inf
+                    key = score if score is not None and math.isfinite(score) else -math.inf
                     if best_fit is None or key > best_fit[0]:
                         best_fit = (key, model, epoch, rate)
                 if best_fit is None:  # unreachable: rates is never empty
@@ -847,12 +872,12 @@ def summarise(
     if not loaded:
         raise InputMissingError(f"no finished runs under {runs_dir}")
     cit_refs = {
-        json_text(v["run"].get("citation_store"))
-        for v in loaded.values()
-        if v["citation"] is not None
+        json_text(v["run"].get("citation_store")) for k, v in loaded.items() if k[1] in seeds
     }
     if len(cit_refs) > 1:
-        raise ConfigError(f"{runs_dir}: runs were tested on different citation stores")
+        raise ConfigError(
+            f"{runs_dir}: runs were made with different citation stores (or some with none)"
+        )
     arms = sorted({k[0] for k in loaded})
     folds = list(range(N_FOLDS))
     sizes = list(range(min_size, n_vocab + 1, step))
@@ -953,8 +978,11 @@ def summarise(
                     "top5_micro": round(float(micro[5].mean()), 4),
                     "top1_micro": round(float(micro[1].mean()), 4),
                     "top5_prior_micro": round(float(prior_hits[j] / max(prior_total[j], 1)), 4),
+                    # Only for complete rows, so that both arms are scored on the same runs.
                     **_citation_scores(
-                        [v["citation"] for k, v in loaded.items() if k[0] == arm and k[1] in seeds],
+                        [v["citation"] for k, v in loaded.items() if k[0] == arm and k[1] in seeds]
+                        if complete and len(fold_ids[n]) == N_FOLDS
+                        else [],
                         n,
                     ),
                     "fold_ids": fold_ids[n],
@@ -1012,8 +1040,9 @@ def summarise(
             "citation_top5": "class-balanced top-5 on held-out dictionary citation clips "
             "(every dictionary source in the store), mean over the arm's runs, reported only "
             "when every run was tested on them; citation signs from rest are the condition of "
-            "live use. No run trains on these clips or on another recording of the same sign by "
-            "the same signer, but citation signers may appear in the corpus training folds",
+            "live use; given only for complete rows. No run trains on these clips or on another "
+            "dictionary recording of the same sign by the same or an unknown signer, but "
+            "citation signers may appear in the corpus training folds",
             "lr": "with lr_candidates, each run's learning rate is chosen per arm on the "
             "validation signers from the same candidates",
             "vocabulary_selection": "candidates ranked by token count over all corpus signers, "
