@@ -791,6 +791,7 @@ def test_cross_validation_selects_the_epoch_on_held_out_training_signers(tmp_pat
     (val,) = run["validation_signers"]
     assert val not in test_signers
     assert run["validation_clips"] == 18 and run["epoch"] in (4, 8)
+    assert run["validation_score"] is not None and run["validation_score"] <= 0
     # Five signers of 18 tokens: one tested, one validating, three training.
     assert run["train_clips"] == 3 * 18 and run["test_clips"] == 18
     assert signer_group("cfinsl-2014_011_2") == "cfinsl-2014_011"
@@ -911,6 +912,8 @@ def test_each_arm_chooses_its_learning_rate_on_validation(
     )
     by_arm = {r["arm"]: r for r in runs}
     assert by_arm["s"]["lr"] == 0.01 and by_arm["p"]["lr"] == 0.001
+    assert by_arm["s"]["validation_score"] == -1.0
+    assert by_arm["p"]["validation_scores_by_lr"] == {"0.001": -0.5, "0.003": -0.5, "0.01": -3.0}
     # Same seed for every candidate, in both arms.
     assert {x[2] for x in seen} == {0} and len(seen) == 6
     with pytest.raises(ConfigError, match="positive"):
@@ -1092,7 +1095,7 @@ def test_a_diverged_validation_score_never_wins(
     (run,) = T.cross_validate(
         st, vocab, cfg, tmp_path / "cv", seeds=[0], arms={"s": None}, folds=[0]
     )
-    assert run["lr"] == 0.001
+    assert run["lr"] == 0.001 and run["validation_scores_by_lr"] == {"0.01": None, "0.001": -2.0}
     with pytest.raises(ConfigError, match="duplicates"):
         T.TrainConfig.from_dict({"lr_candidates": [0.001, 0.001]})
     with pytest.raises(ConfigError, match="cross-validation"):

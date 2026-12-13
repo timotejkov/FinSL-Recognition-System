@@ -686,6 +686,7 @@ def cross_validate(
                         f"fold {fold}: no validation tokens to choose a learning rate with"
                     )
                 best_fit: tuple[float, SignNet, int, float] | None = None
+                lr_scores: dict[str, float | None] = {}
                 for rate in rates:
                     if log and len(rates) > 1:
                         log(f"run {run_dir.name}: lr {rate:g}")
@@ -699,6 +700,7 @@ def cross_validate(
                         select if val_idx else None,
                     )
                     key = score if score is not None and math.isfinite(score) else -math.inf
+                    lr_scores[f"{rate:g}"] = round(key, 4) if math.isfinite(key) else None
                     if best_fit is None or key > best_fit[0]:
                         best_fit = (key, model, epoch, rate)
                 if best_fit is None:  # unreachable: rates is never empty
@@ -719,6 +721,10 @@ def cross_validate(
                     "validation_clips": len(val_idx),
                     "epoch": epoch,
                     "lr": chosen_lr,
+                    # Class-balanced validation log-probability of the tested weights, and the
+                    # best one each candidate rate reached (None: no validation or diverged).
+                    "validation_score": lr_scores[f"{chosen_lr:g}"] if val_idx else None,
+                    "validation_scores_by_lr": lr_scores if val_idx else {},
                     "citation_store": cit_ref,
                     "test_clips": len(test_idx),
                     "top1": round(float(hits[1].mean()), 4),
