@@ -37,6 +37,7 @@ from ..errors import ConfigError, DataFormatError, InputMissingError
 from ..io_utils import json_text, read_json, sha256_file, sha256_text, utc_now, write_json
 from . import features as F
 from .net import NetConfig, SignNet
+from .segment import span_rule
 from .store import Store
 
 N_FOLDS = 5
@@ -710,6 +711,18 @@ def _validation_split(
     return {items[i]["signer_id"] for i in train_idx if signer_group(items[i]["signer_id"]) in held}
 
 
+def _check_dictionary_store(store: Store) -> None:
+    if store.meta.get("source_kind") != "dictionary":
+        raise DataFormatError(f"{store.root}: not a dictionary store")
+    if store.meta.get("span_rule") != span_rule():
+        # Without the rule its spans are whole clips, rests included, which a model sees as
+        # one long sign; with other settings they are not the signs the live demo cuts.
+        raise DataFormatError(
+            f"{store.root}: its clip spans were not cut with the current segmenter settings; "
+            "rebuild it with `finsl model store dictionary`"
+        )
+
+
 def dictionary_examples(
     dictionary: Store | None,
     lab: dict[str, int],
@@ -724,8 +737,7 @@ def dictionary_examples(
         return []
     from ..data.manifest import DICTIONARY_SOURCES
 
-    if dictionary.meta.get("source_kind") != "dictionary":
-        raise DataFormatError(f"{dictionary.root}: not a dictionary store")
+    _check_dictionary_store(dictionary)
     held = held_out.items if held_out is not None else []
     held_clips = {it["clip_id"] for it in held}
     held_signers: dict[str, set[str | None]] = {}
@@ -782,8 +794,7 @@ def cross_validate(
     cit_idx: list[int] = []
     cit_ref: dict[str, Any] | None = None
     if citation is not None:
-        if citation.meta.get("source_kind") != "dictionary":
-            raise DataFormatError(f"{citation.root}: not a dictionary store")
+        _check_dictionary_store(citation)
         cit_idx = [i for i, it in enumerate(citation.items) if it["label"] in set(vocabulary)]
         cit_ref = _citation_ref(citation)
     lab = {s: i for i, s in enumerate(vocabulary)}
@@ -1301,7 +1312,9 @@ def summarise(
             "split": "by signer; all tokens of a signer in one fold (PRD 8.6)",
             "vocabulary": "first N candidates of the audit ranking; N in steps of "
             f"{step}; tested with the vocabulary restriction of FR-ISR-04",
-            "evaluation_span": "annotated token span, widened with context to min_window frames",
+            "evaluation_span": "annotated token span, widened with context to min_window frames; "
+            "for citation clips, which have no annotation, the sign as the live segmenter cuts "
+            "it (see the citation store's span_rule)",
             "top5": "class-balanced: each sign's share of test tokens with the true sign in "
             "the top 5, pooled over all folds, averaged over the signs, then over seeds; the "
             "live test set signs every sign equally often",
