@@ -83,7 +83,8 @@ class TrainConfig:
     def __post_init__(self) -> None:
         if any(not v > 0 for v in self.lr_candidates) or not self.lr > 0:
             raise ConfigError("learning rates must be positive")
-        if len(set(self.lr_candidates)) != len(self.lr_candidates):
+        # Compared as printed, so that logs and run.json name each candidate unambiguously.
+        if len({f"{v:g}" for v in self.lr_candidates}) != len(self.lr_candidates):
             raise ConfigError("lr_candidates has duplicates")
         if not self.backbone_lr_scale >= 0:
             raise ConfigError("backbone_lr_scale must be 0 or more")
@@ -686,6 +687,7 @@ def cross_validate(
                         f"fold {fold}: no validation tokens to choose a learning rate with"
                     )
                 best_fit: tuple[float, SignNet, int, float] | None = None
+                lr_scores: dict[str, float | None] = {}
                 for rate in rates:
                     if log and len(rates) > 1:
                         log(f"run {run_dir.name}: lr {rate:g}")
@@ -699,11 +701,12 @@ def cross_validate(
                         select if val_idx else None,
                     )
                     key = score if score is not None and math.isfinite(score) else -math.inf
+                    lr_scores[f"{rate:g}"] = round(key, 4) if math.isfinite(key) else None
                     if best_fit is None or key > best_fit[0]:
                         best_fit = (key, model, epoch, rate)
                 if best_fit is None:  # unreachable: rates is never empty
                     raise ConfigError("no learning rate to train with")
-                _, model, epoch, chosen_lr = best_fit
+                best_score, model, epoch, chosen_lr = best_fit
                 probs = predict(model, corpus, test_idx, device=cfg.device)
                 y = np.array([lab[items[i]["label"]] for i in test_idx], np.int64)
                 hits = topk_hits(probs, y)
@@ -719,6 +722,12 @@ def cross_validate(
                     "validation_clips": len(val_idx),
                     "epoch": epoch,
                     "lr": chosen_lr,
+                    # Class-balanced validation log-probability of the tested weights, and the
+                    # best one each candidate rate reached (None: no validation or diverged).
+                    "validation_score": round(best_score, 4)
+                    if val_idx and math.isfinite(best_score)
+                    else None,
+                    "validation_scores_by_lr": lr_scores if val_idx else {},
                     "citation_store": cit_ref,
                     "test_clips": len(test_idx),
                     "top1": round(float(hits[1].mean()), 4),
