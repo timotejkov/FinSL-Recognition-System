@@ -4,7 +4,11 @@
 finds the signs itself (:class:`Spotter`): it is slid over the last two seconds of the
 stream several times a second, and nothing has to mark where a sign starts or ends.
 
-A model without that class needs the signs cut for it (:class:`Recogniser`), which only
+With a tagger (``--tagger``), a second model marks where the signs are and the classifier
+names each one (:class:`TagRecogniser`).
+
+A model without that class and without a tagger needs the signs cut by where the hands
+rest (:class:`Recogniser`), which only
 works when the hands rest outside the signing space between signs: one sign is one
 excursion of the hands from where they rest (see :class:`Segmenter`).
 
@@ -37,6 +41,7 @@ from .errors import BackendError, ConfigError, DataFormatError, InputMissingErro
 from .model import features as F
 from .model.segment import L_SHOULDER, POSE, R_SHOULDER, WRISTS, Segment, Segmenter
 from .model.spot import Decoder, Detection, window_scores
+from .model.tagger import Cutter, Tagger, TagStream
 from .model.train import SignModel
 
 HANDS = ("auto", "right", "left")
@@ -463,6 +468,125 @@ def save_sign(
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+@dataclass
+class TagRecogniser:
+    """Cuts the stream with a tagger (a model that marks for every frame whether a sign
+    begins, goes on or there is none; :mod:`finsl.model.tagger`) and names each cut with
+    the classifier, as :func:`finsl.model.spot.spot_segments` does for a recording. A sign
+    is reported about a third of a second after it ends."""
+
+    model: SignModel
+    tagger: Tagger
+    hand: str = "auto"
+    min_confidence: float = 0.5
+    prior_correction: bool = True
+    min_hand_share: float = 0.5
+    top: int = 3
+    context: int = 5  # frames kept around a cut, as around corpus tokens in a store
+    last_segment: Segment | None = field(default=None, init=False, repr=False)
+    _tags: TagStream = field(init=False, repr=False)
+    _cutter: Cutter = field(init=False, repr=False)
+    # The stream at the tagger's frame rate: the frames kept and the index of the first.
+    _clip: deque[np.ndarray] = field(default_factory=deque, init=False, repr=False)
+    _first: int = field(default=0, init=False, repr=False)
+    _t0: int = field(default=0, init=False, repr=False)
+    _due: float | None = field(default=None, init=False, repr=False)  # next frame instant
+    _held: np.ndarray | None = field(default=None, init=False, repr=False)
+    _row: dict[str, Any] | None = field(default=None, init=False, repr=False)
+    _left: list[list[tuple[str, float]]] | None = field(default=None, init=False, repr=False)
+    hint = "make a sign"
+    to_waist = False
+    ignored = ""
+    keep = 500  # frames kept; a longer cut is classified on its last part
+
+    def __post_init__(self) -> None:
+        if self.hand not in HANDS:
+            raise ConfigError(f"hand must be one of {HANDS}, not {self.hand!r}")
+        if self.tagger.fps != self.model.fps:
+            raise ConfigError("the tagger and the model were trained at different frame rates")
+        self._tags, self._cutter = TagStream(self.tagger), Cutter(self.tagger.begin)
+
+    @property
+    def signing(self) -> bool:
+        return self._cutter.signing
+
+    @property
+    def doing(self) -> str:
+        return "following your sign" if self.signing else "no sign"
+
+    def frame_size(self, aspect: float) -> None:
+        pass
+
+    def feed(self, t_ms: int, points: np.ndarray) -> list[tuple[str, float]] | None:
+        """Add a camera frame. Returns (gloss, probability) of the best signs for a sign
+        that has just ended, as :meth:`Recogniser.feed` does."""
+        self._row = None
+        if self._due is None:
+            self._t0, self._due = t_ms, float(t_ms)
+        # The stream at the tagger's frame rate, as features.resample makes it: at each
+        # instant the newest camera frame at or before it.
+        results = []
+        while self._due < t_ms:
+            assert self._held is not None
+            results.append(self._frame(self._held))
+            self._due += 1000.0 / self.model.fps
+        self._held = points
+        found = [r for r in results if r is not None]
+        return found[-1] if found else None
+
+    def end(self) -> list[tuple[str, float]] | None:
+        """The input ended: a sign not yet reported; call again until None."""
+        if self._left is None:
+            last = self._frame(self._held) if self._held is not None else None
+            cuts = [self._classify(c) for c in self._cutter.end()]
+            self._left = [r for r in (last, *cuts) if r is not None]
+        return self._left.pop(0) if self._left else None
+
+    def _frame(self, points: np.ndarray) -> list[tuple[str, float]] | None:
+        self._clip.append(points)
+        if len(self._clip) > self.keep:
+            self._clip.popleft()
+            self._first += 1
+        probs = self._tags.step(points)
+        if probs is None:
+            return None
+        t = self._t0 + (self._first + len(self._clip) - 1) * 1000.0 / self.model.fps
+        self._row = {"t": int(t), "tags": [round(float(p), 3) for p in probs]}
+        cut = self._cutter.step(probs)
+        return self._classify(cut) if cut is not None else None
+
+    def _classify(self, cut: tuple[int, int]) -> list[tuple[str, float]] | None:
+        """Name the frames [first, end) of the stream; None for a cut without hands."""
+        lo = max(self._first, cut[0] - self.context)
+        hi = min(self._first + len(self._clip), cut[1] + self.context)
+        clip = np.stack([self._clip[i - self._first] for i in range(lo, hi)])
+        s0, s1 = max(cut[0], lo) - lo, cut[1] - lo
+        ms = 1000.0 / self.model.fps
+        self.last_segment = Segment(
+            (self._t0 + np.arange(lo, hi) * ms).astype(np.int64),
+            clip,
+            int(self._t0 + (lo + s0) * ms),
+            int(self._t0 + (cut[1] - 1) * ms),
+        )
+        wrists = [F.SLICES["right_hand"].start, F.SLICES["left_hand"].start]
+        if np.isfinite(clip[s0:s1, wrists, 0]).any(axis=1).mean() < self.min_hand_share:
+            return None  # the tagger saw movement, but there is no hand to read a sign from
+        mirrored = {"auto": None, "right": False, "left": True}[self.hand]
+        probs = self.model.classify(clip, (s0, s1), mirrored, self.prior_correction)
+        if probs is None:
+            return None
+        order = np.argsort(-probs)[: self.top]
+        return [(self.model.glosses[i], float(probs[i])) for i in order]
+
+    def confident(self, result: list[tuple[str, float]]) -> bool:
+        return bool(result) and result[0][1] >= self.min_confidence
+
+    def trace(self, t_ms: int, points: np.ndarray, problem: str | None) -> dict[str, Any] | None:
+        """For ``trace.jsonl``: the tag probabilities (begin, inside, no sign) of the
+        newest tagged frame."""
+        return None if self._row is None else {**self._row, "problem": problem}
+
+
 def save_stream(log: Path, t_ms: list[int], points: list[np.ndarray], aspect: float) -> Path:
     """Keep the landmarks of every frame of a session as ``stream-NNN.npz``, so that it can
     be played again without the camera (:func:`replay`). Personal data, as the signs are."""
@@ -473,7 +597,9 @@ def save_stream(log: Path, t_ms: list[int], points: list[np.ndarray], aspect: fl
 
 
 def replay(
-    recogniser: Recogniser | Spotter, stream: Path, say: Callable[[str], None] = print
+    recogniser: Recogniser | Spotter | TagRecogniser,
+    stream: Path,
+    say: Callable[[str], None] = print,
 ) -> list[tuple[int, list[tuple[str, float]]]]:
     """Feed a saved session (:func:`save_stream`) to the recogniser as the camera did and
     report each sign with the time it was reported at; returns (t_ms, result) of each."""
@@ -520,7 +646,7 @@ def trace_row(
 
 def run(
     backend: Any,
-    recogniser: Recogniser | Spotter,
+    recogniser: Recogniser | Spotter | TagRecogniser,
     camera: int = 0,
     video: Path | None = None,
     log: Path | None = None,

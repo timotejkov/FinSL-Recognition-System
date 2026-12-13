@@ -18,6 +18,7 @@ before, and whether each hand was found.
 from __future__ import annotations
 
 import math
+from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -220,6 +221,104 @@ class Tagger:
     ) -> list[tuple[int, int]]:
         """The signs in ``clip`` as [first frame, end frame)."""
         return decode(self.probabilities(clip), begin or self.begin, min_frames)
+
+
+class TagStream:
+    """Tags a stream as it comes, one frame at a time, with the answers
+    :meth:`Tagger.probabilities` gives for the same frames as a clip (but for a clip's last
+    ``delay`` frames, which a stream has not ended on yet)."""
+
+    def __init__(self, tagger: Tagger) -> None:
+        self.tagger = tagger
+        self._shoulders: deque[np.ndarray | None] = deque(maxlen=tagger.reference_frames)
+        self._pos: np.ndarray | None = None
+        self._state: torch.Tensor | None = None
+        self._seen = 0
+
+    def step(self, points: np.ndarray) -> np.ndarray | None:
+        """Add the stored points (N_POINTS, 2) of the next frame. Returns the tag
+        probabilities (3,) of the frame ``delay`` frames before it, None while there is
+        none yet."""
+        sl = F.SLICES["pose"]
+        ls = points[sl.start + F.POSE_POINTS.index(F.L_SHOULDER)].astype(np.float64)
+        rs = points[sl.start + F.POSE_POINTS.index(F.R_SHOULDER)].astype(np.float64)
+        ok = bool(np.isfinite(ls).all() and np.isfinite(rs).all())
+        self._shoulders.append(
+            np.array([*(ls + rs) / 2.0, np.linalg.norm(ls - rs)]) if ok else None
+        )
+        seen = [v for v in self._shoulders if v is not None]
+        ref = np.mean(seen, axis=0) if seen else np.full(3, np.nan)
+        if ref[2] < 1e-4:
+            ref = np.full(3, np.nan)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            pos = (points.astype(np.float64) - ref[:2]) / ref[2]
+        move = pos - (self._pos if self._pos is not None else pos)
+        self._pos = pos
+        hands = [np.isfinite(points[F.SLICES[h].start, 0]) for h in ("right_hand", "left_hand")]
+        x = np.concatenate([pos.reshape(-1), move.reshape(-1), hands])
+        x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+        with torch.no_grad():
+            logits, self._state = self.tagger.net(torch.from_numpy(x)[None, None], self._state)
+        self._seen += 1
+        if self._seen <= self.tagger.delay:
+            return None
+        return np.asarray(torch.softmax(logits[0, 0].double(), dim=0).numpy())
+
+
+class Cutter:
+    """:func:`decode` for a stream: fed the tag probabilities frame by frame, it gives each
+    sign as soon as it has ended, which is one frame after its last (the begin peak that
+    splits two signs shows only with the frame after it)."""
+
+    def __init__(self, begin: float, min_frames: int = 3) -> None:
+        self.begin, self.min_frames = begin, min_frames
+        self._start: int | None = None
+        self._recent: list[np.ndarray] = []  # probabilities of the last two frames
+        self._t = 0  # frames taken in
+
+    @property
+    def signing(self) -> bool:
+        """A sign is in progress."""
+        return self._start is not None
+
+    def _decide(self, last: bool) -> tuple[int, int] | None:
+        """Handle the frame before the newest one (the newest itself when ``last``)."""
+        t = self._t - 1 if last else self._t - 2
+        now = self._recent[-1] if last else self._recent[-2]
+        signing = bool(now[OUTSIDE] < 0.5)
+        if self._start is None:
+            self._start = t if signing else None
+            return None
+        before = self._recent[-2] if last else self._recent[-3]
+        peak = (
+            now[BEGIN] > self.begin
+            and now[BEGIN] > before[BEGIN]
+            and (last or now[BEGIN] >= self._recent[-1][BEGIN])
+        )
+        if signing and not (peak and t - self._start >= self.min_frames):
+            return None
+        cut = (self._start, t)
+        self._start = t if signing else None
+        return cut if cut[1] - cut[0] >= self.min_frames else None
+
+    def step(self, probs: np.ndarray) -> tuple[int, int] | None:
+        """Add the tag probabilities (3,) of the next frame; returns [first frame, end
+        frame) of a sign that has ended, counting frames from the first one fed."""
+        self._recent = [*self._recent[-2:], probs]
+        self._t += 1
+        return self._decide(last=False) if self._t >= 2 else None
+
+    def end(self) -> list[tuple[int, int]]:
+        """The stream ended: the signs not yet given."""
+        if self._t == 0:
+            return []
+        self._recent = [self._recent[0], *self._recent] if len(self._recent) < 2 else self._recent
+        out = [self._decide(last=True)]
+        if self._start is not None:
+            out.append((self._start, self._t))
+            self._start = None
+        self._t = 0
+        return [c for c in out if c is not None and c[1] - c[0] >= self.min_frames]
 
 
 def load_tagger(path: Path) -> Tagger:
