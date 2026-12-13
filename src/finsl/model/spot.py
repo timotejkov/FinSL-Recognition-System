@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import features as F
+from .tagger import Tagger
 from .train import SPOT_STRIDE, SignModel, live_view
 
 STRIDE = SPOT_STRIDE  # frames between steps
@@ -173,3 +174,28 @@ def spot(
     decoder = Decoder(threshold, min_steps)
     found = [decoder.step(e, s, n) for e, s, n in zip(ends, scores, best, strict=True)]
     return [d for d in found if d is not None] + decoder.end()
+
+
+def spot_segments(
+    tagger: Tagger,
+    model: SignModel,
+    clip: np.ndarray,
+    *,
+    threshold: float = 0.5,
+    begin: float = 0.5,
+    mirrored: bool | None = None,
+    prior_correction: bool = True,
+) -> list[Detection]:
+    """The signs found in ``clip`` (stored features at the model frame rate) by cutting it
+    with a tagger and naming each cut with the classifier, as it names a test clip. A cut
+    whose best sign stays under ``threshold`` is not reported (with a background model,
+    that includes what it takes for no sign)."""
+    found = []
+    for s0, s1 in tagger.segments(clip, begin):
+        probs = model.classify(clip, (s0, s1), mirrored, prior_correction)
+        if probs is None:
+            continue
+        top = int(np.argmax(probs))
+        if probs[top] >= threshold:
+            found.append(Detection(top, float(probs[top]), s1, s0, probs, s0, s1))
+    return found

@@ -1,0 +1,381 @@
+"""Where the signs are in a stream: a tag for every frame.
+
+The classifier names a sign that has been cut out; this model does the cutting. It reads a
+stream of landmarks frame by frame and gives each frame one of three tags: a sign begins
+here, a sign goes on, or no sign. Signing against not signing is the first two against the
+third (Moryossef et al. 2020, "Real-time sign language detection using human pose
+estimation"); the begin tag separates signs that follow each other without a pause
+(Moryossef et al. 2023, "Linguistically motivated sign language segmentation"). It is
+trained on corpus recordings and the spans of their annotated tokens (a stream store), and
+knows no vocabulary.
+
+The network reads forward only and answers ``delay`` frames late, so the same weights tag a
+recording and a camera stream alike. What it sees of a frame is where the points are
+relative to the shoulders of the last few seconds, how far each moved since the frame
+before, and whether each hand was found.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from torch import nn
+
+from .. import __version__
+from ..errors import ConfigError, DataFormatError, InputMissingError
+from ..io_utils import sha256_file, utc_now, write_json
+from . import features as F
+from .store import LAYOUT, Store
+from .train import resolve_device
+
+TAGGER_SCHEMA = "finsl.sign-tagger/1"
+BEGIN, INSIDE, OUTSIDE = 0, 1, 2
+N_INPUTS = 4 * F.N_POINTS + 2
+
+
+@dataclass(frozen=True)
+class TaggerConfig:
+    dim: int = 128
+    layers: int = 2
+    # Frames between a frame and its tag: what the network sees of the future.
+    delay: int = 6
+    # Shoulder position and width are averaged over this many frames up to the present.
+    reference_frames: int = 75
+    chunk: int = 250  # frames of a training example
+    epochs: int = 30
+    batch_size: int = 32
+    lr: float = 1e-3
+    weight_decay: float = 0.01
+    scale: tuple[float, float] = (0.85, 1.15)  # size of the signer in the picture
+    hand_drop: float = 0.05  # share of frames that lose a hand, as tracking does
+    device: str = "auto"
+
+    def __post_init__(self) -> None:
+        if min(self.dim, self.layers, self.reference_frames, self.chunk, self.epochs) < 1:
+            raise ConfigError("tagger settings must be positive")
+        if self.delay < 0 or self.delay >= self.chunk:
+            raise ConfigError("delay must be 0 or more and shorter than a chunk")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "scale": list(self.scale)}
+
+
+def reference(points: np.ndarray, frames: int) -> tuple[np.ndarray, np.ndarray]:
+    """For every frame, the mean shoulder midpoint (T, 2) and shoulder width (T,) over the
+    last ``frames`` frames up to and including it that show both shoulders; NaN before the
+    first such frame."""
+    sl = F.SLICES["pose"]
+    ls = points[:, sl.start + F.POSE_POINTS.index(F.L_SHOULDER)].astype(np.float64)
+    rs = points[:, sl.start + F.POSE_POINTS.index(F.R_SHOULDER)].astype(np.float64)
+    ok = np.isfinite(ls).all(axis=1) & np.isfinite(rs).all(axis=1)
+    values = np.concatenate([(ls + rs) / 2.0, np.linalg.norm(ls - rs, axis=1)[:, None]], axis=1)
+    values[~ok] = 0.0
+
+    def window_sum(x: np.ndarray) -> np.ndarray:
+        total = np.cumsum(x, axis=0)
+        total[frames:] -= total[:-frames].copy()
+        return total
+
+    count = window_sum(ok.astype(np.float64))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = window_sum(values) / count[:, None]
+    mean[count == 0] = np.nan
+    mean[mean[:, 2] < 1e-4] = np.nan
+    return mean[:, :2], mean[:, 2]
+
+
+def inputs(points: np.ndarray, frames: int) -> np.ndarray:
+    """What the network reads of stored points (T, N_POINTS, 2): for every frame the
+    positions relative to the shoulders (:func:`reference`), their change since the frame
+    before, and whether each hand was found; (T, N_INPUTS), 0 for what is missing."""
+    centre, width = reference(points, frames)
+    pos = (points.astype(np.float64) - centre[:, None]) / width[:, None, None]
+    move = np.diff(pos, axis=0, prepend=pos[:1])
+    hands = [np.isfinite(points[:, F.SLICES[h].start, 0]) for h in ("right_hand", "left_hand")]
+    x = np.concatenate(
+        [pos.reshape(len(pos), -1), move.reshape(len(pos), -1), np.stack(hands, axis=1)], axis=1
+    )
+    return np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+
+
+def tags(tokens: list[list[Any]], length: int) -> np.ndarray:
+    """The tag of every frame of a stream with these tokens ([first frame, end frame, ...]):
+    BEGIN on the first frame of each token, INSIDE on its others, OUTSIDE elsewhere."""
+    out = np.full(length, OUTSIDE, np.int64)
+    for s0, s1, *_ in tokens:
+        out[s0:s1] = INSIDE
+    for s0, *_ in tokens:
+        if s0 < length:
+            out[s0] = BEGIN
+    return out
+
+
+class TaggerNet(nn.Module):
+    def __init__(self, dim: int, layers: int) -> None:
+        super().__init__()
+        self.inp = nn.Sequential(nn.Linear(N_INPUTS, dim), nn.ReLU())
+        self.rnn = nn.GRU(dim, dim, num_layers=layers, batch_first=True)
+        self.out = nn.Linear(dim, 3)
+
+    def forward(
+        self, x: torch.Tensor, state: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        h, state = self.rnn(self.inp(x), state)
+        return self.out(h), state
+
+
+def decode(probs: np.ndarray, begin: float = 0.5, min_frames: int = 3) -> list[tuple[int, int]]:
+    """The signs in a stream of tag probabilities (T, 3), as [first frame, end frame): a
+    sign runs while "no sign" is not the likelier half, and is split where the begin tag
+    peaks above ``begin``. Signs shorter than ``min_frames`` are dropped."""
+    signing = probs[:, OUTSIDE] < 0.5
+    b = probs[:, BEGIN]
+    out: list[tuple[int, int]] = []
+    start: int | None = None
+    for t in range(len(probs)):
+        if start is None:
+            if signing[t]:
+                start = t
+            continue
+        peak = b[t] > begin and b[t] > b[t - 1] and (t + 1 == len(b) or b[t] >= b[t + 1])
+        if not signing[t] or (peak and t - start >= min_frames):
+            out.append((start, t))
+            start = t if signing[t] else None
+    if start is not None:
+        out.append((start, len(probs)))
+    return [(s0, s1) for s0, s1 in out if s1 - s0 >= min_frames]
+
+
+def match(
+    found: list[tuple[int, int]], truth: list[tuple[int, int]], min_overlap: float = 0.5
+) -> int:
+    """How many found signs are a true one: pairs whose overlap is at least ``min_overlap``
+    of their union, each sign in at most one pair, best pairs first."""
+    pairs = []
+    for i, (a0, a1) in enumerate(found):
+        for j, (b0, b1) in enumerate(truth):
+            shared = min(a1, b1) - max(a0, b0)
+            if shared > 0 and shared / (max(a1, b1) - min(a0, b0)) >= min_overlap:
+                pairs.append((shared / (max(a1, b1) - min(a0, b0)), i, j))
+    used_i: set[int] = set()
+    used_j: set[int] = set()
+    for _, i, j in sorted(pairs, reverse=True):
+        if i not in used_i and j not in used_j:
+            used_i.add(i)
+            used_j.add(j)
+    return len(used_i)
+
+
+@dataclass
+class Tagger:
+    """A saved tagger with what it needs to be used."""
+
+    net: TaggerNet
+    fps: float
+    delay: int
+    reference_frames: int
+
+    def probabilities(self, clip: np.ndarray) -> np.ndarray:
+        """Tag probabilities (T, 3) for stored points (T, N_POINTS, 2) at the tagger's
+        frame rate. The last ``delay`` frames are tagged as a stream that ends there."""
+        if len(clip) == 0:
+            return np.zeros((0, 3))
+        x = inputs(clip, self.reference_frames)
+        x = np.concatenate([x, np.zeros((self.delay, x.shape[1]), np.float32)])
+        with torch.no_grad():
+            logits, _ = self.net(torch.from_numpy(x)[None])
+        p = torch.softmax(logits[0].double(), dim=1).numpy()
+        return np.asarray(p[self.delay :])
+
+    def segments(
+        self, clip: np.ndarray, begin: float = 0.5, min_frames: int = 3
+    ) -> list[tuple[int, int]]:
+        """The signs in ``clip`` as [first frame, end frame)."""
+        return decode(self.probabilities(clip), begin, min_frames)
+
+
+def load_tagger(path: Path) -> Tagger:
+    if not path.is_file():
+        raise InputMissingError(f"tagger not found: {path}")
+    doc = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(doc, dict) or doc.get("schema") != TAGGER_SCHEMA:
+        raise DataFormatError(f"{path}: not a {TAGGER_SCHEMA} file (made by `finsl model tagger`)")
+    if doc["layout"] != LAYOUT:
+        raise DataFormatError(f"{path}: feature layout differs from this code version")
+    net = TaggerNet(int(doc["dim"]), int(doc["layers"]))
+    net.load_state_dict(doc["state"])
+    net.eval()
+    return Tagger(net, float(doc["fps"]), int(doc["delay"]), int(doc["reference_frames"]))
+
+
+def _spans(tokens: list[list[Any]]) -> list[tuple[int, int]]:
+    """Token spans, each once (the two hands of a sign can be annotated as two tokens)."""
+    return sorted({(int(t[0]), int(t[1])) for t in tokens})
+
+
+BEGIN_THRESHOLDS = (0.3, 0.5, 0.7)
+
+
+def evaluate(tagger: Tagger, store: Store, items: list[int]) -> dict[str, Any]:
+    """How well the tagger marks the streams ``items`` of a stream store: the share of
+    frames it calls signing or not as annotated, and the signs it cuts against the tokens
+    (a cut sign is right when it overlaps a token by half of their union or more), for
+    each of BEGIN_THRESHOLDS."""
+    frames = agree = signing = called = both = truth = 0
+    found = dict.fromkeys(BEGIN_THRESHOLDS, 0)
+    right = dict.fromkeys(BEGIN_THRESHOLDS, 0)
+    for i in items:
+        clip = store.clip(i)
+        probs = tagger.probabilities(clip)
+        is_sign = tags(store.items[i]["tokens"], len(clip)) != OUTSIDE
+        said = probs[:, OUTSIDE] < 0.5
+        frames += len(clip)
+        agree += int((is_sign == said).sum())
+        signing += int(is_sign.sum())
+        called += int(said.sum())
+        both += int((is_sign & said).sum())
+        spans = _spans(store.items[i]["tokens"])
+        truth += len(spans)
+        for begin in BEGIN_THRESHOLDS:
+            cut = decode(probs, begin)
+            found[begin] += len(cut)
+            right[begin] += match(cut, spans)
+
+    def cuts(begin: float) -> dict[str, Any]:
+        precision = right[begin] / found[begin] if found[begin] else 0.0
+        recall = right[begin] / truth if truth else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if right[begin] else 0.0
+        return {
+            "segments": found[begin],
+            "precision": round(precision, 4),
+            "recall": round(recall, 4),
+            "f1": round(f1, 4),
+        }
+
+    return {
+        "streams": len(items),
+        "minutes": round(frames / tagger.fps / 60.0, 1),
+        "frame_accuracy": round(agree / frames, 4) if frames else None,
+        "signing_share": round(signing / frames, 4) if frames else None,
+        "signing_frames_found": round(both / signing, 4) if signing else None,
+        "called_frames_signing": round(both / called, 4) if called else None,
+        "tokens": truth,
+        "segments_by_begin_threshold": {f"{b:g}": cuts(b) for b in BEGIN_THRESHOLDS},
+    }
+
+
+def fit_tagger(
+    store: Store,
+    cfg: TaggerConfig,
+    out: Path,
+    *,
+    seed: int = 0,
+    holdout_fold: int | None = None,
+    log: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Train a tagger on the streams of a stream store and save it as ``tagger.pt``.
+
+    With ``holdout_fold``, the streams of that fold's signers are left out of training and
+    the tagger is scored on them (:func:`evaluate`); without, every stream with a fold is
+    trained on and there is no score.
+    """
+    if store.meta.get("source_kind") != "stream":
+        raise DataFormatError(f"{store.root}: not a stream store (`finsl model store streams`)")
+    folded = [i for i, it in enumerate(store.items) if it.get("fold") is not None]
+    train = [i for i in folded if store.items[i]["fold"] != holdout_fold]
+    held = [i for i in folded if store.items[i]["fold"] == holdout_fold]
+    if not train or (holdout_fold is not None and not held):
+        raise DataFormatError(f"{store.root}: no streams to train on or none in the held-out fold")
+    torch.manual_seed(seed)
+    rng = np.random.default_rng([seed, 3])
+    device = resolve_device(cfg.device)
+    net = TaggerNet(cfg.dim, cfg.layers).to(device)
+    opt = torch.optim.AdamW(net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+    lengths = np.array([store.items[i]["length"] for i in train], np.float64)
+    steps = max(1, int(lengths.sum() / (cfg.chunk * cfg.batch_size)))
+    total = steps * cfg.epochs
+    lead = cfg.reference_frames  # frames before a chunk that only settle the reference
+    targets = {i: tags(store.items[i]["tokens"], store.items[i]["length"]) for i in train}
+
+    def example() -> tuple[np.ndarray, np.ndarray]:
+        i = train[int(rng.choice(len(train), p=lengths / lengths.sum()))]
+        n = store.items[i]["length"]
+        a = int(rng.integers(0, max(1, n - cfg.chunk + 1)))
+        b = min(n, a + cfg.chunk)
+        at = store.items[i]["offset"]
+        clip = np.array(store.frames[at + max(0, a - lead) : at + b], np.float32)
+        if rng.integers(2):
+            clip = F.mirror(clip)
+        clip *= np.float32(rng.uniform(*cfg.scale))
+        for hand in ("right_hand", "left_hand"):
+            clip[rng.random(len(clip)) < cfg.hand_drop, F.SLICES[hand]] = np.nan
+        x = inputs(clip, cfg.reference_frames)[a - max(0, a - lead) :]
+        y = targets[i][a:b]
+        # The answer for a frame comes ``delay`` frames later; the first ones have none.
+        y = np.concatenate([np.full(cfg.delay, -100), y[: len(y) - cfg.delay]])
+        pad = cfg.chunk - len(x)
+        if pad:
+            x = np.concatenate([x, np.zeros((pad, x.shape[1]), np.float32)])
+            y = np.concatenate([y, np.full(pad, -100)])
+        return x, y
+
+    net.train()
+    done = 0
+    for epoch in range(cfg.epochs):
+        losses = []
+        for _ in range(steps):
+            batch = [example() for _ in range(cfg.batch_size)]
+            x = torch.from_numpy(np.stack([b[0] for b in batch])).to(device)
+            y = torch.from_numpy(np.stack([b[1] for b in batch])).to(device)
+            for group in opt.param_groups:
+                group["lr"] = cfg.lr * 0.5 * (1 + math.cos(math.pi * done / total))
+            logits, _ = net(x)
+            loss = nn.functional.cross_entropy(logits.reshape(-1, 3), y.reshape(-1))
+            opt.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            opt.step()
+            done += 1
+            losses.append(float(loss))
+        if log:
+            log(f"epoch {epoch + 1}/{cfg.epochs} loss {np.mean(losses):.4f}")
+    net = net.cpu().eval()
+    out.mkdir(parents=True, exist_ok=True)
+    torch.save(
+        {
+            "schema": TAGGER_SCHEMA,
+            "layout": store.meta["layout"],
+            "fps": store.meta["fps"],
+            "dim": cfg.dim,
+            "layers": cfg.layers,
+            "delay": cfg.delay,
+            "reference_frames": cfg.reference_frames,
+            "state": net.state_dict(),
+        },
+        out / "tagger.pt",
+    )
+    tagger = load_tagger(out / "tagger.pt")
+    report = {
+        "schema": "finsl.tagger-fit/1",
+        "tagger_sha256": sha256_file(out / "tagger.pt"),
+        "train_streams": len(train),
+        "train_minutes": round(float(lengths.sum()) / float(store.meta["fps"]) / 60.0, 1),
+        "holdout_fold": holdout_fold,
+        "held_out": evaluate(tagger, store, held) if held and holdout_fold is not None else None,
+        "seed": seed,
+        "config": cfg.to_dict(),
+        "store_sha256": sha256_file(store.root / "store.json"),
+        "device": device.type,
+        "torch_version": torch.__version__,
+        "code_version": __version__,
+        "generated_at": utc_now(),
+        "licence": "CC-BY-NC-SA-4.0",
+    }
+    write_json(out / "tagger.json", report)
+    return report

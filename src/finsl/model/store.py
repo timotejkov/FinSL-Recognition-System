@@ -319,6 +319,104 @@ def build_cache_store(
     )
 
 
+def build_stream_store(
+    rows: list[dict[str, Any]],
+    cache_dir: Path,
+    out: Path,
+    *,
+    fps: float,
+    margin_ms: int,
+    backend_meta: dict[str, Any],
+    manifest_sha256: str,
+    progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Whole corpus recordings as streams, for training and testing what finds signs in a
+    stream (``tagger``): one item per signer and video, from ``margin_ms`` before the
+    signer's first annotated token to as long after the last, with every token of the
+    signer in it, lexical or not, as ``tokens``: [first frame, end frame, sign ID or None,
+    category, hands]. Outside the tokens the signer is not signing as far as the corpus is
+    annotated; the margin keeps to where annotation can be assumed.
+    """
+    from ..data.manifest import CORPUS_SOURCES
+    from ..landmarks.cache import row_entry_path
+
+    todo = [r for r in rows if r.get("source") in CORPUS_SOURCES and r.get("end_ms") is not None]
+    by_unit: dict[Path, list[dict[str, Any]]] = {}
+    missing = 0
+    for r in todo:
+        p = row_entry_path(cache_dir, r, backend_meta)
+        if p is None or not p.is_file():
+            missing += 1
+            continue
+        by_unit.setdefault(p, []).append(r)
+    w = StoreWriter(out, fps)
+    skipped = tokens_stored = 0
+    try:
+        units = sorted(by_unit.items(), key=lambda u: (str(u[1][0].get("signer_id")), u[0]))
+        for k, (path, unit_rows) in enumerate(units):
+            who = {(r.get("signer_id"), r.get("fold"), r["source"]) for r in unit_rows}
+            if len(who) != 1:
+                raise DataFormatError(f"{path}: tokens of more than one signer or fold")
+            signer_id, fold, source = next(iter(who))
+            t_ms, parts, aspect = _cache_raw(path)
+            first = min(int(r.get("start_ms") or 0) for r in unit_rows)
+            last = max(int(r["end_ms"]) for r in unit_rows)
+            lo = int(np.searchsorted(t_ms, first - margin_ms, side="left"))
+            hi = int(np.searchsorted(t_ms, last + margin_ms, side="left"))
+            raw = F.RawFrames(
+                t_ms=t_ms[lo:hi],
+                pose=parts["pose"][lo:hi],
+                face=parts["lips"][lo:hi],
+                left_hand=parts["left_hand"][lo:hi],
+                right_hand=parts["right_hand"][lo:hi],
+                face_is_lips=True,
+            )
+            feats = F.featurise(raw, fps, aspect)
+            if feats is None:
+                skipped += len(unit_rows)
+                continue
+            t0 = int(t_ms[lo])
+            tokens = []
+            for r in unit_rows:
+                s0 = int(np.floor((int(r.get("start_ms") or 0) - t0) * fps / 1000.0 + 1e-9))
+                s1 = int(np.ceil((int(r["end_ms"]) - t0) * fps / 1000.0 - 1e-9))
+                s0, s1 = max(0, s0), min(len(feats), max(s1, s0 + 1))
+                if s1 > s0:
+                    tokens.append([s0, s1, r.get("sign_id"), r.get("category"), r.get("hands")])
+            tokens.sort(key=lambda t: (t[0], t[1], str(t[2])))
+            tokens_stored += len(tokens)
+            w.add(
+                feats,
+                {
+                    "clip_id": f"stream:{path.stem}",
+                    "signer_id": signer_id,
+                    "fold": fold,
+                    "source": source,
+                    "licence": unit_rows[0].get("licence"),
+                    "camera_view": unit_rows[0].get("camera_view"),
+                    "tokens": tokens,
+                },
+            )
+            if progress and (k + 1) % 10 == 0:
+                progress(f"[{k + 1}/{len(by_unit)}] recordings featurised")
+    except BaseException:
+        w.abort()
+        raise
+    return w.close(
+        {
+            "source_kind": "stream",
+            "margin_ms": margin_ms,
+            "inputs": {"manifest_sha256": manifest_sha256, "backend": backend_meta},
+            "report": {
+                "rows_selected": len(todo),
+                "rows_without_landmarks": missing,
+                "rows_unusable": skipped,
+                "tokens": tokens_stored,
+            },
+        }
+    )
+
+
 # ---------------------------------------------------------------- pretraining (GISLR)
 
 _GISLR_OFFSETS = {"face": 0, "left_hand": 468, "pose": 489, "right_hand": 522}
