@@ -840,156 +840,183 @@ def test_training_returns_the_weights_of_the_best_scored_epoch(tmp_path: Path) -
     assert all(torch.equal(v, snapshots[4][k]) for k, v in model.state_dict().items())
 
 
-def test_backbone_learning_rate_is_scaled_and_chosen_on_validation(tmp_path: Path) -> None:
-    from finsl.model.train import (
-        Example,
-        TrainConfig,
-        cross_validate,
-        load_backbone,
-        pretrain,
-        train_model,
-    )
-
-    rows, cache = _corpus(tmp_path)
+def _cv_store(tmp: Path) -> Any:
+    rows, cache = _corpus(tmp)
     build_cache_store(
         rows,
         cache,
-        tmp_path / "store",
+        tmp / "store",
         kind="corpus",
         fps=FPS,
         context_ms=200,
         backend_meta=BACKEND,
         manifest_sha256="0" * 64,
     )
-    st = open_store(tmp_path / "store")
-    net = {"dim": 16, "blocks": 1, "heads": 2, "max_len": 32}
-    base = {"epochs": 4, "batch_size": 8, "warmup_epochs": 1, "net": net}
-    pretrain(st, TrainConfig.from_dict(base), tmp_path / "pre", holdout_signers=1)
-    backbone = tmp_path / "pre" / "backbone.pt"
-    vocab = ["signbank:100", "signbank:101", "signbank:102"]
-    # Choosing among several rates needs validation signers.
-    two = TrainConfig.from_dict({**base, "backbone_lr_scale": [1.0, 0.0]})
-    with pytest.raises(ConfigError, match="val_groups"):
-        cross_validate(st, vocab, two, tmp_path / "x", seeds=[0], arms={"p": backbone}, folds=[0])
-    # A zero scale freezes the backbone; the classifier still learns.
-    init = load_backbone(backbone, two, st)
-    ex = [Example(st, i, int(it["label"][-1])) for i, it in enumerate(st.items)]
-    model, _, _ = train_model(ex, 3, two, 0, init, backbone_lr_scale=0.0)
-    trained = model.state_dict()
-    assert all(torch.equal(trained[k], v) for k, v in init.items())
-    # With validation, each pretrained run records the rate it chose; scratch runs none.
-    cfg = TrainConfig.from_dict({**base, "backbone_lr_scale": [1.0, 0.0], "val_groups": 1})
-    runs = cross_validate(
-        st, vocab, cfg, tmp_path / "cv", seeds=[0], arms={"s": None, "p": backbone}, folds=[0]
-    )
-    by_arm = {r["arm"]: r for r in runs}
-    assert by_arm["s"]["backbone_lr_scale"] is None
-    assert by_arm["p"]["backbone_lr_scale"] in (1.0, 0.0)
+    return rows, cache, open_store(tmp / "store")
 
 
-def test_default_backbone_rate_keeps_the_fingerprint_of_older_runs(tmp_path: Path) -> None:
-    from finsl.model.train import TrainConfig, run_fingerprint
-
-    rows, cache = _corpus(tmp_path, signers=2, reps=1)
-    build_cache_store(
-        rows,
-        cache,
-        tmp_path / "store",
-        kind="corpus",
-        fps=FPS,
-        context_ms=200,
-        backend_meta=BACKEND,
-        manifest_sha256="0" * 64,
-    )
-    st = open_store(tmp_path / "store")
-    vocab = ["signbank:100"]
-    plain = run_fingerprint(st, vocab, TrainConfig(), None, None)
-    scaled = run_fingerprint(st, vocab, TrainConfig(backbone_lr_scale=(0.1,)), None, None)
-    assert plain["train_config_sha256"] != scaled["train_config_sha256"]
-    import hashlib
-
-    learn = {
-        k: v
-        for k, v in TrainConfig().to_dict().items()
-        if k not in ("device", "workers", "threads", "backbone_lr_scale")
-    }
-    old = hashlib.sha256(
-        json.dumps(learn, sort_keys=True, ensure_ascii=False, indent=2).encode()
-    ).hexdigest()
-    assert plain["train_config_sha256"] == old
-
-
-def test_cross_validation_tests_on_held_out_citation_clips(tmp_path: Path) -> None:
-    from finsl.model.train import TrainConfig, cross_validate, summarise
-
-    rows, cache = _corpus(tmp_path)
-    build_cache_store(
-        rows,
-        cache,
-        tmp_path / "store",
-        kind="corpus",
-        fps=FPS,
-        context_ms=200,
-        backend_meta=BACKEND,
-        manifest_sha256="0" * 64,
-    )
+def _dict_store(rows: list[dict[str, Any]], cache: Path, out: Path, prefix: str) -> Any:
     dict_rows = [
-        dict(r, clip_id=f"signbank:{k}", source="signbank", fold=None, category=None)
-        for k, r in enumerate(rows[:6])
+        dict(r, clip_id=f"{prefix}:{k}", source="signbank", fold=None, category=None)
+        for k, r in enumerate(rows)
     ]
     build_cache_store(
         dict_rows,
         cache,
-        tmp_path / "cit",
+        out,
         kind="dictionary",
         context_ms=0,
         fps=FPS,
         backend_meta=BACKEND,
         manifest_sha256="0" * 64,
     )
-    st, cit = open_store(tmp_path / "store"), open_store(tmp_path / "cit")
-    cfg = TrainConfig.from_dict(
-        {
-            "epochs": 12,
-            "batch_size": 16,
-            "warmup_epochs": 1,
-            "net": {"dim": 32, "blocks": 1, "heads": 2, "max_len": 32},
-        }
-    )
+    return open_store(out)
+
+
+SMALL_NET = {"dim": 16, "blocks": 1, "heads": 2, "max_len": 32}
+
+
+def test_each_arm_chooses_its_learning_rate_on_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import finsl.model.train as T
+
+    _, _, st = _cv_store(tmp_path)
+    base = {"epochs": 2, "batch_size": 8, "warmup_epochs": 1, "net": SMALL_NET}
+    T.pretrain(st, T.TrainConfig.from_dict(base), tmp_path / "pre", holdout_signers=1)
+    backbone = tmp_path / "pre" / "backbone.pt"
     vocab = ["signbank:100", "signbank:101", "signbank:102"]
-    with pytest.raises(ConfigError, match="held out"):
-        cross_validate(
-            st,
-            vocab,
-            cfg,
-            tmp_path / "x",
-            seeds=[0],
-            arms={"s": None},
-            dictionary=cit,
-            citation=cit,
+    grid = {**base, "lr_candidates": [0.001, 0.003, 0.01]}
+    with pytest.raises(ConfigError, match="val_groups"):
+        T.cross_validate(
+            st, vocab, T.TrainConfig.from_dict(grid), tmp_path / "x", seeds=[0], arms={"s": None}
         )
+    # Scratch scores best at 0.01; pretrained ties at 0.001 and 0.003 (the first wins).
+    table = {
+        False: {0.001: -2.0, 0.003: -1.5, 0.01: -1.0},
+        True: {0.001: -0.5, 0.003: -0.5, 0.01: -3.0},
+    }
+    real = T.train_model
+    seen: list[tuple[bool, float, int, float]] = []
+
+    def fake(ex: Any, n: int, cfg: Any, seed: int, init: Any = None, *a: Any) -> Any:
+        model, epoch, _ = real(ex, n, cfg, seed, init)
+        seen.append((init is not None, cfg.lr, seed, cfg.backbone_lr_scale))
+        return model, epoch, table[init is not None][cfg.lr]
+
+    monkeypatch.setattr(T, "train_model", fake)
+    cfg = T.TrainConfig.from_dict({**grid, "val_groups": 1, "backbone_lr_scale": 0.1})
+    runs = T.cross_validate(
+        st, vocab, cfg, tmp_path / "cv", seeds=[0], arms={"s": None, "p": backbone}, folds=[0]
+    )
+    by_arm = {r["arm"]: r for r in runs}
+    assert by_arm["s"]["lr"] == 0.01 and by_arm["p"]["lr"] == 0.001
+    # Same seed for every candidate, in both arms.
+    assert {x[2] for x in seen} == {0} and len(seen) == 6
+    with pytest.raises(ConfigError, match="positive"):
+        T.TrainConfig.from_dict({"lr_candidates": [0.001, 0]})
+    assert T.TrainConfig.from_dict({"lr_candidates": 0.002}).lr_candidates == (0.002,)
+
+
+def test_backbone_learning_rate_scale_applies_to_the_backbone_only(tmp_path: Path) -> None:
+    from finsl.model.train import Example, TrainConfig, load_backbone, pretrain, train_model
+
+    _, _, st = _cv_store(tmp_path)
+    base = {"epochs": 2, "batch_size": 8, "warmup_epochs": 1, "net": SMALL_NET}
+    pretrain(st, TrainConfig.from_dict(base), tmp_path / "pre", holdout_signers=1)
+    frozen = TrainConfig.from_dict({**base, "backbone_lr_scale": 0.0})
+    init = load_backbone(tmp_path / "pre" / "backbone.pt", frozen, st)
+    ex = [Example(st, i, int(it["label"][-1])) for i, it in enumerate(st.items)]
+    heads = []
+    for epochs in (1, 3):
+        cfg = TrainConfig.from_dict({**base, "epochs": epochs, "backbone_lr_scale": 0.0})
+        model, _, _ = train_model(ex, 3, cfg, 0, init)
+        trained = model.state_dict()
+        assert all(torch.equal(trained[k], v) for k, v in init.items())
+        heads.append(trained["head.weight"])
+    # The classifier keeps learning at the full rate.
+    assert not torch.equal(heads[0], heads[1])
+
+
+def test_new_settings_at_their_defaults_keep_the_fingerprint_of_older_runs(
+    tmp_path: Path,
+) -> None:
+    from finsl.model.train import TrainConfig, run_fingerprint
+
+    _, _, st = _cv_store(tmp_path)
+    vocab = ["signbank:100"]
+    bb = tmp_path / "backbone.pt"
+    bb.write_bytes(b"weights")
+
+    def fp(cfg: TrainConfig, backbone: Path | None = None) -> str:
+        return str(run_fingerprint(st, vocab, cfg, None, backbone)["train_config_sha256"])
+
+    # Hashes of these configurations as saved by runs made before lr_candidates and
+    # backbone_lr_scale existed.
+    assert fp(TrainConfig()) == "32c585bc2d3a67721df16359fcec2057326fcd4bc6691b0338e4477259b8a0e9"
+    v3 = TrainConfig.from_dict({"val_groups": 2, "epochs": 60})
+    assert fp(v3, bb) == "de2c67b7f45e2c769ce8398eb20544f3e0746cee07115093d1bf3e76fd641406"
+    # A backbone rate changes only the pretrained arm's fingerprint.
+    scaled = TrainConfig.from_dict({"val_groups": 2, "epochs": 60, "backbone_lr_scale": 0.1})
+    assert fp(scaled) == fp(v3) and fp(scaled, bb) != fp(v3, bb)
+
+
+def test_citation_scores_are_class_balanced_over_the_first_signs() -> None:
+    from finsl.model.train import _citation_scores
+
+    # Four clips of signs 0, 0, 1, 2 over a vocabulary of three signs.
+    probs = np.array(
+        [[0.6, 0.3, 0.1], [0.2, 0.7, 0.1], [0.5, 0.2, 0.3], [0.1, 0.1, 0.8]], np.float32
+    )
+    y = np.array([0, 0, 1, 2])
+    two = _citation_scores([(probs, y)], 2)
+    # Within the first two signs: sign 0 right once of twice, sign 1 wrong (0.5 > 0.2).
+    assert two["citation_top1"] == pytest.approx(0.25)
+    assert two["citation_top5"] == 1.0 and two["citation_signs"] == 2
+    three = _citation_scores([(probs, y), (probs, y)], 3)
+    assert three["citation_top1"] == pytest.approx((0.5 + 0 + 1) / 3, abs=1e-4)
+    assert three["citation_runs"] == 2
+    # A run without citation results leaves the figure out rather than mixing run sets.
+    assert _citation_scores([(probs, y), None], 3)["citation_top5"] is None
+
+
+def test_citation_clips_are_held_out_of_training_and_tested(tmp_path: Path) -> None:
+    from finsl.model.train import TrainConfig, cross_validate, dictionary_examples, summarise
+
+    rows, cache, st = _cv_store(tmp_path)
+    cit = _dict_store(rows[:6], cache, tmp_path / "cit", "signbank")
+    # The same clips in a second store, plus another signer's recordings.
+    other = [dict(r, signer_id="signer-9") for r in rows[:3]]
+    train_dict = _dict_store(rows[:6] + other, cache, tmp_path / "dict", "signbank")
+    lab = {"signbank:100": 0, "signbank:101": 1, "signbank:102": 2}
+    kept = dictionary_examples(train_dict, lab, set(), cit)
+    assert {train_dict.items[e.index]["signer_id"] for e in kept} == {"signer-9"}
+    cfg = TrainConfig.from_dict(
+        {"epochs": 12, "batch_size": 16, "warmup_epochs": 1, "net": {**SMALL_NET, "dim": 32}}
+    )
+    vocab = list(lab)
     with pytest.raises(DataFormatError, match="not a dictionary store"):
         cross_validate(st, vocab, cfg, tmp_path / "x", seeds=[0], arms={"s": None}, citation=st)
     (run,) = cross_validate(
-        st, vocab, cfg, tmp_path / "cv", seeds=[0], arms={"s": None}, citation=cit, folds=[0]
+        st,
+        vocab,
+        cfg,
+        tmp_path / "cv",
+        seeds=[0],
+        arms={"s": None},
+        dictionary=train_dict,
+        citation=cit,
+        folds=[0],
     )
-    assert run["citation_store"]["items"] == 6
+    assert run["citation_store"]["items"] == 6 and "path" not in run["citation_store"]
     with np.load(tmp_path / "cv" / "runs" / "s-seed0-fold0" / "citation_probs.npz") as z:
         assert z["probs"].shape == (6, 3) and sorted(z["labels"]) == [0, 0, 1, 1, 2, 2]
     doc = summarise(st, vocab, tmp_path / "cv", seeds=[0], min_size=2, step=1)
-    full = next(r for r in doc["runs"] if r["vocabulary_size"] == 3)
-    assert full["citation_top5"] == 1.0 and full["citation_top1"] >= 0.5
-    # A resumed job must test on the same citation clips as the saved runs.
-    build_cache_store(
-        dict_rows[:3],
-        cache,
-        tmp_path / "cit2",
-        kind="dictionary",
-        context_ms=0,
-        fps=FPS,
-        backend_meta=BACKEND,
-        manifest_sha256="0" * 64,
-    )
+    rows_by_n = {r["vocabulary_size"]: r for r in doc["runs"]}
+    assert rows_by_n[2]["citation_signs"] == 2 and rows_by_n[3]["citation_signs"] == 3
+    assert rows_by_n[3]["citation_top1"] is not None
+    # A resumed job must test on the same citation clips as the saved runs ...
+    cit2 = _dict_store(rows[:3], cache, tmp_path / "cit2", "signbank")
     with pytest.raises(ConfigError, match="citation store"):
         cross_validate(
             st,
@@ -998,6 +1025,21 @@ def test_cross_validation_tests_on_held_out_citation_clips(tmp_path: Path) -> No
             tmp_path / "cv",
             seeds=[0],
             arms={"s": None},
-            citation=open_store(tmp_path / "cit2"),
+            dictionary=train_dict,
+            citation=cit2,
             folds=[0],
         )
+    # ... and a summary refuses runs tested on different citation stores.
+    cross_validate(
+        st,
+        vocab,
+        cfg,
+        tmp_path / "cv",
+        seeds=[0],
+        arms={"s": None},
+        dictionary=train_dict,
+        citation=cit2,
+        folds=[1],
+    )
+    with pytest.raises(ConfigError, match="different citation stores"):
+        summarise(st, vocab, tmp_path / "cv", seeds=[0], min_size=2, step=1)
