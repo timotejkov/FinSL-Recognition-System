@@ -14,6 +14,7 @@ Under development; nothing is released yet.
 | Isolated-sign model: training, cross-validation by signer, optional ASL pretraining | Working, accepted at a 30-sign vocabulary |
 | Live camera demo | Working, not yet formally tested with signers |
 | Larger vocabulary, live test set with fluent signers | In progress |
+| Speed benchmark on minimum-class hardware | Open ([#11](https://github.com/timotejkov/FinSL-Recognition-System/issues/11)) |
 | Fingerspelled letters, exported model bundles | Not started |
 | Sign spotting and continuous signing | Not planned for the first version |
 
@@ -72,7 +73,7 @@ finsl model fit --store work/store-corpus --audit data/reports/audit.json \
 finsl demo --model work/model/model.pt
 ```
 
-`finsl demo` opens the camera, draws the landmarks and shows the recognised sign with its probability. One sign is one movement of the hands away from where they rest and back. The model knows only its own vocabulary, so any other sign comes out as the most similar one it knows. `--video FILE` runs on a video instead of the camera, and `--guide GLOSS,GLOSS,... --videos DIR` runs a scored test against Signbank reference videos. Quit with `q`.
+`finsl demo` opens the camera, draws the landmarks and shows the recognised sign with its probability. One sign is one movement of the hands away from where they rest and back. The model knows only its own vocabulary, so any other sign comes out as the most similar one it knows. `--video FILE` runs on a video instead of the camera, and `--guide GLOSS,GLOSS,... --videos DIR` runs a scored test against Signbank reference videos. Quit with `q`. On macOS the terminal needs camera permission (System Settings > Privacy & Security > Camera).
 
 Other commands:
 
