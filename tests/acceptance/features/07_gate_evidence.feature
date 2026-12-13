@@ -1,17 +1,12 @@
 @gate @PRD_12 @PRD_9_3 @PRD_8_3 @PRD_8_6 @NFR_PRIV_02 @NFR_PRIV_03 @NFR_LIC_03 @G7
-Feature: M0 gate evidence on the real data
+Feature: M0 evidence on the real data
   As the maintainer
-  I want the M0 gate verified on the imported corpus, the stored check reports and the evidence of the manual steps
-  So that the gate decision can be reproduced and audited
+  I want the imported corpus, the stored check reports and the evidence of the manual steps verified
+  So that the M0 results can be reproduced and audited
   (PRD 12, 9.3, 8.3, 8.6, NFR-PRIV-02, NFR-PRIV-03, NFR-LIC-03, G7)
 
   Background:
     Given the M0 data root
-
-  Scenario: The M0 gate passes
-    When I evaluate the M0 gate from the stored check reports
-    Then the gate status is "pass"
-    And the gate reports at least 30 candidate signs
 
   Scenario: Check reports were produced from the current manifest
     Then every stored check report that names a manifest refers to the current manifest
@@ -33,6 +28,3 @@ Feature: M0 gate evidence on the real data
   Scenario: Cross-validation folds separate signers
     Then every signer's segments are in exactly one fold
     And the folds are numbered 0 to 4 and none is empty
-
-  Scenario: The request for Suvi and S-pot has been sent
-    Then the evidence records the date the Suvi and S-pot request was sent

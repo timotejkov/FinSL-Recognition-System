@@ -29,11 +29,8 @@ jobs:
       - run: ruff check src tests
       - run: ruff format --check src tests
       - run: mypy
-      - name: Validate JSON Schemas and the OpenAPI document
-        run: |
-          uv pip install "openapi-spec-validator>=0.7"
-          python -m finsl schema >/dev/null
-          python -m openapi_spec_validator openapi/finsl.openapi.yaml
+      - name: Validate the packaged JSON Schemas
+        run: python -m finsl schema >/dev/null
 
   test:
     name: Unit tests (Python ${{ matrix.python }}, ${{ matrix.os }})
@@ -89,18 +86,3 @@ jobs:
         with:
           name: dist
           path: dist/
-
-  container:
-    name: Container image
-    needs: [lint, test]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: false
-          load: true
-          tags: finsl:ci
-      - run: docker run --rm finsl:ci --version

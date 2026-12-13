@@ -2,7 +2,7 @@
 
 An open-source system for recognising Finnish Sign Language (FinSL, *suomalainen viittomakieli*) from an ordinary camera, built to be embedded in apps, public services and commercial products.
 
-> **Status:** phase 0 (M0 Foundation). The data tooling, landmark cache, data audit and phase 0 checks are implemented; no recognition model exists yet. Requirements are in the [project wiki](https://github.com/timotejkov/FinSL-Recognition-System/wiki/PRD).
+> **Status:** M1 (sign model). Data tooling, landmark cache, data audit and the feasibility checks are done; the isolated-sign model, ASL pretraining and signer-independent cross-validation are implemented and being evaluated. Requirements are in the [project wiki](https://github.com/timotejkov/FinSL-Recognition-System/wiki/PRD).
 
 ## Scope of version 1.0
 
@@ -20,9 +20,9 @@ pip install -e ".[landmarks,compat,dev]"   # Python 3.10 to 3.12
 finsl landmarks fetch-model                # pinned MediaPipe Holistic Landmarker, SHA-256 checked
 ```
 
-On Linux, OpenCV and MediaPipe need `libgl1`, `libegl1` and `libgles2`. A container image is defined in `Dockerfile`.
+On Linux, OpenCV and MediaPipe need `libgl1`, `libegl1` and `libgles2`.
 
-## Phase 0 workflow
+## Data workflow
 
 ```bash
 finsl import signbank --source signbank_export.csv --out data            # FR-DAT-02
@@ -32,16 +32,26 @@ finsl audit --manifest data/manifest.jsonl --cache data/cache --out data/reports
 
 finsl check data-audit         --audit data/reports/audit.json --out data/reports/data-audit.json
 finsl check landmark-quality   --audit data/reports/audit.json --out data/reports/landmark-quality.json
-finsl check hardware-benchmark --camera 0 --attest-reference-class --out data/reports/hardware-benchmark.json
+finsl check hardware-benchmark --camera 0 --out data/reports/hardware-benchmark.json
 finsl check landmark-compat    --reference gislr_sample.parquet --out data/reports/landmark-compat.json
-finsl gate m0 --reports data/reports --out data/reports/gate-m0.json
 ```
+
+The hardware benchmark counts only when run on a machine of the minimum hardware class (PRD 7.2); the report records the machine so that this can be judged.
+
+## Sign model workflow
+
+```bash
+pip install -e ".[train]"
+scripts/m1-transfer-experiment.sh data gislr.zip work   # stores, ASL pretraining, CV, transfer check
+```
+
+The script builds the feature stores (`finsl model store corpus|gislr`), pretrains on the Google Isolated Sign Language Recognition data (`finsl model pretrain`), runs 5-fold cross-validation by signer with and without pretraining (`finsl model cv`), summarises it (`finsl model summarise`) and runs `finsl check transfer`. The deciding metric is class-balanced top-5 accuracy; token-weighted accuracy and a most-frequent-signs baseline are reported beside it. Training settings are in `configs/m1-*.yaml`.
 
 Every command prints a JSON report. Exit codes: `0` pass, `1` check failed, `2` usage or input format error, `3` required input missing (check blocked). Settings can be given in a YAML file with `--config`; see `src/finsl/config.py` for the keys and defaults.
 
-## Data contracts
+## Data formats
 
-Every file the tools read or write has a JSON Schema in [`src/finsl/schemas/`](src/finsl/schemas) (`finsl schema NAME` prints one). The same schemas are published as OpenAPI 3.1 components in [`openapi/finsl.openapi.yaml`](openapi/finsl.openapi.yaml).
+Manifests, dictionary entries, audit and check reports have JSON Schemas in [`src/finsl/schemas/`](src/finsl/schemas); `finsl schema NAME` prints one.
 
 ## Data and licensing
 
@@ -51,7 +61,7 @@ Every file the tools read or write has a JSON Schema in [`src/finsl/schemas/`](s
 
 ## Contributing
 
-Changes go through pull requests with review, Conventional Commits titles and green CI (lint, type check, tests on Python 3.10 to 3.12 and on macOS and Windows, package and container build). Install the hooks with `pre-commit install --hook-type pre-commit --hook-type commit-msg`.
+Changes go through pull requests with review, Conventional Commits titles and green CI (lint, type check, tests on Python 3.10 to 3.12 and on macOS and Windows, package build). Install the hooks with `pre-commit install --hook-type pre-commit --hook-type commit-msg`.
 
 ## Acknowledgements
 

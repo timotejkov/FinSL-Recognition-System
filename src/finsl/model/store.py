@@ -191,7 +191,8 @@ def build_cache_store(
     """Featurise manifest rows with a Signbank ID from the landmark cache.
 
     ``kind`` "corpus" takes corpus tokens of the given categories, cut with ``context_ms``
-    of context; "dictionary" takes dictionary citation clips (training only, no fold).
+    of context; "dictionary" takes dictionary citation clips (training only, no fold), each
+    a whole video, so the context adds nothing to them.
     """
     from ..data.manifest import CORPUS_SOURCES, DICTIONARY_SOURCES
     from ..landmarks.cache import row_entry_path
@@ -205,7 +206,6 @@ def build_cache_store(
         ]
     elif kind == "dictionary":
         todo = [r for r in rows if r.get("source") in DICTIONARY_SOURCES and r.get("sign_id")]
-        context_ms = 0
     else:
         raise ValueError(f"unknown store kind {kind!r}")
     by_unit: dict[Path, list[dict[str, Any]]] = {}
@@ -294,21 +294,6 @@ def build_cache_store(
             },
         }
     )
-
-
-def build_corpus_store(
-    rows: list[dict[str, Any]], cache_dir: Path, out: Path, **kw: Any
-) -> dict[str, Any]:
-    """Corpus tokens with a Signbank ID (see :func:`build_cache_store`)."""
-    return build_cache_store(rows, cache_dir, out, kind="corpus", **kw)
-
-
-def build_dictionary_store(
-    rows: list[dict[str, Any]], cache_dir: Path, out: Path, **kw: Any
-) -> dict[str, Any]:
-    """Dictionary citation clips with a Signbank ID (see :func:`build_cache_store`)."""
-    kw.setdefault("context_ms", 0)
-    return build_cache_store(rows, cache_dir, out, kind="dictionary", **kw)
 
 
 # ---------------------------------------------------------------- pretraining (GISLR)

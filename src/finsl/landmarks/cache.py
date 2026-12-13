@@ -19,7 +19,6 @@ from typing import Any
 from ..errors import DataFormatError, FinslError, InputMissingError
 from ..io_utils import canonical_json, sha256_file, sha256_text
 from .backends import Backend
-from .format import LandmarkSequence
 from .video import iter_frames, probe
 
 
@@ -153,15 +152,6 @@ def extract_units(
             summary["failures"].append({"video_path": str(u.video_path), "error": str(e)})
     summary["seconds"] = round(time.perf_counter() - t0, 3)
     return summary
-
-
-def load_for_row(
-    cache_dir: Path, row: dict[str, Any], backend_meta: dict[str, Any]
-) -> LandmarkSequence | None:
-    p = row_entry_path(cache_dir, row, backend_meta)
-    if p is None or not p.is_file():
-        return None
-    return LandmarkSequence.load(p)
 
 
 def find_backend_meta(cache_dir: Path) -> list[dict[str, Any]]:

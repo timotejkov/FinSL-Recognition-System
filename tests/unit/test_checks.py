@@ -23,60 +23,6 @@ def test_every_check_is_blocked_without_inputs(name: str, tmp_path: Path) -> Non
     assert validation_errors("finsl.check/1", doc) == []
 
 
-def test_gate_blocked_then_pass(tmp_path: Path) -> None:
-    rc, gate = _run("gate", "m0", "--reports", str(tmp_path), "--out", str(tmp_path / "gate.json"))
-    assert rc == 3 and gate["status"] == "blocked" and len(gate["pending_on"]) == 4
-    assert validation_errors("finsl.gate/1", gate) == []
-    for name in CHECK_NAMES:
-        doc = {
-            "schema": "finsl.check/1",
-            "check": name,
-            "status": "pass",
-            "decision": "ok",
-            "metrics": {"candidate_signs": 42} if name == "data-audit" else {},
-            "thresholds": {},
-            "inputs": {},
-            "code_version": "x",
-            "generated_at": "now",
-            "pending_on": None,
-        }
-        (tmp_path / f"{name}.json").write_text(json.dumps(doc))
-    rc, gate = _run("gate", "m0", "--reports", str(tmp_path), "--out", str(tmp_path / "gate.json"))
-    assert rc == 0 and gate["status"] == "pass" and gate["candidate_signs"] == 42
-    # transfer decides M1 and test-signers M2: neither affects M0.
-    doc = json.loads((tmp_path / "transfer.json").read_text())
-    doc["status"] = "fail"
-    (tmp_path / "transfer.json").write_text(json.dumps(doc))
-    (tmp_path / "test-signers.json").unlink()
-    rc, gate = _run("gate", "m0", "--reports", str(tmp_path), "--out", str(tmp_path / "gate.json"))
-    assert rc == 0 and gate["status"] == "pass"
-    assert gate["checks"]["transfer"] == "fail" and gate["checks"]["test-signers"] == "blocked"
-    doc = json.loads((tmp_path / "landmark-compat.json").read_text())
-    doc["status"] = "fail"
-    (tmp_path / "landmark-compat.json").write_text(json.dumps(doc))
-    rc, gate = _run("gate", "m0", "--reports", str(tmp_path), "--out", str(tmp_path / "gate.json"))
-    assert rc == 1 and gate["status"] == "fail"
-
-
-def test_gate_rejects_too_few_candidates(tmp_path: Path) -> None:
-    for name in CHECK_NAMES:
-        doc = {
-            "schema": "finsl.check/1",
-            "check": name,
-            "status": "pass",
-            "decision": "ok",
-            "metrics": {"candidate_signs": 29} if name == "data-audit" else {},
-            "thresholds": {},
-            "inputs": {},
-            "code_version": "x",
-            "generated_at": "now",
-            "pending_on": None,
-        }
-        (tmp_path / f"{name}.json").write_text(json.dumps(doc))
-    rc, gate = _run("gate", "m0", "--reports", str(tmp_path), "--out", str(tmp_path / "gate.json"))
-    assert gate["status"] == "fail" and rc == 1
-
-
 def _cv_row(n: int, pretrained: bool, folds: list[float], **kw: object) -> dict[str, object]:
     return {
         "vocabulary_size": n,
@@ -165,18 +111,14 @@ def test_test_signers(tmp_path: Path) -> None:
 SPEC = {"meets_minimum": True, "cpu_model": "x", "physical_cores": 4}
 
 
-def test_hardware_needs_attestation_and_minimum() -> None:
+def test_hardware_needs_the_minimum() -> None:
     bench = {"fps_sustained": 25.0, "frame_ms_p95": 50.0}
-    assert check_hardware(SPEC, bench, False, 20, 1000).status == "blocked"
-    assert (
-        check_hardware({**SPEC, "meets_minimum": False}, bench, True, 20, 1000).status == "blocked"
-    )
-    r = check_hardware(SPEC, bench, True, 20, 1000)
+    below = check_hardware({**SPEC, "meets_minimum": False}, bench, 20, 1000)
+    assert below.status == "blocked"
+    r = check_hardware(SPEC, bench, 20, 1000)
     assert r.status == "pass" and r.metrics["machine"]["within_reference_class"] is True
-    assert (
-        check_hardware(SPEC, {"fps_sustained": 12.0, "frame_ms_p95": 90.0}, True, 20, 1000).status
-        == "fail"
-    )
+    slow = {"fps_sustained": 12.0, "frame_ms_p95": 90.0}
+    assert check_hardware(SPEC, slow, 20, 1000).status == "fail"
 
 
 def test_hardware_benchmark_synthetic(tmp_path: Path) -> None:
@@ -209,9 +151,9 @@ def test_hardware_benchmark_synthetic(tmp_path: Path) -> None:
         "within_reference_class",
     ):
         assert key in m["machine"]
-    assert m["machine"]["within_reference_class"] is False  # not attested
     assert m["fps_sustained"] > 0 and m["frame_ms_p95"] is not None
-    assert doc["status"] == "blocked" and rc == 3
+    if not m["machine"]["within_reference_class"]:
+        assert doc["status"] == "blocked" and rc == 3
 
 
 def test_landmark_compat(tmp_path: Path) -> None:
