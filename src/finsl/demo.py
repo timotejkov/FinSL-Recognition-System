@@ -75,7 +75,7 @@ class Segmenter:
     radius: float = 0.25  # further than this from its rest position, a wrist is away
     min_speed: float = 0.75  # shoulder widths per second; faster than this is signing
     gap_ms: int = 300
-    min_ms: int = 200  # shorter: a twitch, dropped
+    min_ms: int = 500  # shorter: a twitch or a piece of a movement, dropped
     max_ms: int = 5000  # longer: not one sign (gesturing), dropped
     still_ms: int = 1000  # hands still for this long away from rest: no sign, a new rest
     context_ms: int = 200  # kept around the sign, as around corpus tokens in a store
@@ -223,6 +223,72 @@ class Recogniser:
         return bool(result) and result[0][1] >= self.min_confidence
 
 
+# ----------------------------------------------------------------------- guided test
+
+
+@dataclass
+class Guide:
+    """A test programme: signs to make in order, each with a reference video, and what the
+    recogniser answered for each."""
+
+    items: list[tuple[str, Path]]  # (gloss, reference video)
+    attempts: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def current(self) -> tuple[str, Path] | None:
+        """The sign to make now; None when the programme is finished."""
+        n = len(self.attempts)
+        return self.items[n] if n < len(self.items) else None
+
+    def record(self, result: list[tuple[str, float]]) -> dict[str, Any]:
+        """Score a classified sign against the current item and move to the next."""
+        if self.current is None:
+            raise ValueError("the programme is finished")
+        expected = self.current[0]
+        glosses = [g for g, _ in result]
+        attempt = {
+            "n": len(self.attempts) + 1,
+            "expected": expected,
+            "result": result,
+            "top1": glosses[:1] == [expected],
+            "top3": expected in glosses[:3],
+        }
+        self.attempts.append(attempt)
+        return attempt
+
+    def summary(self) -> str:
+        n = len(self.attempts)
+        top1 = sum(a["top1"] for a in self.attempts)
+        top3 = sum(a["top3"] for a in self.attempts)
+        return f"{top1} of {n} right, {top3} of {n} in the top 3"
+
+
+def guide_items(
+    model: SignModel, glosses: list[str], videos: Path, rounds: int = 1
+) -> list[tuple[str, Path]]:
+    """The programme for ``glosses`` (as the model names them, or without a bracketed
+    variant where that is unambiguous), ``rounds`` times over. The reference video of a
+    sign is the first file under ``videos`` named like Signbank's, ``<gloss>-<id>_vid*``."""
+    if not videos.is_dir():
+        raise InputMissingError(f"no reference videos at {videos}")
+    items = []
+    for name in glosses:
+        match = [g for g in model.glosses if g == name] or [
+            g for g in model.glosses if g.split("(")[0] == name
+        ]
+        if len(match) != 1:
+            raise ConfigError(
+                f"{name!r} is {'ambiguous' if match else 'not a sign of this model'}; "
+                f"its signs: {', '.join(model.glosses)}"
+            )
+        sign_id = model.signs[model.glosses.index(match[0])].rsplit(":", 1)[-1]
+        found = sorted(videos.rglob(f"*-{sign_id}_vid*.mp4"))
+        if not found:
+            raise InputMissingError(f"no reference video for {match[0]} ({sign_id}) in {videos}")
+        items.append((match[0], found[0]))
+    return items * rounds
+
+
 # ------------------------------------------------------------------------------ window
 
 HAND_BONES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10)]
@@ -300,6 +366,27 @@ def draw_text(
     return np.ascontiguousarray(out[:, :, ::-1])
 
 
+def guide_panel(
+    cv2: Any, height: int, reference: np.ndarray | None, lines: list[tuple[str, int]]
+) -> np.ndarray:
+    """The right half of the guided view: text lines (text, font size) above the frame of
+    the reference video, on black."""
+    from PIL import Image, ImageDraw
+
+    width = height * 8 // 9
+    panel = np.zeros((height, width, 3), np.uint8)
+    if reference is not None:
+        rh = min(height // 2, reference.shape[0] * width // reference.shape[1])
+        panel[height - rh :] = cv2.resize(reference, (width, rh))
+    img = Image.fromarray(panel[:, :, ::-1])
+    draw = ImageDraw.Draw(img)
+    y = height // 30
+    for text, size in lines:
+        draw.text((height // 30, y), text, font=_font(size), fill=(255, 255, 255))
+        y += size * 3 // 2
+    return np.ascontiguousarray(np.asarray(img)[:, :, ::-1])
+
+
 def describe(result: list[tuple[str, float]], sure: bool) -> str:
     """One line on the last sign that was cut, for the status line and the terminal."""
     if not result:
@@ -346,10 +433,13 @@ def run(
     camera: int = 0,
     video: Path | None = None,
     log: Path | None = None,
+    guide: Guide | None = None,
 ) -> None:  # pragma: no cover - needs a camera or video, a display and MediaPipe
     """Show the camera (or a video file) with landmarks and recognised signs until q or Esc.
     With ``log``, every sign that is cut is saved there (:func:`save_sign`) with a picture
-    of the window at that moment."""
+    of the window at that moment. With ``guide``, the right half of the window shows which
+    sign to make, with its reference video, and each classified sign is scored against it
+    (``guide.jsonl`` in ``log``)."""
     import cv2
 
     if not hasattr(backend, "stream"):
@@ -381,6 +471,9 @@ def run(
     status = "make a sign, then bring your hands back to rest"
     # Numbering goes on after the signs a folder already holds from earlier runs.
     signs = len(list(log.glob("sign-*.npz"))) if log is not None else 0
+    reference: Any = None  # the open reference video and the item it belongs to
+    reference_of: tuple[str, Path] | None = None
+    previous = ""
     try:
         for t, parts in backend.stream(rgb_frames()):
             bgr = shown[0]
@@ -394,6 +487,17 @@ def run(
                 status = describe(new, sure)
                 print(status, flush=True)
                 result, result_at = (new, t) if sure else (None, 0)
+                if new and guide is not None and guide.current is not None:
+                    attempt = guide.record(new)
+                    verdict = "right" if attempt["top1"] else f"no: {new[0][0]} {new[0][1]:.0%}"
+                    previous = f"{attempt['n']}. {attempt['expected']}: {verdict}"
+                    print(previous, flush=True)
+                    if log is not None:
+                        log.mkdir(parents=True, exist_ok=True)
+                        with open(log / "guide.jsonl", "a", encoding="utf-8") as f:
+                            f.write(json.dumps(attempt, ensure_ascii=False) + "\n")
+                    if guide.current is None:
+                        print(guide.summary(), flush=True)
             elif recogniser.segmenter.signing or t - result_at > RESULT_SHOWN_MS:
                 result = None
             draw_landmarks(cv2, bgr, points, w / h)
@@ -406,6 +510,28 @@ def run(
                 signs += 1
                 save_sign(log, signs, recogniser.last_segment, new, w / h)
                 cv2.imwrite(str(log / f"sign-{signs:03d}.jpg"), bgr)
+            if guide is not None:
+                item = guide.current
+                if item != reference_of:
+                    if reference is not None:
+                        reference.release()
+                    reference = cv2.VideoCapture(str(item[1])) if item is not None else None
+                    reference_of = item
+                frame = None
+                if reference is not None:
+                    ok, frame = reference.read()
+                    if not ok:  # the end: play it again
+                        reference.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                        ok, frame = reference.read()
+                    frame = frame if ok else None
+                n, total = len(guide.attempts), len(guide.items)
+                lines = (
+                    [(f"sign {n + 1} of {total}", h // 24), (item[0], h // 9)]
+                    if item is not None
+                    else [("finished", h // 24), (guide.summary(), h // 18)]
+                )
+                panel = guide_panel(cv2, h, frame, [*lines, (previous, h // 24)])
+                bgr = np.hstack([bgr, panel])
             cv2.imshow(WINDOW, bgr)
             if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
                 break
@@ -415,4 +541,6 @@ def run(
                 print(describe(last, recogniser.confident(last)), flush=True)
     finally:
         cap.release()
+        if reference is not None:
+            reference.release()
         cv2.destroyAllWindows()

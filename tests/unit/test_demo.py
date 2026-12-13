@@ -113,7 +113,7 @@ def test_a_hand_coming_into_the_picture_starts_a_sign() -> None:
 
 def test_twitches_are_dropped_and_parked_hands_become_the_new_rest() -> None:
     seg = Segmenter(aspect=1.0)
-    assert all(seg.feed(t, p) is None for t, p in _stream([0], sign_frames=2))
+    assert all(seg.feed(t, p) is None for t, p in _stream([0], sign_frames=8))
     # Hands parked away from rest for 3 s, back to the old rest for 1.5 s, then a sign.
     seg = Segmenter(aspect=1.0)
     parked = _stream([0], sign_frames=1)[15][1]
@@ -322,3 +322,47 @@ def test_a_logged_sign_can_be_classified_again(tmp_path: Path, model_path: Path)
     z = np.load(tmp_path / "log" / "sign-001.npz")
     seg = Segment(z["t_ms"], z["points"], int(z["span_ms"][0]), int(z["span_ms"][1]))
     assert rec.classify(seg) == results[0]
+
+
+def test_guide_finds_reference_videos_and_scores_answers(tmp_path: Path, model_path: Path) -> None:
+    from finsl.demo import Guide, guide_items, guide_panel
+    from finsl.errors import InputMissingError
+    from finsl.model.train import load_model
+
+    model = load_model(model_path)
+    model.glosses = ["KOIRA", "TULLA(B)", "SAMA(L_alas)"]
+    videos = tmp_path / "videos"
+    for name in ("KO/KOIRA-100_vid7.mp4", "KO/KOIRA-100_vid3.mp4", "TU/TULLA%28B%29-101_vid1.mp4"):
+        (videos / name).parent.mkdir(parents=True, exist_ok=True)
+        (videos / name).touch()
+    items = guide_items(model, ["TULLA", "KOIRA"], videos, rounds=2)
+    assert [g for g, _ in items] == ["TULLA(B)", "KOIRA", "TULLA(B)", "KOIRA"]
+    assert items[1][1].name == "KOIRA-100_vid3.mp4"
+    with pytest.raises(ConfigError, match="not a sign of this model"):
+        guide_items(model, ["KISSA"], videos)
+    with pytest.raises(InputMissingError, match="no reference video"):
+        guide_items(model, ["SAMA"], videos)
+    with pytest.raises(InputMissingError):
+        guide_items(model, ["KOIRA"], tmp_path / "none")
+
+    guide = Guide(items[:2])
+    assert guide.current == items[0]
+    assert guide.record([("TULLA(B)", 0.9), ("KOIRA", 0.05)])["top1"]
+    wrong = guide.record([("TULLA(B)", 0.6), ("SAMA(L_alas)", 0.2), ("KOIRA", 0.1)])
+    assert not wrong["top1"] and wrong["top3"] and wrong["n"] == 2
+    assert guide.current is None and guide.summary() == "1 of 2 right, 2 of 2 in the top 3"
+    with pytest.raises(ValueError):
+        guide.record([("KOIRA", 1.0)])
+
+    import cv2
+
+    reference = np.full((72, 128, 3), 200, np.uint8)
+    panel = guide_panel(cv2, 360, reference, [("sign 1 of 2", 15), ("ÄITI", 40)])
+    assert panel.shape == (360, 320, 3)
+    assert panel[:100].max() > 200 and (panel[-100:] == 200).all()  # text above the video
+
+
+def test_guide_needs_the_reference_videos(tmp_path: Path, model_path: Path) -> None:
+    from finsl.cli import main
+
+    assert main(["demo", "--model", str(model_path), "--guide", "KOIRA"]) == 2
