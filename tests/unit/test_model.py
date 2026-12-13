@@ -543,9 +543,58 @@ def test_train_view_handles_one_frame_spans(tmp_path: Path) -> None:
     rng = np.random.default_rng(0)
     for i in range(len(st.items)):
         assert st.items[i]["span"][1] - st.items[i]["span"][0] == 1
-        assert len(eval_view(st, i, 48)) == 1
+        assert len(eval_view(st, i, 48, 0)) == 1
         for _ in range(20):
             assert 1 <= len(train_view(st, i, cfg, rng)) <= 48
+
+
+def test_token_window_widens_short_tokens_with_context_on_both_sides() -> None:
+    from finsl.model.train import token_window
+
+    assert token_window((5, 7), 30, 12) == (0, 12)  # 5 frames each side
+    assert token_window((10, 25), 30, 12) == (10, 25)  # long enough already
+    assert token_window((1, 3), 30, 12) == (0, 12)  # left side runs out: right gets the rest
+    assert token_window((27, 29), 30, 12) == (18, 30)
+    assert token_window((0, 2), 4, 12) == (0, 4)  # never beyond the clip
+    assert token_window((3, 5), 30, 0) == (3, 5)
+
+
+def test_train_view_is_centred_on_the_test_window(tmp_path: Path) -> None:
+    from finsl.model.train import TrainConfig, token_window, train_view
+
+    rows, cache = _corpus(tmp_path, signers=1, reps=1)
+    build_cache_store(
+        rows,
+        cache,
+        tmp_path / "store",
+        kind="corpus",
+        fps=FPS,
+        context_ms=200,
+        backend_meta=BACKEND,
+        manifest_sha256="0" * 64,
+    )
+    st = open_store(tmp_path / "store")
+    cfg = TrainConfig(speed=(1.0, 1.0), frame_drop=0.0)
+    rng = np.random.default_rng(0)
+    lo, hi = token_window(st.items[0]["span"], st.items[0]["length"], cfg.min_window)
+    j = int(cfg.boundary_jitter * (hi - lo))
+    lengths = {len(train_view(st, 0, cfg, rng)) for _ in range(200)}
+    assert min(lengths) < hi - lo < max(lengths)
+    assert hi - lo - 2 * j <= min(lengths) and max(lengths) <= hi - lo + 2 * j
+
+
+def test_annotated_hand_decides_mirroring_over_motion() -> None:
+    rng = np.random.default_rng(1)
+    pts = F.featurise(_raw(_signer_frames(30, 1, rng, left_dominant=True)), FPS, 1.0)
+    assert pts is not None
+    by_motion = F.prepare(pts)
+    assert by_motion is not None
+    for hands, flipped in (("right", False), ("both", False), ("left", True)):
+        view = F.prepare(pts, mirrored=F.mirror_for_hands(hands))
+        assert view is not None
+        same = np.allclose(view, by_motion, equal_nan=True)
+        assert same == flipped  # the motion rule mirrors this clip
+    assert F.mirror_for_hands("unknown") is None and F.mirror_for_hands(None) is None
 
 
 @pytest.mark.parametrize(
@@ -942,7 +991,7 @@ def test_backbone_learning_rate_scale_applies_to_the_backbone_only(tmp_path: Pat
     assert not torch.equal(heads[0], heads[1])
 
 
-def test_new_settings_at_their_defaults_keep_the_fingerprint_of_older_runs(
+def test_fingerprint_keeps_defaults_out_and_refuses_runs_from_before_min_window(
     tmp_path: Path,
 ) -> None:
     from finsl.model.train import TrainConfig, run_fingerprint
@@ -955,11 +1004,12 @@ def test_new_settings_at_their_defaults_keep_the_fingerprint_of_older_runs(
     def fp(cfg: TrainConfig, backbone: Path | None = None) -> str:
         return str(run_fingerprint(st, vocab, cfg, None, backbone)["train_config_sha256"])
 
-    # Hashes of these configurations as saved by runs made before lr_candidates and
-    # backbone_lr_scale existed.
-    assert fp(TrainConfig()) == "32c585bc2d3a67721df16359fcec2057326fcd4bc6691b0338e4477259b8a0e9"
+    # Hashes of these configurations as saved by runs made before min_window, which changed
+    # the views every run trains and tests on; such runs must not be reused.
+    assert fp(TrainConfig()) != "32c585bc2d3a67721df16359fcec2057326fcd4bc6691b0338e4477259b8a0e9"
     v3 = TrainConfig.from_dict({"val_groups": 2, "epochs": 60})
-    assert fp(v3, bb) == "de2c67b7f45e2c769ce8398eb20544f3e0746cee07115093d1bf3e76fd641406"
+    assert fp(v3, bb) != "de2c67b7f45e2c769ce8398eb20544f3e0746cee07115093d1bf3e76fd641406"
+    assert fp(TrainConfig()) == "cc5ca61965a669ce97e07c796a5296f5dd89cabb94ad4e1b4e2c4c97abcd0de0"
     # A backbone rate changes only the pretrained arm's fingerprint.
     scaled = TrainConfig.from_dict({"val_groups": 2, "epochs": 60, "backbone_lr_scale": 0.1})
     assert fp(scaled) == fp(v3) and fp(scaled, bb) != fp(v3, bb)

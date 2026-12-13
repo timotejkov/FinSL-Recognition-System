@@ -51,8 +51,11 @@ class TrainConfig:
     warmup_epochs: int = 3
     label_smoothing: float = 0.1
     grad_clip: float = 1.0
+    # A token shorter than this many frames is widened with stored context, equally on both
+    # sides, at training and test time alike (see token_window).
+    min_window: int = 12
     # Augmentation (training only).
-    boundary_jitter: float = 0.15  # share of the span the start and end may move inwards
+    boundary_jitter: float = 0.15  # share of the window the start and end may move by
     speed: tuple[float, float] = (0.8, 1.25)
     scale: tuple[float, float] = (0.9, 1.1)
     # x scaled against y: camera aspect, lens and the error of the GISLR aspect estimate.
@@ -125,36 +128,45 @@ def _fit_length(clip: np.ndarray, max_len: int) -> np.ndarray:
     return clip[idx]
 
 
-def _window(clip: np.ndarray, lo: int, hi: int) -> np.ndarray:
+def _window(clip: np.ndarray, lo: int, hi: int, item: dict[str, Any]) -> np.ndarray:
     """Normalised, right-dominant view of ``clip[lo:hi]`` from that window's frames only."""
-    view = F.prepare(clip[lo:hi])
+    mirrored = F.mirror_for_hands(item.get("hands"))
+    view = F.prepare(clip[lo:hi], mirrored=mirrored)
     if view is None:  # no frame of the window has both shoulders: use the whole clip's
-        view = F.prepare(clip[lo:hi], F.shoulder_frame(clip))
+        view = F.prepare(clip[lo:hi], F.shoulder_frame(clip), mirrored)
     if view is None:
         raise DataFormatError("clip without a shoulder reference in a feature store")
     return view
 
 
-def eval_view(store: Store, i: int, max_len: int) -> np.ndarray:
-    """The annotated span of a clip, as seen at test time."""
-    s0, s1 = store.items[i]["span"]
-    return _fit_length(_window(store.clip(i), s0, s1), max_len)
+def token_window(span: tuple[int, int], length: int, min_window: int) -> tuple[int, int]:
+    """Frames a model sees of a token: its span, widened equally on both sides to
+    ``min_window`` frames where the clip has the context (a side that runs out gives the
+    rest to the other). Test windows are exactly this; training jitters around it."""
+    s0, s1 = span
+    want = min(max(min_window, s1 - s0), length)
+    lo = max(0, s0 - (want - (s1 - s0)) // 2)
+    hi = min(length, lo + want)
+    return max(0, hi - want), hi
+
+
+def eval_view(store: Store, i: int, max_len: int, min_window: int) -> np.ndarray:
+    """A clip as seen at test time: its token window."""
+    clip = store.clip(i)
+    lo, hi = token_window(store.items[i]["span"], len(clip), min_window)
+    return _fit_length(_window(clip, lo, hi, store.items[i]), max_len)
 
 
 def train_view(store: Store, i: int, cfg: TrainConfig, rng: np.random.Generator) -> np.ndarray:
     """A randomly perturbed view of a clip: boundaries, speed, geometry, dropped points."""
     clip = store.clip(i)
-    s0, s1 = store.items[i]["span"]
-    n = s1 - s0
-    j = int(math.floor(cfg.boundary_jitter * n))
-    # Start and end move inwards by up to the jitter share of the span, or outwards into
-    # the stored context by up to half a span, so the context never dominates the clip.
-    ctx = n // 2
-    lo = int(rng.integers(max(0, s0 - ctx), s0 + j + 1))
-    hi_lo = max(lo + 1, s1 - j)
-    hi_hi = max(hi_lo, min(len(clip), s1 + ctx))
-    hi = int(rng.integers(hi_lo, hi_hi + 1))
-    clip = _window(clip, lo, hi)
+    w0, w1 = token_window(store.items[i]["span"], len(clip), cfg.min_window)
+    # Start and end each move in or out by up to the jitter share of the token window, so
+    # the test window is the centre of what training sees.
+    j = int(math.floor(cfg.boundary_jitter * (w1 - w0)))
+    lo = int(rng.integers(max(0, w0 - j), w0 + j + 1))
+    hi = int(rng.integers(max(lo + 1, w1 - j), max(lo + 1, min(len(clip), w1 + j)) + 1))
+    clip = _window(clip, lo, hi, store.items[i])
     speed = rng.uniform(*cfg.speed)
     m = max(1, int(round(len(clip) / speed)))
     clip = clip[np.minimum((np.arange(m) * speed).astype(np.int64), len(clip) - 1)]
@@ -363,15 +375,22 @@ def train_model(
 
 @torch.no_grad()
 def predict(
-    model: SignNet, store: Store, indices: list[int], batch: int = 256, device: str = "auto"
+    model: SignNet,
+    store: Store,
+    indices: list[int],
+    min_window: int,
+    batch: int = 256,
+    device: str = "auto",
 ) -> np.ndarray:
-    """Class probabilities (n, classes) for clips evaluated on their annotated span."""
+    """Class probabilities (n, classes) for clips evaluated on their token window."""
     dev = resolve_device(device)
     was = next(model.parameters()).device
     model.eval().to(dev)
     out = []
     for b in range(0, len(indices), batch):
-        x, mask = collate([eval_view(store, i, model.cfg.max_len) for i in indices[b : b + batch]])
+        x, mask = collate(
+            [eval_view(store, i, model.cfg.max_len, min_window) for i in indices[b : b + batch]]
+        )
         out.append(torch.softmax(model(x.to(dev), mask.to(dev)), dim=-1).float().cpu().numpy())
     model.to(was)
     return np.concatenate(out) if out else np.zeros((0, model.head.out_features), np.float32)
@@ -407,7 +426,7 @@ def pretrain(
     ]
     test_idx = [i for i, it in enumerate(store.items) if it["signer_id"] in held]
     model, _, _ = train_model(train_ex, len(labels), cfg, seed, log=log)
-    probs = predict(model, store, test_idx, device=cfg.device)
+    probs = predict(model, store, test_idx, cfg.min_window, device=cfg.device)
     y = np.array([lab[store.items[i]["label"]] for i in test_idx])
     top = topk_hits(probs, y)
     out.mkdir(parents=True, exist_ok=True)
@@ -491,7 +510,9 @@ def run_fingerprint(
     """Everything a saved run's result depends on; a run is reused only if it matches."""
     learn = {k: v for k, v in cfg.to_dict().items() if k not in _RUNTIME_SETTINGS}
     # Settings at their defaults, or without effect on this arm, are left out, so that runs
-    # saved before they existed (and scratch runs) still match.
+    # saved before they existed (and scratch runs) still match. min_window always stays in:
+    # it came with the annotated-hand mirroring and the new jitter, so runs made before it
+    # never match.
     if not learn["lr_candidates"]:
         del learn["lr_candidates"]
     else:
@@ -652,7 +673,7 @@ def cross_validate(
                 """Class-balanced mean log-probability of the true sign on the validation
                 signers. With a few tokens per sign, top-5 there is mostly 0 or 1 per sign
                 and saturates; the log-probability still separates the epochs."""
-                probs = predict(model, corpus, val_idx, device=cfg.device)
+                probs = predict(model, corpus, val_idx, cfg.min_window, device=cfg.device)
                 logp = np.log(np.clip(probs[np.arange(len(y_val)), y_val], 1e-12, None))
                 return _class_mean(logp, y_val)
 
@@ -707,7 +728,7 @@ def cross_validate(
                 if best_fit is None:  # unreachable: rates is never empty
                     raise ConfigError("no learning rate to train with")
                 best_score, model, epoch, chosen_lr = best_fit
-                probs = predict(model, corpus, test_idx, device=cfg.device)
+                probs = predict(model, corpus, test_idx, cfg.min_window, device=cfg.device)
                 y = np.array([lab[items[i]["label"]] for i in test_idx], np.int64)
                 hits = topk_hits(probs, y)
                 run = {
@@ -739,7 +760,7 @@ def cross_validate(
                     "code_version": __version__,
                 }
                 if citation is not None:
-                    c_probs = predict(model, citation, cit_idx, device=cfg.device)
+                    c_probs = predict(model, citation, cit_idx, cfg.min_window, device=cfg.device)
                     c_y = np.array([lab[citation.items[i]["label"]] for i in cit_idx], np.int64)
                     run_dir.mkdir(parents=True, exist_ok=True)
                     np.savez_compressed(
@@ -1038,7 +1059,7 @@ def summarise(
             "split": "by signer; all tokens of a signer in one fold (PRD 8.6)",
             "vocabulary": "first N candidates of the audit ranking; N in steps of "
             f"{step}; tested with the vocabulary restriction of FR-ISR-04",
-            "evaluation_span": "annotated token span",
+            "evaluation_span": "annotated token span, widened with context to min_window frames",
             "top5": "class-balanced: each sign's share of test tokens with the true sign in "
             "the top 5, pooled over all folds, averaged over the signs, then over seeds; the "
             "live test set signs every sign equally often",
