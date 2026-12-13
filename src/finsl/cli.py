@@ -566,18 +566,24 @@ def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
 
 def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    from .demo import Guide, Recogniser, Spotter, guide_items, replay, run
+    from .demo import Guide, Recogniser, Spotter, TagRecogniser, guide_items, replay, run
     from .landmarks.backends import make_backend
     from .model.train import load_models
 
     model = load_models(a.model)
-    # A model with a "no sign" class finds the signs itself; another needs them cut.
-    recogniser = (Spotter if model.background else Recogniser)(
-        model,
-        hand=a.hand,
-        min_confidence=a.min_confidence,
-        prior_correction=not a.no_prior_correction,
-    )
+    settings: dict[str, Any] = {
+        "hand": a.hand,
+        "min_confidence": a.min_confidence,
+        "prior_correction": not a.no_prior_correction,
+    }
+    recogniser: Recogniser | Spotter | TagRecogniser
+    if a.tagger is not None:
+        from .model.tagger import load_tagger
+
+        recogniser = TagRecogniser(model, load_tagger(a.tagger), **settings)
+    else:
+        # A model with a "no sign" class finds the signs itself; another needs them cut.
+        recogniser = (Spotter if model.background else Recogniser)(model, **settings)
     if a.replay is not None:
         if a.guide is not None or a.log is not None:
             raise ConfigError("--replay goes with neither --guide nor --log")
@@ -889,6 +895,12 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         help="model.pt from `finsl model fit`; several fits of one model (other seeds) are "
         "averaged, which gives fewer wrong answers",
+    )
+    dm.add_argument(
+        "--tagger",
+        type=Path,
+        help="tagger.pt from `finsl model tagger`: it marks where the signs are in the "
+        "stream and the model names each one",
     )
     src = dm.add_mutually_exclusive_group()
     src.add_argument("--camera", type=_non_negative_int, help="camera number (default 0)")

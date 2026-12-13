@@ -145,6 +145,50 @@ def test_cut_signs_are_named_by_the_classifier(streams: Store, tmp_path: Path) -
     assert len(found) >= 15 and right >= 12
     assert spot_segments(tagger, model, streams.clip(1), threshold=1.1) == []
 
+    # The demo does the same on a camera stream, frame by frame.
+    from finsl.cli import main
+    from finsl.demo import TagRecogniser, replay, save_stream
+
+    clip = streams.clip(1)
+    live = TagRecogniser(model, tagger, min_confidence=0.0)
+    assert live.doing == "no sign" and not live.to_waist
+    results, rows, followed = [], [], False
+    for k, points in enumerate(clip):
+        r = live.feed(k * 40, points)  # a camera at the tagger's 25 frames a second
+        followed |= live.signing
+        row = live.trace(k * 40, points, None)
+        rows += [row] if row is not None else []
+        if r is not None:
+            # Reported a third of a second after the sign ended, not later.
+            assert live.last_segment is not None
+            assert 0 < k * 40 - live.last_segment.end_ms <= (tagger.delay + 3) * 40
+            results.append(r)
+    while (r := live.end()) is not None:
+        results.append(r)
+    assert [r[0][0] for r in results] == [model.glosses[d.sign] for d in found]
+    assert followed and live.confident(results[0]) and len(rows) > len(clip) - 12
+    assert len(rows[0]["tags"]) == 3 and abs(sum(rows[0]["tags"]) - 1) < 0.01
+    # A camera at another frame rate is brought to the tagger's: about the same signs.
+    fast = TagRecogniser(model, tagger, min_confidence=0.0)
+    stream = [(round(k * 1000 / 30), clip[int(k * 25 / 30)]) for k in range(len(clip) * 30 // 25)]
+    n = sum(fast.feed(t, p) is not None for t, p in stream)
+    assert abs(n - len(found)) <= 3
+    path = save_stream(tmp_path / "log", [k * 40 for k in range(len(clip))], list(clip), 1.0)
+    again = replay(TagRecogniser(model, tagger, min_confidence=0.0), path, lambda line: None)
+    assert [r[0][0] for _, r in again] == [r[0][0] for r in results]
+    # Hands that are never found give nothing to name.
+    blind = TagRecogniser(model, tagger, min_confidence=0.0)
+    no_hands = clip.copy()
+    no_hands[:, : F.SLICES["pose"].start] = np.nan
+    assert all(blind.feed(k * 40, p) is None for k, p in enumerate(no_hands))
+    with pytest.raises(ConfigError, match="frame rates"):
+        TagRecogniser(model, G.Tagger(tagger.net, 30.0, tagger.delay, 25, 0.3))
+    with pytest.raises(ConfigError, match="hand must be"):
+        TagRecogniser(model, tagger, hand="both")
+    demo = ["demo", "--model", str(tmp_path / "model" / "model.pt"), "--replay", str(path)]
+    assert main([*demo, "--tagger", str(tmp_path / "tagger" / "tagger.pt")]) == 0
+    assert main([*demo, "--tagger", str(tmp_path / "none.pt")]) == 3
+
 
 def test_tagger_refuses_what_it_cannot_use(streams: Store, tmp_path: Path) -> None:
     _, _, corpus = _cv_store(tmp_path)
@@ -181,3 +225,37 @@ def test_cli_builds_a_stream_store_and_trains_a_tagger(
            str(tmp_path / "tagger"), "--epochs", "1", "--holdout-fold", "1", "--quiet"]  # fmt: skip
     assert main(fit) == 0
     assert json.loads(capsys.readouterr().out)["held_out"]["streams"] == 1
+
+
+def test_a_stream_is_tagged_and_cut_frame_by_frame_as_a_clip_is() -> None:
+    import torch
+
+    from finsl.model.tagger import Cutter, Tagger, TaggerNet, TagStream, decode
+
+    rng = np.random.default_rng(0)
+    points = rng.normal(0.5, 0.1, (300, F.N_POINTS, 2)).astype(np.float32)
+    points[rng.random(300) < 0.1, F.SLICES["right_hand"]] = np.nan
+    points[:5, F.SLICES["pose"]] = np.nan  # nobody in the picture at first
+    points[120:210, F.SLICES["pose"]] = np.nan  # and for longer than the reference looks back
+    torch.manual_seed(0)
+    tagger = Tagger(TaggerNet(16, 2).eval(), 25.0, 4, 75, 0.3)
+    stream = TagStream(tagger)
+    live = [stream.step(p) for p in points]
+    assert live[:4] == [None] * 4
+    whole = tagger.probabilities(points)
+    np.testing.assert_allclose(np.array(live[4:]), whole[:-4], atol=1e-5)
+
+    # Cutting: random tag probabilities with signs, pauses and begin peaks of every shape.
+    for seed in range(300):
+        r = np.random.default_rng(seed)
+        n = int(r.integers(0, 60))
+        probs = r.dirichlet([0.4, 1.0, 0.8], n)
+        probs[r.random(n) < 0.5] = [0.05, 0.9, 0.05]
+        for begin, min_frames in ((0.5, 3), (0.3, 1)):
+            cutter = Cutter(begin, min_frames)
+            cuts = [cutter.step(p) for p in probs]
+            given = [c for c in cuts if c is not None]
+            # A sign is given with the frame after its end, not later.
+            assert all(c[1] == t - 1 for t, c in enumerate(cuts) if c is not None)
+            assert given + cutter.end() == decode(probs, begin, min_frames), (seed, begin)
+            assert not cutter.signing and cutter.end() == []
