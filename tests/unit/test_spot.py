@@ -383,6 +383,19 @@ def test_cli_fits_a_background_model_and_replays_a_stream(
     # A store to take examples from without the setting is a mistake, not ignored.
     assert main([*fit, "--out", str(tmp_path / "n"), "--background-store", str(corpus.root)]) == 2
     capsys.readouterr()
+    # Decoder windows are a setting of the "no sign" class too; with it, the store has a share.
+    assert main([*fit, "--out", str(tmp_path / "n"), "--spot-windows"]) == 2
+    capsys.readouterr()
+    spot_fit = [*fit, "--background", "0.5", "--background-store", str(corpus.root)]
+    assert main([*spot_fit, "--out", str(tmp_path / "s"), "--spot-windows"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["config"]["spot_windows"] and report["background_clips"] == {
+        "rest_windows": 8,
+        "part_windows": 8,
+        "background_store_items": 8,
+        "other_dictionary_signs": 4,
+        "other_corpus_tokens": 6,
+    }
     stream = _stream([0], sign_frames=36, rest_frames=30)
     path = save_stream(tmp_path / "log", [t for t, _ in stream], [p for _, p in stream], 1.0)
     replayed = ["demo", "--model", str(tmp_path / "m" / "model.pt"), "--replay", str(path)]
