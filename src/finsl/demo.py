@@ -1,11 +1,11 @@
 """Live demo: camera, landmarks drawn over the video, recognised sign as an overlay.
 
-``finsl demo --model model.pt`` opens a window. One sign is the time the hands spend above
-the rest line drawn across the picture: raise the hands, make the sign, lower them. The
-segment then goes through the same steps as a test clip in training (aspect, resampling to
-the model frame rate, token window, shoulder normalisation, mirroring; see
-:func:`finsl.model.train.live_view`), and the sign is shown when the model is confident
-enough. Nothing is shown otherwise.
+``finsl demo --model model.pt`` opens a window. One sign is one excursion of the hands from
+where they rest: make the sign and bring the hands back, or out of the picture (a green dot
+shows while a sign is being followed; see :class:`Segmenter`). The segment then goes through
+the same steps as a test clip in training (aspect, resampling to the model frame rate, token
+window, shoulder normalisation, mirroring; see :func:`finsl.model.train.live_view`). The
+sign is shown when the model is confident enough; every result is printed in the terminal.
 
 The model was trained mostly on signs cut from conversations; a sign made from rest also
 contains the movement to and from the rest position, which is the condition the citation
@@ -48,74 +48,108 @@ def frame_points(parts: dict[str, np.ndarray], aspect: float) -> np.ndarray:
     return pts
 
 
-def rest_line_y(points: np.ndarray, rest_line: float) -> float | None:
-    """Height of the rest line in the frame (image heights from the top): ``rest_line``
-    shoulder widths below the shoulders. None when a shoulder is missing."""
-    ls, rs = points[L_SHOULDER], points[R_SHOULDER]
-    if not (np.isfinite(ls).all() and np.isfinite(rs).all()):
-        return None
-    return float((ls[1] + rs[1]) / 2 + rest_line * np.linalg.norm(ls - rs))
-
-
-def hands_raised(points: np.ndarray, rest_line: float) -> bool:
-    """True when a wrist of the pose is above the rest line. The pose wrists are used and
-    not the hand landmarks, which drop out for a few frames when a hand moves fast."""
-    line = rest_line_y(points, rest_line)
-    if line is None:
-        return False
-    return any(np.isfinite(points[w, 1]) and points[w, 1] < line for w in WRISTS)
-
-
 @dataclass
 class Segment:
     t_ms: np.ndarray  # (T,) with a little context on both sides
     points: np.ndarray  # (T, N_POINTS, 2)
-    start_ms: int  # first frame with a hand raised
-    end_ms: int  # last frame with a hand raised
+    start_ms: int  # first frame with a hand away from rest or moving
+    end_ms: int  # last such frame
 
 
 @dataclass
 class Segmenter:
-    """Cuts the frame stream into signs: from a hand rising above the rest line until both
-    are below it again for ``gap_ms``."""
+    """Cuts the frame stream into signs. A sign is an excursion of a hand from where it
+    rests: it starts when a wrist leaves its rest position, moves fast or comes into the
+    picture, and ends when both wrists have been back at rest (or out of the picture) for
+    ``gap_ms``. A hold in the middle of a sign is away from rest, so it does not end it;
+    hands that stay still somewhere else for ``still_ms`` have a new rest position there,
+    and what led to it is dropped.
 
-    rest_line: float = 1.0
+    The pose wrists are used and not the hand landmarks, which drop out for a few frames
+    when a hand moves fast. Distances are in shoulder widths.
+    """
+
+    aspect: float = 16 / 9  # width / height of the picture, to tell when a wrist is in it
+    radius: float = 0.25  # further than this from its rest position, a wrist is away
+    min_speed: float = 0.75  # shoulder widths per second; faster than this is signing
     gap_ms: int = 300
     min_ms: int = 200  # shorter: a twitch, dropped
-    max_ms: int = 5000  # longer: not one sign (hands held up, gesturing), dropped
+    max_ms: int = 5000  # longer: not one sign (gesturing), dropped
+    still_ms: int = 1000  # hands still for this long away from rest: no sign, a new rest
     context_ms: int = 200  # kept around the sign, as around corpus tokens in a store
+    rest_follow_ms: float = 1000.0  # how fast the rest position follows a resting wrist
     signing: bool = field(default=False, init=False)  # a sign is in progress
     _frames: deque[tuple[int, np.ndarray]] = field(default_factory=deque, init=False, repr=False)
+    _recent: deque[tuple[int, np.ndarray]] = field(default_factory=deque, init=False, repr=False)
+    _rest: list[np.ndarray | None] | None = field(default=None, init=False)
     _start: int | None = field(default=None, init=False)
     _last: int = field(default=0, init=False)
-    _too_long: bool = field(default=False, init=False)
+    _dropped: bool = field(default=False, init=False)
+    _last_seen: int = field(default=0, init=False)
+    _moved: int = field(default=0, init=False)  # last frame with a wrist moving fast
+
+    def _active(self, t_ms: int, points: np.ndarray) -> bool:
+        """True when a wrist is away from its rest position or moving fast. While no sign
+        is in progress, the rest positions follow the wrists."""
+        ls, rs = points[L_SHOULDER], points[R_SHOULDER]
+        if not (np.isfinite(ls).all() and np.isfinite(rs).all()):
+            return False
+        width = float(np.linalg.norm(ls - rs))
+        wrists = points[list(WRISTS)].copy()
+        x, y = wrists[:, 0], wrists[:, 1]
+        seen = np.isfinite(x) & (x >= 0) & (x <= self.aspect) & (y >= 0) & (y <= 1)
+        wrists[~seen] = np.nan
+        # Speed over the last 100 ms or so; over one frame it is mostly landmark noise.
+        while len(self._recent) > 1 and self._recent[1][0] <= t_ms - 100:
+            self._recent.popleft()
+        self._recent.append((t_ms, wrists))
+        t_old, old = self._recent[0]
+        speed = np.linalg.norm(wrists - old, axis=1) / width / max(t_ms - t_old, 1) * 1000
+        if self._rest is None:  # the first frame: wherever the hands are is rest
+            self._rest = [w if ok else None for w, ok in zip(wrists, seen, strict=True)]
+        active = False
+        for i, (w, ok) in enumerate(zip(wrists, seen, strict=True)):
+            rest = self._rest[i]
+            away = ok and (rest is None or np.linalg.norm(w - rest) > self.radius * width)
+            moving = ok and speed[i] > self.min_speed
+            if moving:
+                self._moved = t_ms
+            if away or moving:
+                active = True
+            elif self._start is None:
+                follow = min(1.0, (t_ms - self._last_seen) / self.rest_follow_ms)
+                self._rest[i] = None if not ok else rest + (w - rest) * follow
+        self._last_seen = t_ms
+        return active
 
     def feed(self, t_ms: int, points: np.ndarray) -> Segment | None:
         """Add a frame; returns the sign that this frame completes, if any."""
-        raised = hands_raised(points, self.rest_line)
-        if not self._too_long:
+        active = self._active(t_ms, points)
+        if not self._dropped:
             self._frames.append((t_ms, points))
         if self._start is None:
             while self._frames[0][0] < t_ms - self.context_ms:
                 self._frames.popleft()
-            if raised:
-                self._start = self._last = t_ms
-        elif raised:
+            if active:
+                self._start = self._last = self._moved = t_ms
+        elif active:
             self._last = t_ms
-            if t_ms - self._start > self.max_ms:
-                # Wait for the hands to come down, without keeping the frames.
-                self._too_long = True
+            settled = t_ms - self._moved >= self.still_ms
+            if (settled or t_ms - self._start > self.max_ms) and not self._dropped:
+                # Not one sign. Hands that stopped somewhere else rest there from now on.
+                self._dropped = True
                 self._frames.clear()
+                self._rest = None
         elif t_ms - self._last >= self.gap_ms:
             return self.end()
-        self.signing = self._start is not None and not self._too_long
+        self.signing = self._start is not None and not self._dropped
         return None
 
     def end(self) -> Segment | None:
         """Close the sign in progress (hands lowered, or the input ended); None when there
         is none or it is too short or too long to be one sign."""
         start, self._start = self._start, None
-        too_long, self._too_long = self._too_long, False
+        too_long, self._dropped = self._dropped, False
         self.signing = False
         if start is None or too_long or self._last - start < self.min_ms:
             return None
@@ -130,7 +164,7 @@ class Segmenter:
 
 @dataclass
 class Recogniser:
-    """Segments the stream and classifies each sign; returns the top signs or nothing."""
+    """Segments the stream and classifies each sign."""
 
     model: SignModel
     hand: str = "auto"
@@ -147,7 +181,7 @@ class Recogniser:
 
     def feed(self, t_ms: int, points: np.ndarray) -> list[tuple[str, float]] | None:
         """Add a frame. Returns (gloss, probability) of the best signs, best first, when
-        this frame completes a sign that is recognised with enough confidence."""
+        this frame completes a sign; show it only if :meth:`confident`."""
         seg = self.segmenter.feed(t_ms, points)
         return None if seg is None else self.classify(seg)
 
@@ -173,9 +207,11 @@ class Recogniser:
         if probs is None:
             return None
         best = np.argsort(-probs)[: self.top]
-        if probs[best[0]] < self.min_confidence:
-            return None
         return [(self.model.glosses[i], float(probs[i])) for i in best]
+
+    def confident(self, result: list[tuple[str, float]]) -> bool:
+        """Whether a result is sure enough to show."""
+        return result[0][1] >= self.min_confidence
 
 
 # ------------------------------------------------------------------------------ window
@@ -304,20 +340,21 @@ def run(
         for t, parts in backend.stream(rgb_frames()):
             bgr = shown[0]
             h, w = bgr.shape[:2]
+            recogniser.segmenter.aspect = w / h
             points = frame_points(parts, w / h)
             new = recogniser.feed(t, points)
             if new is not None:
-                result, result_at = new, t
-                print(_line(new), flush=True)
+                # Every sign is printed; only a confident one is shown in the window.
+                sure = recogniser.confident(new)
+                print(_line(new) + ("" if sure else "  (not shown: too unsure)"), flush=True)
+                result, result_at = (new, t) if sure else (None, 0)
             elif recogniser.segmenter.signing or t - result_at > RESULT_SHOWN_MS:
                 result = None
             draw_landmarks(cv2, bgr, points, w / h)
-            line = rest_line_y(points, recogniser.segmenter.rest_line)
             if video is None:
                 bgr = cv2.flip(bgr, 1)  # a camera is shown like a mirror
-            if line is not None:
-                colour = (80, 220, 80) if recogniser.segmenter.signing else (160, 160, 160)
-                cv2.line(bgr, (0, int(line * h)), (w, int(line * h)), colour, 1)
+            if recogniser.segmenter.signing:  # green dot: these frames belong to a sign
+                cv2.circle(bgr, (w - 40, h - 40), 16, (80, 220, 80), -1, cv2.LINE_AA)
             if result is not None:
                 bgr = draw_result(bgr, result)
             cv2.imshow(WINDOW, bgr)

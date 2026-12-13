@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from finsl.demo import Recogniser, Segmenter, draw_result, frame_points, hands_raised
+from finsl.demo import Recogniser, Segmenter, draw_result, frame_points
 from finsl.errors import ConfigError, DataFormatError
 from finsl.model import features as F
 
@@ -57,18 +57,12 @@ def test_frame_points_match_the_stored_features() -> None:
     np.testing.assert_array_equal(live, stored)
 
 
-def test_hands_count_as_raised_above_the_rest_line_only() -> None:
-    (_, signing), (_, resting) = _stream([0])[20], _stream([0])[5]
-    assert hands_raised(signing, 1.0) and not hands_raised(resting, 1.0)
-    # The synthetic hip is 1.9 shoulder widths below the shoulders.
-    assert hands_raised(resting, 2.0)
-    no_shoulder = signing.copy()
-    no_shoulder[F.SLICES["pose"].start + F.L_SHOULDER] = np.nan
-    assert not hands_raised(no_shoulder, 1.0)
+def _segments(seg: Segmenter, stream: list[tuple[int, np.ndarray]]) -> list:
+    return [s for t, p in stream if (s := seg.feed(t, p)) is not None]
 
 
-def test_a_sign_is_cut_when_the_hands_come_down() -> None:
-    seg, found = Segmenter(), []
+def test_a_sign_is_cut_when_the_hands_are_back_at_rest() -> None:
+    seg, found = Segmenter(aspect=1.0), []
     stream = _stream([0, 1])
     for t, p in stream:
         s = seg.feed(t, p)
@@ -76,8 +70,10 @@ def test_a_sign_is_cut_when_the_hands_come_down() -> None:
             found.append((s, t))
     assert len(found) == 2
     first, cut_at = found[0]
-    # Frames 15-44 hold the first sign; it is cut once the hands were down for gap_ms.
-    assert (first.start_ms, first.end_ms) == (stream[15][0], stream[44][0])
+    # Frames 15-44 hold the first sign. The drop back to rest is fast movement, so the sign
+    # ends up to 100 ms (the speed window) after the last frame away from rest.
+    assert first.start_ms == stream[15][0]
+    assert stream[44][0] <= first.end_ms <= stream[44][0] + 100
     assert cut_at - first.end_ms >= seg.gap_ms
     # Context on both sides, and nothing of the next sign.
     assert first.start_ms - seg.context_ms <= first.t_ms[0] < first.start_ms
@@ -85,33 +81,61 @@ def test_a_sign_is_cut_when_the_hands_come_down() -> None:
     assert len(first.points) == len(first.t_ms)
 
 
-def test_a_short_drop_of_the_hands_does_not_split_a_sign() -> None:
-    stream = _stream([0])
-    for i in range(25, 30):  # 5 frames, 167 ms, under gap_ms
-        stream[i] = (stream[i][0], stream[5][1])
-    seg = Segmenter()
-    found = [s for t, p in stream if (s := seg.feed(t, p)) is not None]
-    assert len(found) == 1 and found[0].start_ms == stream[15][0]
+def test_a_hold_away_from_rest_does_not_end_the_sign() -> None:
+    stream = _stream([0], sign_frames=20)
+    held = [stream[34]] * 20  # the hand stays where the sign ended for 0.67 s
+    stream = stream[:35] + held + stream[35:]
+    stream = [(int(i * 1000 / CAMERA_FPS), p) for i, (_, p) in enumerate(stream)]
+    found = _segments(Segmenter(aspect=1.0), stream)
+    assert len(found) == 1
+    assert found[0].start_ms == stream[15][0] and found[0].end_ms >= stream[54][0]
 
 
-def test_twitches_and_hands_held_up_are_not_signs() -> None:
-    seg = Segmenter()
-    assert all(seg.feed(t, p) is None for t, p in _stream([0], sign_frames=4))
-    seg = Segmenter(max_ms=2000)
-    stream = _stream([0], sign_frames=90) + _stream([1])
+def test_a_small_fast_movement_near_rest_is_a_sign() -> None:
+    stream = _stream([], rest_frames=60)
+    wrist = F.SLICES["pose"].start + F.R_WRIST
+    for i in range(20, 40):  # tapping: 0.15 shoulder widths, within the rest radius
+        stream[i][1][wrist, 1] -= 0.03 * (i % 4 < 2)
+    found = _segments(Segmenter(aspect=1.0), stream)
+    assert len(found) == 1 and found[0].start_ms <= stream[23][0]
+
+
+def test_a_hand_coming_into_the_picture_starts_a_sign() -> None:
+    stream = [(t + 10_000, p) for t, p in _stream([1])]  # long after the last movement
+    wrists = [F.SLICES["pose"].start + w for w in (F.L_WRIST, F.R_WRIST)]
+    for i, (_, p) in enumerate(stream):
+        if not 15 <= i < 45:
+            p[wrists, 1] = 1.2  # below the picture, where a webcam does not see the hands
+    found = _segments(Segmenter(aspect=1.0), stream)
+    assert len(found) == 1
+    assert (found[0].start_ms, found[0].end_ms) == (stream[15][0], stream[44][0])
+
+
+def test_twitches_are_dropped_and_parked_hands_become_the_new_rest() -> None:
+    seg = Segmenter(aspect=1.0)
+    assert all(seg.feed(t, p) is None for t, p in _stream([0], sign_frames=2))
+    # Hands parked away from rest for 3 s, back to the old rest for 1.5 s, then a sign.
+    seg = Segmenter(aspect=1.0)
+    parked = _stream([0], sign_frames=1)[15][1]
+    stream = _stream([])[:15] + [(0, parked)] * 90 + _stream([], rest_frames=30) + _stream([1])
     stream = [(i * 33, p) for i, (_, p) in enumerate(stream)]
     found = []
     for t, p in stream:
         s = seg.feed(t, p)
-        assert len(seg._frames) < 100  # frames of raised hands are not hoarded
+        assert len(seg._frames) < 50  # frames of parked hands are not hoarded
         if s is not None:
             found.append(s)
-    # The 3 s of raised hands are dropped; the sign after them is still found.
-    assert len(found) == 1 and found[0].start_ms == stream[90 + 30 + 15][0]
+    # Parking and coming back are no signs; the sign after them is found.
+    assert len(found) == 1 and found[0].start_ms == stream[15 + 90 + 30 + 15][0]
+
+
+def test_long_continuous_movement_is_not_a_sign() -> None:
+    seg = Segmenter(aspect=1.0, max_ms=2000)
+    assert _segments(seg, _stream([0], sign_frames=90)) == []
 
 
 def test_the_input_ending_closes_the_sign_in_progress() -> None:
-    seg = Segmenter()
+    seg = Segmenter(aspect=1.0)
     for t, p in _stream([2])[:40]:
         assert seg.feed(t, p) is None
     assert seg.signing
@@ -157,7 +181,7 @@ def test_saved_model_recognises_signs_in_a_camera_stream(model_path: Path) -> No
     assert model.glosses == ["signbank:100", "TIETÄÄ", "signbank:102"]
     assert model.min_window == 12 and model.fps == 25.0
     np.testing.assert_allclose(np.exp(model.log_prior), [1 / 3] * 3)
-    rec = Recogniser(model, min_confidence=0.0)
+    rec = Recogniser(model, min_confidence=0.0, segmenter=Segmenter(aspect=1.0))
     assert _recognised(rec, _stream([1, 0, 2, 1])) == [
         "TIETÄÄ",
         "signbank:100",
@@ -170,23 +194,31 @@ def test_saved_model_recognises_signs_in_a_camera_stream(model_path: Path) -> No
 def test_left_handed_signing_is_recognised(model_path: Path, hand: str) -> None:
     from finsl.model.train import load_model
 
-    rec = Recogniser(load_model(model_path), hand=hand, min_confidence=0.0)
+    rec = Recogniser(
+        load_model(model_path), hand=hand, min_confidence=0.0, segmenter=Segmenter(aspect=1.0)
+    )
     assert _recognised(rec, _stream([2, 0], left_dominant=True)) == [
         "signbank:102",
         "signbank:100",
     ]
 
 
-def test_nothing_is_shown_below_the_confidence_or_without_hands(model_path: Path) -> None:
+def test_unsure_results_are_marked_and_segments_without_hands_dropped(model_path: Path) -> None:
     from finsl.model.train import load_model
 
     model = load_model(model_path)
-    assert _recognised(Recogniser(model, min_confidence=1.0), _stream([1])) == []
+    strict = Recogniser(model, min_confidence=1.0, segmenter=Segmenter(aspect=1.0))
+    results = [r for t, p in _stream([1]) if (r := strict.feed(t, p)) is not None]
+    assert len(results) == 1 and not strict.confident(results[0])
+    assert Recogniser(model, min_confidence=0.0).confident(results[0])
     # Arms raised but no hand detected (out of frame, or not a person signing).
     stream = _stream([1])
     for _, p in stream:
         p[F.SLICES["right_hand"]] = p[F.SLICES["left_hand"]] = np.nan
-    assert _recognised(Recogniser(model, min_confidence=0.0), stream) == []
+    assert (
+        _recognised(Recogniser(model, min_confidence=0.0, segmenter=Segmenter(aspect=1.0)), stream)
+        == []
+    )
     with pytest.raises(ConfigError):
         Recogniser(model, hand="both")
 
