@@ -183,29 +183,33 @@ def _store_at(root: str) -> Store:
 
 
 class _Batches(torch.utils.data.Dataset):
-    """One element per training batch of an epoch; augmentation is seeded per batch, so the
-    result does not depend on the number of worker processes."""
+    """Every training batch of a run, epoch after epoch, as one sequence.
+
+    Shuffling and augmentation are seeded per (run, epoch, batch), so results do not depend
+    on the number of worker processes, and one loader serves the whole run: worker processes
+    start once rather than once per epoch.
+    """
 
     def __init__(
-        self,
-        refs: list[tuple[str, int]],
-        labels: np.ndarray,
-        order: np.ndarray,
-        cfg: TrainConfig,
-        seed: tuple[int, int],
+        self, refs: list[tuple[str, int]], labels: np.ndarray, cfg: TrainConfig, seed: int
     ) -> None:
         self.refs, self.labels, self.cfg, self.seed = refs, labels, cfg, seed
-        self.batches = [
-            order[b * cfg.batch_size : (b + 1) * cfg.batch_size]
-            for b in range(max(1, len(order) // cfg.batch_size))
-        ]
+        self.per_epoch = max(1, len(refs) // cfg.batch_size)
+        self._order: tuple[int, np.ndarray] | None = None
 
     def __len__(self) -> int:
-        return len(self.batches)
+        return self.per_epoch * self.cfg.epochs
 
-    def __getitem__(self, b: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        rng = np.random.default_rng([*self.seed, b])
-        idx = self.batches[b]
+    def order(self, epoch: int) -> np.ndarray:
+        if self._order is None or self._order[0] != epoch:
+            perm = np.random.default_rng([self.seed, epoch]).permutation(len(self.refs))
+            self._order = (epoch, perm)
+        return self._order[1]
+
+    def __getitem__(self, k: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        epoch, b = divmod(k, self.per_epoch)
+        rng = np.random.default_rng([self.seed, epoch, b, 1])
+        idx = self.order(epoch)[b * self.cfg.batch_size : (b + 1) * self.cfg.batch_size]
         clips = [
             train_view(_store_at(self.refs[i][0]), self.refs[i][1], self.cfg, rng) for i in idx
         ]
@@ -224,7 +228,6 @@ def train_model(
     if not examples:
         raise DataFormatError("no training examples")
     torch.manual_seed(seed)
-    rng = np.random.default_rng(seed)
     if cfg.threads:
         torch.set_num_threads(cfg.threads)
     device = resolve_device(cfg.device)
@@ -242,40 +245,40 @@ def train_model(
     steps_per_epoch = max(1, len(examples) // cfg.batch_size)
     total = steps_per_epoch * cfg.epochs
     warmup = steps_per_epoch * cfg.warmup_epochs
-    step = 0
     labels = np.array([e.label for e in examples])
     refs = []
     for e in examples:
         _OPEN_STORES.setdefault(str(e.store.root), e.store)
         refs.append((str(e.store.root), e.index))
-    for epoch in range(cfg.epochs):
-        model.train()
-        order = rng.permutation(len(examples))
-        loader = torch.utils.data.DataLoader(
-            _Batches(refs, labels, order, cfg, (seed, epoch)),
-            batch_size=None,
-            shuffle=False,
-            num_workers=cfg.workers,
-            persistent_workers=False,
-        )
-        t0 = time.perf_counter()
-        losses = []
-        for x, mask, y in loader:
-            for g in opt.param_groups:
-                g["lr"] = _lr_at(step, total, warmup, cfg.lr)
-            loss = loss_fn(model(x.to(device), mask.to(device)), y.to(device))
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
-            opt.step()
-            step += 1
-            losses.append(loss.detach())
-        if log:
-            mean_loss = float(torch.stack(losses).mean())
-            log(
-                f"epoch {epoch + 1}/{cfg.epochs} loss {mean_loss:.4f} "
-                f"({time.perf_counter() - t0:.0f} s, {device.type})"
-            )
+    data = _Batches(refs, labels, cfg, seed)
+    loader = torch.utils.data.DataLoader(
+        data,
+        batch_size=None,
+        shuffle=False,
+        num_workers=cfg.workers,
+        persistent_workers=False,
+        prefetch_factor=4 if cfg.workers else None,
+    )
+    model.train()
+    t0 = time.perf_counter()
+    losses: list[torch.Tensor] = []
+    for k, (x, mask, y) in enumerate(loader):
+        for g in opt.param_groups:
+            g["lr"] = _lr_at(k, total, warmup, cfg.lr)
+        loss = loss_fn(model(x.to(device), mask.to(device)), y.to(device))
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
+        opt.step()
+        losses.append(loss.detach())
+        if (k + 1) % data.per_epoch == 0:
+            if log:
+                mean_loss = float(torch.stack(losses).mean())
+                log(
+                    f"epoch {(k + 1) // data.per_epoch}/{cfg.epochs} loss {mean_loss:.4f} "
+                    f"({time.perf_counter() - t0:.0f} s, {device.type})"
+                )
+            losses, t0 = [], time.perf_counter()
     return model.cpu()
 
 
