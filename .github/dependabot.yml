@@ -12,3 +12,8 @@ updates:
     directory: /
     schedule: {interval: weekly}
     commit-message: {prefix: "build(deps)"}
+    # The image must match pyproject's requires-python (<3.13). Lift this
+    # together with requires-python, the CI matrices and the classifiers.
+    ignore:
+      - dependency-name: python
+        versions: [">=3.13"]
