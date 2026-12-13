@@ -18,12 +18,12 @@ A model bundle names its training data in its model card. Attribute the sources 
 
 | Source | Owner | Licence |
 | --- | --- | --- |
-| Corpus of Finnish Sign Language (CFinSL), narratives | University of Jyväskylä, via the Language Bank of Finland | CC BY-NC-SA 4.0 |
+| Corpus of Finnish Sign Language (CFinSL) part 1 and part 2, narratives | University of Jyväskylä, via the Language Bank of Finland | CC BY-NC-SA 4.0 |
 | Suomen Signbank | University of Jyväskylä and the Finnish Association of the Deaf | CC BY-NC-SA 4.0 |
 | Google Isolated Sign Language Recognition data (PopSign ASL), used for pretraining | Georgia Institute of Technology, Rochester Institute of Technology, Google | CC BY 4.0 |
 
 ## What is never distributed
 
 Model bundles contain no video and no landmarks of the corpus, the dictionaries or the test
-recordings. Feature stores and landmark caches built from these sources stay on the
-maintainer's own machines.
+recordings. Feature stores and landmark caches built from these sources are processed only on
+the data controller's own computers in the European Union, as the project's privacy notice states.
