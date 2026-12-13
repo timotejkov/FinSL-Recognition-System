@@ -379,7 +379,8 @@ def run(
     result: list[tuple[str, float]] | None = None
     result_at = 0
     status = "make a sign, then bring your hands back to rest"
-    signs = 0
+    # Numbering goes on after the signs a folder already holds from earlier runs.
+    signs = len(list(log.glob("sign-*.npz"))) if log is not None else 0
     try:
         for t, parts in backend.stream(rgb_frames()):
             bgr = shown[0]
