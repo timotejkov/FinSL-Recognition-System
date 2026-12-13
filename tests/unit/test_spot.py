@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from finsl.demo import Recogniser, Spotter, replay, save_stream
+from finsl.demo import Recogniser, Spotter, hand_note, replay, save_stream
 from finsl.errors import ConfigError, DataFormatError, InputMissingError
 from finsl.model import train as T
 from finsl.model.segment import span_rule
@@ -517,3 +518,11 @@ def test_a_model_trained_on_both_views_is_never_mirrored(
                 T.pretrain(corpus, cfg, tmp_path / "p")
             else:
                 T.cross_validate(corpus, VOCAB, cfg, tmp_path / "cv", seeds=[0], arms={"s": None})
+
+
+def test_the_status_line_names_the_hand_the_signer_is_taken_to_have(model: T.SignModel) -> None:
+    assert hand_note(model, "right") == "right-handed"
+    assert hand_note(model, "left") == "left-handed"
+    assert hand_note(model, "auto") == "hand: auto"
+    # A model trained on both orientations is shown every sign as it is made.
+    assert hand_note(dataclasses.replace(model, both_views=True), "left") == "either hand"
