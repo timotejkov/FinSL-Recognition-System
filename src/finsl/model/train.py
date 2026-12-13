@@ -83,7 +83,8 @@ class TrainConfig:
     def __post_init__(self) -> None:
         if any(not v > 0 for v in self.lr_candidates) or not self.lr > 0:
             raise ConfigError("learning rates must be positive")
-        if len(set(self.lr_candidates)) != len(self.lr_candidates):
+        # Compared as printed, so that logs and run.json name each candidate unambiguously.
+        if len({f"{v:g}" for v in self.lr_candidates}) != len(self.lr_candidates):
             raise ConfigError("lr_candidates has duplicates")
         if not self.backbone_lr_scale >= 0:
             raise ConfigError("backbone_lr_scale must be 0 or more")
@@ -705,7 +706,7 @@ def cross_validate(
                         best_fit = (key, model, epoch, rate)
                 if best_fit is None:  # unreachable: rates is never empty
                     raise ConfigError("no learning rate to train with")
-                _, model, epoch, chosen_lr = best_fit
+                best_score, model, epoch, chosen_lr = best_fit
                 probs = predict(model, corpus, test_idx, device=cfg.device)
                 y = np.array([lab[items[i]["label"]] for i in test_idx], np.int64)
                 hits = topk_hits(probs, y)
@@ -723,7 +724,9 @@ def cross_validate(
                     "lr": chosen_lr,
                     # Class-balanced validation log-probability of the tested weights, and the
                     # best one each candidate rate reached (None: no validation or diverged).
-                    "validation_score": lr_scores[f"{chosen_lr:g}"] if val_idx else None,
+                    "validation_score": round(best_score, 4)
+                    if val_idx and math.isfinite(best_score)
+                    else None,
                     "validation_scores_by_lr": lr_scores if val_idx else {},
                     "citation_store": cit_ref,
                     "test_clips": len(test_idx),
