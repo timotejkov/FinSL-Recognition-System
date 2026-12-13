@@ -50,6 +50,22 @@ def frame_points(parts: dict[str, np.ndarray], aspect: float) -> np.ndarray:
     return pts
 
 
+def framing_problem(points: np.ndarray) -> str | None:
+    """What is wrong with where the signer is in the picture, as an instruction to them;
+    None when the head, the shoulders and the space in front of the chest are all in it.
+    A wrist that leaves the picture ends the sign it was making, so this comes first."""
+    ls, rs = points[L_SHOULDER], points[R_SHOULDER]
+    if not (np.isfinite(ls).all() and np.isfinite(rs).all()):
+        return "nobody in the picture: your shoulders must be visible"
+    nose = points[POSE]
+    if not np.isfinite(nose).all() or nose[1] < 0:
+        return "your head is out of the picture: move back"
+    # Signs reach down to about 1.2 shoulder widths below the shoulders.
+    if (ls[1] + rs[1]) / 2 + 1.2 * np.linalg.norm(ls - rs) > 1:
+        return "too close: move back until the picture shows you down to the waist"
+    return None
+
+
 @dataclass
 class Segment:
     t_ms: np.ndarray  # (T,) with a little context on both sides
@@ -77,10 +93,12 @@ class Segmenter:
     gap_ms: int = 300
     min_ms: int = 500  # shorter: a twitch or a piece of a movement, dropped
     max_ms: int = 5000  # longer: not one sign (gesturing), dropped
-    still_ms: int = 1000  # hands still for this long away from rest: no sign, a new rest
+    still_ms: int = 2000  # hands still for this long away from rest: no sign, a new rest
     context_ms: int = 200  # kept around the sign, as around corpus tokens in a store
     rest_follow_ms: float = 1000.0  # how fast the rest position follows a resting wrist
     signing: bool = field(default=False, init=False)  # a sign is in progress
+    # Why the last movement was not a sign; cleared when the next one starts.
+    ignored: str = field(default="", init=False)
     _frames: deque[tuple[int, np.ndarray]] = field(default_factory=deque, init=False, repr=False)
     _recent: deque[tuple[int, np.ndarray]] = field(default_factory=deque, init=False, repr=False)
     _rest: list[np.ndarray | None] | None = field(default=None, init=False)
@@ -112,10 +130,16 @@ class Segmenter:
         active = False
         for i, (w, ok) in enumerate(zip(wrists, seen, strict=True)):
             rest = self._rest[i]
-            away = ok and (rest is None or np.linalg.norm(w - rest) > self.radius * width)
             moving = ok and speed[i] > self.min_speed
             if moving:
                 self._moved = t_ms
+            if self._dropped:
+                # What is going on is no sign: it ends when the hands stop, wherever that
+                # is, and there they rest.
+                self._rest[i] = w if ok else None
+                active = active or moving
+                continue
+            away = ok and (rest is None or np.linalg.norm(w - rest) > self.radius * width)
             if away or moving:
                 active = True
             elif self._start is None:
@@ -123,6 +147,11 @@ class Segmenter:
                 self._rest[i] = None if not ok else rest + (w - rest) * follow
         self._prev_t = t_ms
         return active
+
+    @property
+    def rest(self) -> list[np.ndarray | None]:
+        """Rest positions of the left and right wrist; None for one out of the picture."""
+        return list(self._rest) if self._rest is not None else [None, None]
 
     def feed(self, t_ms: int, points: np.ndarray) -> Segment | None:
         """Add a frame; returns the sign that this frame completes, if any."""
@@ -134,6 +163,7 @@ class Segmenter:
                 self._frames.popleft()
             if active:
                 self._start = self._last = self._moved = t_ms
+                self.ignored = ""
         elif active:
             self._last = t_ms
             settled = t_ms - self._moved >= self.still_ms
@@ -141,7 +171,12 @@ class Segmenter:
                 # Not one sign. Hands that stopped somewhere else rest there from now on.
                 self._dropped = True
                 self._frames.clear()
-                self._rest = None
+                self.ignored = (
+                    f"hands were still for {self.still_ms / 1000:g} s: that is their rest "
+                    "position now"
+                    if settled
+                    else f"movement longer than {self.max_ms / 1000:g} s"
+                )
         elif t_ms - self._last >= self.gap_ms:
             return self.end()
         self.signing = self._start is not None and not self._dropped
@@ -153,7 +188,10 @@ class Segmenter:
         start, self._start = self._start, None
         too_long, self._dropped = self._dropped, False
         self.signing = False
-        if start is None or too_long or self._last - start < self.min_ms:
+        if start is None or too_long:
+            return None
+        if self._last - start < self.min_ms:
+            self.ignored = f"movement shorter than {self.min_ms / 1000:g} s"
             return None
         keep = [(t, p) for t, p in self._frames if t <= self._last + self.context_ms]
         return Segment(
@@ -347,10 +385,14 @@ def _font(size: int) -> Any:
 
 
 def draw_text(
-    bgr: np.ndarray, result: list[tuple[str, float]] | None, status: str = ""
+    bgr: np.ndarray,
+    result: list[tuple[str, float]] | None,
+    status: str = "",
+    warn: bool = False,
 ) -> np.ndarray:
     """The recognised sign in large type with the runners-up below it, on a dark band at
-    the top, and a small status line at the bottom. Drawn with Pillow for Ä and Ö."""
+    the top, and a small status line at the bottom (amber with ``warn``). Drawn with Pillow
+    for Ä and Ö."""
     from PIL import Image, ImageDraw
 
     h = bgr.shape[0]
@@ -366,7 +408,8 @@ def draw_text(
         draw.text((h // 30, h // 7), rest, font=small, fill=(200, 200, 200, 255))
     if status:
         draw.rectangle((0, h - h // 16, img.width, h), fill=(0, 0, 0, 150))
-        draw.text((h // 30, h - h // 18), status, font=small, fill=(200, 200, 200, 255))
+        colour = (255, 190, 60, 255) if warn else (200, 200, 200, 255)
+        draw.text((h // 30, h - h // 18), status, font=small, fill=colour)
     out = np.asarray(Image.alpha_composite(img, layer).convert("RGB"))
     return np.ascontiguousarray(out[:, :, ::-1])
 
@@ -432,6 +475,29 @@ def save_sign(
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def trace_row(
+    t_ms: int, points: np.ndarray, segmenter: Segmenter, problem: str | None
+) -> dict[str, Any]:
+    """One frame of the session for ``trace.jsonl``: what the segmenter saw and decided, to
+    find out afterwards why a sign was or was not followed."""
+
+    def xy(i: int) -> list[float] | None:
+        return [round(float(v), 3) for v in points[i]] if np.isfinite(points[i]).all() else None
+
+    return {
+        "t": t_ms,
+        "signing": segmenter.signing,
+        "ignored": segmenter.ignored,
+        "problem": problem,
+        "shoulders": [xy(L_SHOULDER), xy(R_SHOULDER)],
+        "wrists": [xy(w) for w in WRISTS],
+        "rest": [None if r is None else [round(float(v), 3) for v in r] for r in segmenter.rest],
+        "hands": [
+            bool(np.isfinite(points[F.SLICES[h].start, 0])) for h in ("left_hand", "right_hand")
+        ],
+    }
+
+
 def run(
     backend: Any,
     recogniser: Recogniser,
@@ -476,6 +542,11 @@ def run(
     status = "make a sign, then bring your hands back to rest"
     # Numbering goes on after the signs a folder already holds from earlier runs.
     signs = len(list(log.glob("sign-*.npz"))) if log is not None else 0
+    ignored = ""
+    trace = None
+    if log is not None:
+        log.mkdir(parents=True, exist_ok=True)
+        trace = open(log / "trace.jsonl", "a", encoding="utf-8")  # noqa: SIM115
     reference: Any = None  # the open reference video and the item it belongs to
     reference_of: tuple[str, Path] | None = None
     previous = ""
@@ -505,12 +576,21 @@ def run(
                         print(guide.summary(), flush=True)
             elif recogniser.segmenter.signing or t - result_at > RESULT_SHOWN_MS:
                 result = None
+            if recogniser.segmenter.ignored and recogniser.segmenter.ignored != ignored:
+                status = f"ignored: {recogniser.segmenter.ignored}"
+                print(status, flush=True)
+            ignored = recogniser.segmenter.ignored
+            problem = framing_problem(points)
+            if trace is not None:
+                trace.write(json.dumps(trace_row(t, points, recogniser.segmenter, problem)) + "\n")
             draw_landmarks(cv2, bgr, points, w / h)
             if video is None:
                 bgr = cv2.flip(bgr, 1)  # a camera is shown like a mirror
             if recogniser.segmenter.signing:  # green dot: these frames belong to a sign
-                cv2.circle(bgr, (w - 40, h - 40), 16, (80, 220, 80), -1, cv2.LINE_AA)
-            bgr = draw_text(bgr, result, status)
+                cv2.circle(bgr, (w - 40, h - 80), 16, (80, 220, 80), -1, cv2.LINE_AA)
+            # What the demo is doing now, before what it made of the last sign.
+            now = problem or ("following your sign" if recogniser.segmenter.signing else "ready")
+            bgr = draw_text(bgr, result, f"{now}   |   {status}", warn=problem is not None)
             if new is not None and log is not None and recogniser.last_segment is not None:
                 signs += 1
                 save_sign(log, signs, recogniser.last_segment, new, w / h)
@@ -556,4 +636,6 @@ def run(
         cap.release()
         if reference is not None:
             reference.release()
+        if trace is not None:
+            trace.close()
         cv2.destroyAllWindows()
