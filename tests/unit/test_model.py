@@ -614,3 +614,70 @@ def test_training_does_not_depend_on_worker_processes(tmp_path: Path) -> None:
         states.append(train_model(ex, 3, cfg, seed=5).state_dict())
     for k in states[0]:
         assert torch.allclose(states[0][k].float(), states[1][k].float(), atol=1e-5), k
+
+
+def test_summary_is_class_balanced_and_reports_the_frequency_baseline(tmp_path: Path) -> None:
+    """Sign 0 has nine tokens per fold, signs 1-5 one each. A model that always answers
+    sign 0 first and ranks signs 1-4 next is right on 13 of 14 test tokens, but fails
+    sign 5 entirely: one sign in six."""
+    from finsl.model.store import Store
+    from finsl.model.train import _digest, summarise
+
+    vocab = [f"signbank:{i}" for i in range(6)]
+    labels = [0] * 9 + [1, 2, 3, 4, 5]
+    items = [
+        {"label": vocab[c], "signer_id": f"s{f}", "fold": f} for f in range(5) for c in labels
+    ]
+    root = tmp_path / "store"
+    root.mkdir()
+    (root / "store.json").write_text("{}")
+    store = Store(root, {"items": len(items)}, items, np.zeros((0, F.N_POINTS, 2), np.float16))
+    probs = np.tile(np.array([0.5, 0.2, 0.1, 0.1, 0.08, 0.02], np.float32), (len(labels), 1))
+    y = np.array(labels)
+    fingerprint = {"vocabulary_sha256": _digest(vocab), "corpus_store_sha256": _sha(root)}
+    for f in range(5):
+        d = tmp_path / "cv" / "runs" / f"scratch-seed0-fold{f}"
+        d.mkdir(parents=True)
+        run = {"arm": "scratch", "pretrained": False, "seed": 0, "fold": f}
+        (d / "run.json").write_text(json.dumps({**run, "fingerprint": fingerprint}))
+        idx = np.arange(f * len(labels), (f + 1) * len(labels))
+        np.savez(d / "probs.npz", probs=probs, labels=y, items=idx)
+    doc = summarise(store, vocab, tmp_path / "cv", seeds=[0], min_size=6)
+    (row,) = doc["runs"]
+    assert row["top5_micro_folds"] == [round(13 / 14, 4)] * 5
+    assert row["top5_folds"] == [round(5 / 6, 4)] * 5
+    # Guessing the five most frequent training signs scores the same 13 of 14 tokens.
+    assert row["top5_prior_micro_folds"] == [round(13 / 14, 4)] * 5
+    assert row["complete"]
+
+
+def _sha(root: Path) -> str:
+    from finsl.io_utils import sha256_file
+
+    return sha256_file(root / "store.json")
+
+
+def test_transfer_check_reports_the_paired_effect_of_pretraining(tmp_path: Path) -> None:
+    from finsl.phase0.checks import check_transfer
+
+    def row(pretrained: bool, folds: list[float]) -> dict[str, Any]:
+        return {
+            "arm": "pretrained" if pretrained else "scratch",
+            "vocabulary_size": 30,
+            "pretrained": pretrained,
+            "top5_folds": folds,
+            "seeds": 3,
+            "complete": True,
+        }
+
+    doc = {
+        "schema": "finsl.cv-results/1",
+        "runs": [row(True, [0.92, 0.95, 0.9, 0.88, 0.97]), row(False, [0.9, 0.9, 0.9, 0.9, 0.9])],
+    }
+    p = tmp_path / "cv.json"
+    p.write_text(json.dumps(doc))
+    (effect,) = check_transfer(p, 0.9, 30).metrics["pretraining_effect"]
+    assert effect["vocabulary_size"] == 30
+    assert effect["top5_difference_mean"] == pytest.approx(0.024)
+    assert effect["top5_difference_min"] == pytest.approx(-0.02)
+    assert effect["folds_improved"] == 3

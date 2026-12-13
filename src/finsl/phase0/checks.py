@@ -365,6 +365,10 @@ def check_transfer(
                    "top5_folds": [0.93, 0.91, 0.95, 0.90, 0.92], "seeds": 3,
                    "complete": true}, ...]}
 
+    ``top5_folds`` is the class-balanced top-5 per signer fold: the live test set signs
+    every vocabulary sign equally often, so the token-weighted rate of the corpus, where a
+    few signs make up most tokens, would overstate it.
+
     Only complete rows decide: ``complete`` true, one value per signer fold and at least
     ``min_seeds`` seeds. The estimated N of an arm is the largest vocabulary size up to
     which every tested size reaches ``min_top5``, so a lucky large N after failing smaller
@@ -417,6 +421,7 @@ def check_transfer(
                 "top5_min": round(min(fold_values), 4),
                 "top5_sd": round(float(_sd(fold_values)), 4),
                 "tokens_per_sign_min": run.get("tokens_per_sign_min"),
+                "top5_folds": fold_values,
             }
         )
     inputs = {"results": file_ref(results)}
@@ -445,8 +450,28 @@ def check_transfer(
         return n
 
     n_pre, n_scratch = best_n(True), best_n(False)
+    # Effect of pretraining: per-fold difference of the two arms at the same N. Folds are
+    # the same signers in both arms, so the comparison is paired.
+    by_key = {(r["pretrained"], r["vocabulary_size"]): r["top5_folds"] for r in table}
+    pretraining_effect = []
+    for (pre, size), with_pre in sorted(by_key.items()):
+        without = by_key.get((False, size))
+        if pre and without is not None:
+            d = [a - b for a, b in zip(with_pre, without, strict=True)]
+            pretraining_effect.append(
+                {
+                    "vocabulary_size": size,
+                    "top5_difference_mean": round(sum(d) / len(d), 4),
+                    "top5_difference_min": round(min(d), 4),
+                    "top5_difference_max": round(max(d), 4),
+                    "folds_improved": sum(x > 0 for x in d),
+                }
+            )
+    for r in table:
+        del r["top5_folds"]
     metrics = {
         "runs": sorted(table, key=lambda r: (not r["pretrained"], r["vocabulary_size"])),
+        "pretraining_effect": pretraining_effect,
         "estimated_n_pretrained": n_pre,
         "estimated_n_without_pretraining": n_scratch,
         "incomplete_rows": incomplete,
@@ -474,8 +499,11 @@ def check_transfer(
 
 
 def _sd(values: list[float]) -> float:
+    """Sample standard deviation (n - 1); 0 for a single value."""
+    if len(values) < 2:
+        return 0.0
     m = sum(values) / len(values)
-    return (sum((v - m) ** 2 for v in values) / len(values)) ** 0.5
+    return (sum((v - m) ** 2 for v in values) / (len(values) - 1)) ** 0.5
 
 
 def _check_run(run: Any, where: str) -> None:
