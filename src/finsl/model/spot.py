@@ -191,8 +191,9 @@ def spot_segments(
     with a tagger and naming each cut with the classifier, as it names a test clip. A cut
     whose best sign stays under ``threshold`` is not reported (with a background model,
     that includes what it takes for no sign), nor one with a detected hand in less than
-    ``min_hand_share`` of its frames."""
-    found = []
+    ``min_hand_share`` of its frames. The same sign in two cuts that touch is reported
+    once."""
+    found: list[Detection] = []
     for s0, s1 in tagger.segments(clip, begin):
         if np.isfinite(clip[s0:s1][:, _WRISTS, 0]).any(axis=1).mean() < min_hand_share:
             continue
@@ -200,6 +201,26 @@ def spot_segments(
         if probs is None:
             continue
         top = int(np.argmax(probs))
-        if probs[top] >= threshold:
-            found.append(Detection(top, float(probs[top]), s1, s0, probs, s0, s1))
+        if probs[top] < threshold:
+            continue
+        new = Detection(top, float(probs[top]), s1, s0, probs, s0, s1)
+        if found and repeats(found[-1], new):
+            found[-1] = merged(found[-1], new)
+        else:
+            found.append(new)
     return found
+
+
+def repeats(before: Detection, new: Detection) -> bool:
+    """Whether ``new`` is the sign of ``before`` again in the cut that follows it without
+    a gap. The tagger often cuts one sign in two, and on held-out corpus signers such
+    pairs were a sixth of all wrong reports, while a signer making the same sign twice
+    with no frame between was rare (18 of 12,569 occurrences)."""
+    return new.sign == before.sign and new.first <= before.last
+
+
+def merged(before: Detection, new: Detection) -> Detection:
+    """One detection for a sign reported in two cuts that touch: the more certain of the
+    two, reaching over both cuts."""
+    best = new if new.prob > before.prob else before
+    return Detection(best.sign, best.prob, best.at, best.start, best.scores, before.first, new.last)

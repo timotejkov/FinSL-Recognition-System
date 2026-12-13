@@ -488,7 +488,9 @@ class TagRecogniser:
     """Cuts the stream with a tagger (a model that marks for every frame whether a sign
     begins, goes on or there is none; :mod:`finsl.model.tagger`) and names each cut with
     the classifier, as :func:`finsl.model.spot.spot_segments` does for a recording. A sign
-    is reported about a third of a second after it ends."""
+    is reported about a third of a second after it ends. A sign the tagger cuts in two is
+    reported once, at its first part and with that part's probability (a recording gets
+    the best part's)."""
 
     model: SignModel
     tagger: Tagger
@@ -510,6 +512,8 @@ class TagRecogniser:
     _newest: int = field(default=0, init=False, repr=False)  # time of the held frame
     _row: dict[str, Any] | None = field(default=None, init=False, repr=False)
     _left: list[list[tuple[str, float]]] | None = field(default=None, init=False, repr=False)
+    # The sign last reported with confidence and the frame at which its cut ended.
+    _said: tuple[int, int] | None = field(default=None, init=False, repr=False)
     hint = "make a sign"
     to_waist = False
     ignored = ""
@@ -594,7 +598,15 @@ class TagRecogniser:
         if probs is None:
             return None
         order = np.argsort(-probs)[: self.top]
-        return [(self.model.glosses[i], float(probs[i])) for i in order]
+        result = [(self.model.glosses[i], float(probs[i])) for i in order]
+        if self.confident(result):
+            # The tagger often cuts one sign in two: the sign just reported, again in the
+            # cut that follows without a gap, is not a second sign (spot.repeats).
+            again = self._said is not None and self._said == (int(order[0]), cut[0])
+            self._said = (int(order[0]), cut[1])
+            if again:
+                return None
+        return result
 
     def confident(self, result: list[tuple[str, float]]) -> bool:
         return bool(result) and result[0][1] >= self.min_confidence

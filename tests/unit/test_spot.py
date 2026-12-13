@@ -526,3 +526,31 @@ def test_the_status_line_names_the_hand_the_signer_is_taken_to_have(model: T.Sig
     assert hand_note(model, "auto") == "hand: auto"
     # A model trained on both orientations is shown every sign as it is made.
     assert hand_note(dataclasses.replace(model, both_views=True), "left") == "either hand"
+
+
+def test_a_sign_cut_in_two_is_reported_once() -> None:
+    from finsl.model.spot import spot_segments
+
+    class Cuts:
+        def segments(self, clip: np.ndarray, begin: float | None) -> list[tuple[int, int]]:
+            # 0 and 1 touch, 2 follows a gap, 3 touches 2 but is another sign.
+            return [(0, 10), (10, 20), (25, 35), (35, 45), (45, 55), (55, 65), (65, 75)]
+
+    signs = {0: (0, 0.6), 10: (0, 0.9), 25: (0, 0.7), 35: (1, 0.8), 45: (1, 0.2), 55: (1, 0.8),
+             65: (1, 0.7)}  # fmt: skip
+
+    class Names:
+        def classify(self, clip: np.ndarray, span: tuple[int, int], *_: object) -> np.ndarray:
+            sign, p = signs[span[0]]
+            probs = np.full(3, (1 - p) / 2)
+            probs[sign] = p
+            return probs
+
+    clip = np.zeros((75, 99, 2), np.float32)
+    found = spot_segments(Cuts(), Names(), clip, threshold=0.5)  # type: ignore[arg-type]
+    # The two halves are one sign with the better half's probability; the same sign after
+    # a gap, or after a cut that was not reported, is a new one.
+    assert [(d.sign, d.first, d.last, d.prob) for d in found] == [
+        (0, 0, 20, 0.9), (0, 25, 35, 0.7), (1, 35, 45, 0.8), (1, 55, 75, 0.8),
+    ]  # fmt: skip
+    assert (found[0].start, found[0].at) == (10, 20)
