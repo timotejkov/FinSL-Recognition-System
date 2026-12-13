@@ -46,7 +46,7 @@ Every file the tools read or write has a JSON Schema in [`src/finsl/schemas/`](s
 ## Data and licensing
 
 - Code: [Apache License 2.0](LICENSE). Licences of all data sources and dependencies: [`licence-inventory.yaml`](licence-inventory.yaml).
-- FinSL resources (Corpus of Finnish Sign Language, Suomen Signbank) are licensed CC BY-NC-SA 4.0, so models trained on them are released under CC BY-NC-SA 4.0 and are non-commercial.
+- Trained models: [CC BY-NC-SA 4.0](MODEL_LICENSE.md), the licence of the Finnish Sign Language data they are trained on (Corpus of Finnish Sign Language, Suomen Signbank). Models may be used and adapted for non-commercial purposes with attribution; adaptations are shared under the same licence.
 - Corpus video and landmarks derived from it are personal data. They stay outside the repository (`data/` is ignored) and are never redistributed.
 
 ## Contributing
