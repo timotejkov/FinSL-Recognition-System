@@ -23,6 +23,13 @@ data_sources:
     owner: Finnish Association of the Deaf / Aalto University
     licence: research use on request
     use: only with written permission
+  - name: Google Isolated Sign Language Recognition (Kaggle asl-signs), from PopSign ASL v1.0
+    owner: Georgia Institute of Technology, Rochester Institute of Technology, Google
+    licence: CC-BY-4.0
+    use: pretraining the isolated-sign model (landmark files)
+trained_models:
+  licence: CC-BY-NC-SA-4.0
+  terms: MODEL_LICENSE.md
 models:
   - name: MediaPipe Holistic Landmarker (holistic_landmarker.task, float16)
     owner: Google
@@ -36,3 +43,4 @@ dependencies:
   mediapipe: Apache-2.0
   opencv-contrib-python: Apache-2.0 (OpenCV), MIT (packaging)
   pyarrow: Apache-2.0
+  torch: BSD-3-Clause
