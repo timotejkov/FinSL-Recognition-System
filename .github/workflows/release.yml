@@ -27,7 +27,7 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
