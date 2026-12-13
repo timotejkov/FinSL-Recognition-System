@@ -375,6 +375,10 @@ def _probability(text: str) -> float:
     return v
 
 
+# How far a stream store reaches before a signer's first token and after the last.
+STREAM_MARGIN_MS = 2000
+
+
 def cmd_model_store_corpus(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     from .data.manifest import read_manifest
     from .io_utils import sha256_file
@@ -389,6 +393,21 @@ def cmd_model_store_corpus(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         raise DataFormatError(
             f"{a.cache}: expected landmarks of one {backend} configuration, found {len(metas)}"
         )
+    if a.store_kind == "streams":
+        from .model.store import build_stream_store
+
+        doc = build_stream_store(
+            rows,
+            a.cache,
+            a.out,
+            fps=float(m["fps"]),
+            margin_ms=STREAM_MARGIN_MS,
+            backend_meta=metas[0],
+            manifest_sha256=sha256_file(a.manifest),
+            progress=_progress(a),
+        )
+        _emit(doc)
+        return EXIT_OK
     doc = build_cache_store(
         rows,
         a.cache,
@@ -485,6 +504,30 @@ def cmd_model_cv(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return EXIT_OK
 
 
+def cmd_model_tagger(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from dataclasses import replace
+
+    from .model.store import open_store
+    from .model.tagger import TaggerConfig, fit_tagger
+
+    tc = TaggerConfig()
+    if a.epochs is not None:
+        tc = replace(tc, epochs=a.epochs)
+    if a.begin is not None:
+        tc = replace(tc, begin=a.begin)
+    doc = fit_tagger(
+        open_store(a.streams),
+        tc,
+        a.out,
+        seed=a.seed,
+        holdout_fold=a.holdout_fold,
+        dictionary=open_store(a.dictionary_store) if a.dictionary_store else None,
+        log=_progress(a),
+    )
+    _emit(doc)
+    return EXIT_OK
+
+
 def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     from dataclasses import replace
 
@@ -500,6 +543,8 @@ def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         tc = replace(tc, background=a.background)
     if a.spot_windows:
         tc = replace(tc, spot_windows=True)
+    if a.other_signs_only:
+        tc = replace(tc, background_windows=False)
     if a.backbone is not None and not a.backbone.is_file():
         raise InputMissingError(f"backbone not found: {a.backbone}")
     audit = read_json(a.audit)
@@ -710,6 +755,7 @@ def build_parser() -> argparse.ArgumentParser:
     for kind, helptext in (
         ("corpus", "corpus tokens with a Signbank ID, from the cache"),
         ("dictionary", "dictionary citation clips (training only), from the cache"),
+        ("streams", "whole corpus recordings with their tokens, from the cache"),
     ):
         sc_ = ssub.add_parser(kind, help=helptext)
         sc_.add_argument("--manifest", type=Path, required=True)
@@ -799,8 +845,39 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --background: cut training windows as the demo cuts the stream",
     )
+    ft.add_argument(
+        "--other-signs-only",
+        action="store_true",
+        help="with --background: the extra class is trained on whole signs outside the "
+        "vocabulary only, for a classifier behind a tagger",
+    )
     ft.add_argument("--quiet", action="store_true")
     ft.set_defaults(func=cmd_model_fit)
+
+    tg = msub.add_parser(
+        "tagger", help="train the model that finds where signs are in a stream (tagger.pt)"
+    )
+    tg.add_argument("--streams", type=Path, required=True, help="stream store")
+    tg.add_argument("--out", type=Path, required=True)
+    tg.add_argument("--epochs", type=_positive_int)
+    tg.add_argument("--seed", type=_non_negative_int, default=0)
+    tg.add_argument(
+        "--begin",
+        type=_positive_float,
+        help="begin probability above which a sign is split, saved with the tagger",
+    )
+    tg.add_argument(
+        "--holdout-fold",
+        type=_non_negative_int,
+        help="leave this fold's signers out of training and score the tagger on them",
+    )
+    tg.add_argument(
+        "--dictionary-store",
+        type=Path,
+        help="dictionary clips to train on as well: one sign between two rests",
+    )
+    tg.add_argument("--quiet", action="store_true")
+    tg.set_defaults(func=cmd_model_tagger)
 
     dm = sub.add_parser(
         "demo", help="live recognition: camera, landmarks and the recognised sign in a window"

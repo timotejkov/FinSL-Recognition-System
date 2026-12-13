@@ -113,6 +113,19 @@ def test_background_examples_follow_the_rules_of_sign_examples(
     }
     examples, kinds = T.background_examples(corpus, None, lab, 10, CFG, rng, corpus)
     assert kinds["background_store_items"] == 5 and kinds["other_corpus_tokens"] == 5
+    # Without the windows, the class is other signs only: the store and whole clips.
+    whole = T.TrainConfig.from_dict({**CFG.to_dict(), "background_windows": False})
+    examples, kinds = T.background_examples(corpus, dictionary, lab, 40, whole, rng, corpus)
+    assert kinds == {
+        "rest_windows": 0,
+        "part_windows": 0,
+        "background_store_items": 20,
+        "other_dictionary_signs": 4,
+        "other_corpus_tokens": 16,
+    }
+    assert all(e.view == "sign" for e in examples)
+    with pytest.raises(ConfigError, match="leaves out"):
+        T.TrainConfig(background=1.0, spot_windows=True, background_windows=False)
 
 
 def test_spot_windows_are_cut_as_the_decoder_cuts_the_stream(
