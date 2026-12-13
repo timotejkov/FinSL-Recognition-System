@@ -497,3 +497,90 @@ def test_one_signer_one_id_with_and_without_imdi(tmp_path: Path) -> None:
     rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
     assert {r["signer_id"] for r in rows} == {"cfinsl-2014_011_1"}
     assert {r["signer_id_source"] for r in rows} == {"imdi", "filename"}
+
+
+# Gate waivers: a recorded decision may stand in for a check blocked for want of an input.
+def _waiver(tmp_path: Path, check: str = "hardware-benchmark", **extra: Any) -> Path:
+    p = tmp_path / f"waiver-{check}.json"
+    doc = {
+        "schema": "finsl.waiver/1",
+        "gate": "m0",
+        "check": check,
+        "decided_by": "maintainer",
+        "decided_at": "2026-12-13",
+        "reason": "interim benchmark above the minimum class",
+        "follow_up": "benchmark on a minimum-class machine during M1",
+        **extra,
+    }
+    p.write_text(json.dumps(doc), encoding="utf-8")
+    return p
+
+
+def _blocked_hardware(reports: Path) -> None:
+    _all_pass(reports)
+    body = json.loads((reports / "hardware-benchmark.json").read_text(encoding="utf-8"))
+    body.update(status="blocked", pending_on="attestation of a minimum-class machine")
+    (reports / "hardware-benchmark.json").write_text(json.dumps(body), encoding="utf-8")
+
+
+def test_waiver_lets_the_gate_pass_while_the_check_stays_blocked(tmp_path: Path) -> None:
+    from finsl.phase0.gate import read_waivers, required_thresholds
+
+    reports = tmp_path / "r"
+    _blocked_hardware(reports)
+    assert _gate(reports)["status"] == "blocked"
+    g = gate_m0(reports, 30, required_thresholds(CFG), read_waivers([_waiver(tmp_path)]))
+    assert g["status"] == "pass"
+    assert g["checks"]["hardware-benchmark"] == "blocked"
+    assert g["waived"][0]["check"] == "hardware-benchmark" and not g["pending_on"]
+    assert len(g["waived"][0]["file"]["sha256"]) == 64
+
+
+def test_waiver_cannot_override_a_failed_check(tmp_path: Path) -> None:
+    from finsl.phase0.gate import read_waivers, required_thresholds
+
+    reports = tmp_path / "r"
+    _all_pass(reports)
+    body = json.loads((reports / "hardware-benchmark.json").read_text(encoding="utf-8"))
+    body["status"] = "fail"
+    (reports / "hardware-benchmark.json").write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(DataFormatError, match="do not apply"):
+        gate_m0(reports, 30, required_thresholds(CFG), read_waivers([_waiver(tmp_path)]))
+
+
+def test_waiver_cannot_cover_weakened_thresholds_or_a_missing_report(tmp_path: Path) -> None:
+    from finsl.phase0.gate import read_waivers, required_thresholds
+
+    reports = tmp_path / "r"
+    _all_pass(reports)
+    _report(reports, "hardware-benchmark", {"min_fps": 5, "max_response_ms_p95": 1000})
+    w = read_waivers([_waiver(tmp_path)])
+    with pytest.raises(DataFormatError):
+        gate_m0(reports, 30, required_thresholds(CFG), w)
+    (reports / "hardware-benchmark.json").unlink()
+    with pytest.raises(DataFormatError):
+        gate_m0(reports, 30, required_thresholds(CFG), w)
+
+
+def test_invalid_or_duplicate_waivers_are_rejected(tmp_path: Path) -> None:
+    from finsl.phase0.gate import read_waivers
+
+    bad = _waiver(tmp_path, reason="")
+    with pytest.raises(DataFormatError):
+        read_waivers([bad])
+    (tmp_path / "a").mkdir()
+    with pytest.raises(DataFormatError, match="second waiver"):
+        read_waivers([_waiver(tmp_path / "a"), _waiver(tmp_path)])
+    with pytest.raises(DataFormatError):
+        read_waivers([_waiver(tmp_path, check="transfer")])
+
+
+def test_gate_cli_accepts_waivers(tmp_path: Path) -> None:
+    reports = tmp_path / "r"
+    _blocked_hardware(reports)
+    w = _waiver(tmp_path)
+    out = tmp_path / "gate.json"
+    assert (
+        main(["gate", "m0", "--reports", str(reports), "--out", str(out), "--waiver", str(w)]) == 0
+    )
+    assert json.loads(out.read_text(encoding="utf-8"))["status"] == "pass"

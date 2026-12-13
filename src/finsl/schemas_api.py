@@ -18,6 +18,7 @@ SCHEMA_FILES = {
     "finsl.gate/1": "gate.schema.json",
     "finsl.extract/1": "extract.schema.json",
     "finsl.dictionary-entry/1": "dictionary_entry.schema.json",
+    "finsl.waiver/1": "waiver.schema.json",
 }
 
 

@@ -4,6 +4,13 @@ M0 passes when the four data and platform checks pass and there are at least 30 
 signs. The transfer-learning check decides M1 and the test-signer check decides M2: the gate
 report lists their status, but they neither block nor fail M0.
 
+A deciding check that is blocked only for want of an input (its report says what it is
+pending on) may be waived by a recorded decision (``finsl.waiver/1``, passed with
+``--waiver``). The check stays ``blocked`` in the report, the waiver is listed under
+``waived`` with its reason and follow-up, and the gate decides as if that check had
+passed. A waiver never applies to a failed check, a missing or invalid report, or a report
+with weakened thresholds.
+
 A deciding report whose recorded thresholds are weaker than the configured ones (for
 example a landmark-quality check run with ``--threshold 0.1``) cannot decide the gate: it
 counts as ``blocked`` until the check is re-run with the configured thresholds.
@@ -15,7 +22,8 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
-from ..io_utils import read_json, utc_now
+from ..errors import DataFormatError
+from ..io_utils import read_json, sha256_file, utc_now
 from ..schemas_api import validation_errors
 from .base import CHECK_NAMES
 
@@ -76,14 +84,33 @@ def weaker_thresholds(
     return out
 
 
+def read_waivers(paths: list[Path] | None, gate: str = "m0") -> dict[str, dict[str, Any]]:
+    """Load waiver documents, keyed by the check they waive."""
+    out: dict[str, dict[str, Any]] = {}
+    for p in paths or []:
+        doc = read_json(p)
+        errs = validation_errors("finsl.waiver/1", doc)
+        if errs:
+            raise DataFormatError(f"{p}: invalid waiver: {'; '.join(errs[:3])}")
+        if doc["gate"] != gate:
+            raise DataFormatError(f"{p}: waiver is for gate {doc['gate']!r}, not {gate!r}")
+        if doc["check"] in out:
+            raise DataFormatError(f"{p}: a second waiver for {doc['check']!r}")
+        out[doc["check"]] = {**doc, "file": {"path": str(p), "sha256": sha256_file(p)}}
+    return out
+
+
 def gate_m0(
     reports_dir: Path,
     min_candidates: int,
     required: dict[str, dict[str, float]] | None = None,
+    waivers: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     checks: dict[str, str] = {}
     pending: list[str] = []
     candidates: int | None = None
+    waivable: set[str] = set()
+    waivers = waivers or {}
     for name in CHECK_NAMES:
         gating = name in M0_GATING_CHECKS
         path = reports_dir / f"{name}.json"
@@ -107,11 +134,19 @@ def gate_m0(
                 checks[name] = doc["status"]
                 if doc["status"] == "blocked":
                     reason = f"{name}: {doc['pending_on']}"
+                    waivable.add(name)
                 if name == "data-audit":
                     candidates = doc.get("metrics", {}).get("candidate_signs")
-        if reason and gating:
+        if reason and gating and not (name in waivers and name in waivable):
             pending.append(reason)
-    gating_status = [checks[n] for n in M0_GATING_CHECKS]
+    unusable = sorted(set(waivers) - waivable)
+    if unusable:
+        raise DataFormatError(
+            f"waivers for {unusable} do not apply: a waiver covers only a deciding check "
+            "whose valid report is blocked for want of an input"
+        )
+    applied = {n: waivers[n] for n in M0_GATING_CHECKS if n in waivers}
+    gating_status = ["pass" if n in applied else checks[n] for n in M0_GATING_CHECKS]
     if "fail" in gating_status:
         status = "fail"
     elif "blocked" in gating_status:
@@ -129,6 +164,17 @@ def gate_m0(
         "candidate_signs": candidates,
         "min_candidate_signs": min_candidates,
         "pending_on": pending,
+        "waived": [
+            {
+                "check": n,
+                "decided_by": w["decided_by"],
+                "decided_at": w["decided_at"],
+                "reason": w["reason"],
+                "follow_up": w["follow_up"],
+                "file": w["file"],
+            }
+            for n, w in applied.items()
+        ],
         "code_version": __version__,
         "generated_at": utc_now(),
     }

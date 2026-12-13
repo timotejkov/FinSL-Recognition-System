@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/timotejkov/FinSL-Recognition-System/schemas/waiver.schema.json",
+  "title": "finsl.waiver/1",
+  "description": "A recorded decision that lets a gate proceed while one of its deciding checks is blocked for want of an input. A waiver never overrides a failed check or a report whose thresholds are weaker than configured.",
+  "type": "object",
+  "required": ["schema", "gate", "check", "decided_by", "decided_at", "reason", "follow_up"],
+  "properties": {
+    "schema": {"const": "finsl.waiver/1"},
+    "gate": {"const": "m0"},
+    "check": {"enum": ["data-audit", "landmark-quality", "hardware-benchmark", "landmark-compat"]},
+    "decided_by": {"type": "string", "minLength": 1},
+    "decided_at": {"type": "string", "minLength": 10},
+    "reason": {"type": "string", "minLength": 1},
+    "interim_evidence": {"type": ["object", "string", "null"]},
+    "follow_up": {"type": "string", "minLength": 1, "description": "Where and when the blocked input is still to be supplied"}
+  },
+  "additionalProperties": true
+}

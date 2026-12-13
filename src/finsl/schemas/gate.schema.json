@@ -16,6 +16,21 @@
     "candidate_signs": {"type": ["integer", "null"], "minimum": 0},
     "min_candidate_signs": {"type": "integer"},
     "pending_on": {"type": "array", "items": {"type": "string"}},
+    "waived": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["check", "decided_by", "decided_at", "reason", "follow_up"],
+        "properties": {
+          "check": {"type": "string"},
+          "decided_by": {"type": "string"},
+          "decided_at": {"type": "string"},
+          "reason": {"type": "string"},
+          "follow_up": {"type": "string"},
+          "file": {"type": "object"}
+        }
+      }
+    },
     "code_version": {"type": "string"},
     "generated_at": {"type": "string"}
   },
