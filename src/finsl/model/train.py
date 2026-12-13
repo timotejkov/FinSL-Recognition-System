@@ -68,8 +68,9 @@ class TrainConfig:
     workers: int = 0  # processes preparing batches; 0: in the training process
     # Cross-validation: the signers of this many recording groups (see signer_group) are
     # taken out of the training folds as validation, and the weights of the epoch (checked
-    # every val_every epochs) that recognises them best are the ones tested. The test fold
-    # is never looked at. 0: no validation; the last epoch is tested.
+    # every val_every epochs) that gives the true signs of the validation tokens the highest
+    # class-balanced log-probability are the ones tested. The test fold is never looked at.
+    # 0: no validation; the last epoch is tested.
     val_groups: int = 0
     val_every: int = 5
     net: NetConfig = field(default_factory=NetConfig)
@@ -318,7 +319,8 @@ def train_model(
                 model.train()
                 if log:
                     log(f"epoch {epoch}: validation score {score:.4f}")
-                if best is None or score > best[0]:
+                # Ties go to the later epoch, which has had more of the schedule.
+                if best is None or score >= best[0]:
                     state = {n: t.detach().cpu().clone() for n, t in model.state_dict().items()}
                     best = (score, epoch, state)
     model = model.cpu()
@@ -568,9 +570,12 @@ def cross_validate(
             def select(
                 model: SignNet, val_idx: list[int] = val_idx, y_val: np.ndarray = y_val
             ) -> float:
-                """Class-balanced top-5 on the validation signers."""
-                hits = topk_hits(predict(model, corpus, val_idx, device=cfg.device), y_val)
-                return _class_mean(hits[5], y_val)
+                """Class-balanced mean log-probability of the true sign on the validation
+                signers. With a few tokens per sign, top-5 there is mostly 0 or 1 per sign
+                and saturates; the log-probability still separates the epochs."""
+                probs = predict(model, corpus, val_idx, device=cfg.device)
+                logp = np.log(np.clip(probs[np.arange(len(y_val)), y_val], 1e-12, None))
+                return _class_mean(logp, y_val)
 
             train_ex += dict_ex
             for arm, backbone in backbones.items():

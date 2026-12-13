@@ -794,3 +794,47 @@ def test_cross_validation_selects_the_epoch_on_held_out_training_signers(tmp_pat
     # Five signers of 18 tokens: one tested, one validating, three training.
     assert run["train_clips"] == 3 * 18 and run["test_clips"] == 18
     assert signer_group("cfinsl-2014_011_2") == "cfinsl-2014_011"
+
+
+def test_training_returns_the_weights_of_the_best_scored_epoch(tmp_path: Path) -> None:
+    from finsl.model.train import Example, TrainConfig, train_model
+
+    rows, cache = _corpus(tmp_path, signers=2, reps=2)
+    build_cache_store(
+        rows,
+        cache,
+        tmp_path / "store",
+        kind="corpus",
+        fps=FPS,
+        context_ms=0,
+        backend_meta=BACKEND,
+        manifest_sha256="0" * 64,
+    )
+    st = open_store(tmp_path / "store")
+    ex = [Example(st, i, int(it["label"][-1])) for i, it in enumerate(st.items)]
+    cfg = TrainConfig.from_dict(
+        {
+            "epochs": 6,
+            "batch_size": 4,
+            "warmup_epochs": 1,
+            "val_every": 2,
+            "net": {"dim": 16, "blocks": 1, "heads": 2, "max_len": 32},
+        }
+    )
+    snapshots: dict[int, dict[str, Any]] = {}
+    scores = iter([0.5, 0.9, 0.9])  # epochs 2, 4, 6: the later of two equal scores wins
+
+    def select(model: Any) -> float:
+        epoch = 2 * (len(snapshots) + 1)
+        snapshots[epoch] = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        return next(scores)
+
+    model, epoch = train_model(ex, 3, cfg, seed=1, select=select)
+    assert epoch == 6 and model.training
+    for k, v in model.state_dict().items():
+        assert torch.equal(v, snapshots[6][k])
+    scores = iter([0.5, 0.9, 0.1])
+    snapshots.clear()
+    model, epoch = train_model(ex, 3, cfg, seed=1, select=select)
+    assert epoch == 4
+    assert all(torch.equal(v, snapshots[4][k]) for k, v in model.state_dict().items())
