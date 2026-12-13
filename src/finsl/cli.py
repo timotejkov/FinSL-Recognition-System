@@ -498,6 +498,8 @@ def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         tc = replace(tc, epochs=a.epochs)
     if a.background is not None:
         tc = replace(tc, background=a.background)
+    if a.spot_windows:
+        tc = replace(tc, spot_windows=True)
     if a.backbone is not None and not a.backbone.is_file():
         raise InputMissingError(f"backbone not found: {a.backbone}")
     audit = read_json(a.audit)
@@ -790,7 +792,12 @@ def build_parser() -> argparse.ArgumentParser:
     ft.add_argument(
         "--background-store",
         type=Path,
-        help="a second corpus store to take such examples from (tokens that are not signs)",
+        help="a corpus store of what is not a sign: a fixed share of such examples",
+    )
+    ft.add_argument(
+        "--spot-windows",
+        action="store_true",
+        help="with --background: cut training windows as the demo cuts the stream",
     )
     ft.add_argument("--quiet", action="store_true")
     ft.set_defaults(func=cmd_model_fit)

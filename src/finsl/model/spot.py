@@ -17,13 +17,10 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import features as F
-from .train import SignModel, live_view
+from .train import SPOT_LENGTHS, SPOT_STRIDE, SignModel, live_view
 
-# Window lengths in frames at the model frame rate (25 fps: 0.5 to 1.9 s). Corpus tokens are
-# mostly shorter than the shortest and are widened to it in training (min_window); a sign
-# made from rest and back takes the longer ones.
-LENGTHS = (12, 18, 26, 36, 48)
-STRIDE = 3  # frames between steps
+LENGTHS = SPOT_LENGTHS  # window lengths in frames at the model frame rate
+STRIDE = SPOT_STRIDE  # frames between steps
 NEAR = 0.1  # probabilities this close to the best count as equally good
 _WRISTS = [F.SLICES["right_hand"].start, F.SLICES["left_hand"].start]
 

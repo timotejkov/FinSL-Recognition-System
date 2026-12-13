@@ -67,6 +67,7 @@ def model(stores: tuple[Store, Store], tmp_path_factory: pytest.TempPathFactory)
     assert report["background_clips"] == {
         "rest_windows": 22,
         "part_windows": 22,
+        "background_store_items": 0,
         "other_dictionary_signs": 4,
         "other_corpus_tokens": 20,
     }
@@ -81,13 +82,14 @@ def test_background_examples_follow_the_rules_of_sign_examples(
     rng = np.random.default_rng(0)
     corpus.items[2]["fold"] = None  # a token of signbank:102 outside the folds
     try:
-        examples, kinds = T.background_examples([corpus], dictionary, lab, 1000, CFG, rng)
+        examples, kinds = T.background_examples(corpus, dictionary, lab, 1000, CFG, rng)
     finally:
         corpus.items[2]["fold"] = 0
     assert all(e.label == 2 for e in examples)
     assert kinds == {
         "rest_windows": 333,
         "part_windows": 333,
+        "background_store_items": 0,
         "other_dictionary_signs": 4,
         "other_corpus_tokens": 29,
     }
@@ -98,8 +100,69 @@ def test_background_examples_follow_the_rules_of_sign_examples(
         assert (e.store is dictionary) != (item["fold"] is not None)
         assert e.view == "sign" or e.store is dictionary
     # Without a dictionary store, every example is a corpus token.
-    examples, kinds = T.background_examples([corpus], None, lab, 10, CFG, rng)
+    examples, kinds = T.background_examples(corpus, None, lab, 10, CFG, rng)
     assert set(kinds.values()) == {0, 10} and kinds["other_corpus_tokens"] == 10
+    # A background store gives its own equal share, however many items it has to draw from.
+    examples, kinds = T.background_examples(corpus, dictionary, lab, 40, CFG, rng, corpus)
+    assert kinds == {
+        "rest_windows": 10,
+        "part_windows": 10,
+        "background_store_items": 10,
+        "other_dictionary_signs": 4,
+        "other_corpus_tokens": 6,
+    }
+    examples, kinds = T.background_examples(corpus, None, lab, 10, CFG, rng, corpus)
+    assert kinds["background_store_items"] == 5 and kinds["other_corpus_tokens"] == 5
+
+
+def test_spot_windows_are_cut_as_the_decoder_cuts_the_stream(
+    stores: tuple[Store, Store], tmp_path: Path
+) -> None:
+    rng = np.random.default_rng(0)
+    # A corpus token: the shortest decoder length that holds it, within two frames of it.
+    cuts = {T.stream_window((40, 50), 100, False, rng) for _ in range(300)}
+    assert {hi - lo for lo, hi in cuts} == {12}
+    assert {lo for lo, _ in cuts} == set(range(36, 43))
+    # A dictionary clip: every length that holds the sign, kept inside the clip.
+    cuts = {T.stream_window((25, 55), 80, True, rng) for _ in range(500)}
+    assert {hi - lo for lo, hi in cuts} == {36, 48}
+    assert all(lo >= 0 and hi <= 80 and lo <= 27 and hi >= 53 for lo, hi in cuts)
+    assert T.stream_window((0, 20), 20, True, np.random.default_rng(1)) == (0, 20)
+    assert {T.stream_window((2, 22), 40, True, rng)[1] - T.stream_window((2, 22), 40, True, rng)[0]
+            for _ in range(50)} == {26, 36}  # fmt: skip
+    # A sign longer than the longest window: a window inside it.
+    cuts = {T.stream_window((10, 80), 90, True, rng) for _ in range(300)}
+    assert {hi - lo for lo, hi in cuts} == {48} and {lo for lo, _ in cuts} == set(range(10, 33))
+    # No sign: windows in the rest, or over one end with at most a third of the sign.
+    assert T.off_windows((25, 55), 80, "rest") == [
+        (0, 13, 12), (55, 68, 12), (0, 7, 18), (55, 62, 18),
+    ]  # fmt: skip
+    for first, last, n in T.off_windows((25, 55), 80, "part"):
+        for lo in (first, last):
+            held = min(lo + n, 55) - max(lo, 25)
+            assert lo >= 0 and lo + n <= 80 and 1 <= held <= 10
+    assert {n for _, _, n in T.off_windows((25, 55), 80, "part")} == {12, 18, 26}
+    assert T.off_windows((0, 2), 2, "part") == [] and T.off_windows((0, 80), 80, "rest") == []
+    with pytest.raises(ConfigError, match="spot_windows needs"):
+        T.TrainConfig(spot_windows=True)
+    corpus, dictionary = stores
+    cfg = T.TrainConfig.from_dict(
+        {"background": 1, "spot_windows": True, "speed": [1, 1], "frame_drop": 0,
+         "net": {"max_len": 48}}
+    )  # fmt: skip
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        assert len(T.train_view(dictionary, 0, cfg, rng)) in (36, 48)
+        assert len(T.train_view(dictionary, 0, cfg, rng, "rest")) in (12, 18)
+        assert len(T.train_view(dictionary, 0, cfg, rng, "part")) in (12, 18, 26)
+        assert len(T.train_view(corpus, 0, cfg, rng)) in T.SPOT_LENGTHS
+    _, kinds = T.background_examples(
+        corpus, dictionary, {s: i for i, s in enumerate(VOCAB)}, 30, cfg, rng
+    )
+    assert kinds["rest_windows"] == kinds["part_windows"] == 10
+    quick = T.TrainConfig.from_dict({**CFG.to_dict(), "epochs": 1, "spot_windows": True})
+    report = T.fit(corpus, VOCAB, {}, quick, tmp_path, dictionary=dictionary)
+    assert report["config"]["spot_windows"] and T.load_model(tmp_path / "model.pt").background
 
 
 def test_rest_and_part_windows_do_not_show_the_sign(stores: tuple[Store, Store]) -> None:
