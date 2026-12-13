@@ -467,3 +467,17 @@ def test_replay_and_spotter_refuse_what_they_cannot_use(model: T.SignModel, tmp_
     for extra in (["--video", "x.mp4"], ["--camera", "1"]):
         with pytest.raises(SystemExit):
             main(["demo", "--model", "m.pt", "--replay", "s.npz", *extra])
+
+
+def test_recognition_takes_the_signer_as_right_handed_unless_told(model: T.SignModel) -> None:
+    from finsl.cli import build_parser
+
+    left = np.stack([p for _, p in _stream([0], left_dominant=True, sign_frames=SIGN)])
+    span = (15, 15 + SIGN)
+    by_default = model.classify(left, span)
+    assert by_default is not None
+    np.testing.assert_array_equal(by_default, model.classify(left, span, False))
+    # Letting the motion decide mirrors this left-handed sign; the default does not.
+    assert not np.allclose(by_default, model.classify(left, span, None))
+    assert Recogniser(model).hand == "right"
+    assert build_parser().parse_args(["demo", "--model", "m.pt"]).hand == "right"

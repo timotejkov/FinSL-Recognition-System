@@ -82,7 +82,7 @@ class Recogniser:
     """Segments the stream and classifies each sign."""
 
     model: SignModel
-    hand: str = "auto"
+    hand: str = "right"
     min_confidence: float = 0.5
     prior_correction: bool = True
     # A sign needs a detected hand in at least this share of its frames.
@@ -164,7 +164,7 @@ class Spotter:
     at least ``min_confidence`` for a few steps and then stops leading."""
 
     model: SignModel
-    hand: str = "auto"
+    hand: str = "right"
     min_confidence: float = 0.5
     prior_correction: bool = True
     top: int = 3
@@ -477,7 +477,7 @@ class TagRecogniser:
 
     model: SignModel
     tagger: Tagger
-    hand: str = "auto"
+    hand: str = "right"
     min_confidence: float = 0.5
     prior_correction: bool = True
     min_hand_share: float = 0.5

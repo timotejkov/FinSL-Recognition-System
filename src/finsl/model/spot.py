@@ -31,7 +31,7 @@ def window_scores(
     ends: list[int],
     *,
     lengths: tuple[int, ...] | None = None,
-    mirrored: bool | None = None,
+    mirrored: bool | None = False,
     prior_correction: bool = True,
     min_hand_share: float = 0.5,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -161,7 +161,7 @@ def spot(
     min_steps: int = 2,
     stride: int = STRIDE,
     lengths: tuple[int, ...] | None = None,
-    mirrored: bool | None = None,
+    mirrored: bool | None = False,
     prior_correction: bool = True,
 ) -> list[Detection]:
     """The signs found in ``clip`` (stored features at the model frame rate), in order.
@@ -183,7 +183,7 @@ def spot_segments(
     *,
     threshold: float = 0.5,
     begin: float | None = None,
-    mirrored: bool | None = None,
+    mirrored: bool | None = False,
     prior_correction: bool = True,
     min_hand_share: float = 0.5,
 ) -> list[Detection]:
