@@ -103,7 +103,7 @@ def test_twitches_and_hands_held_up_are_not_signs() -> None:
     found = []
     for t, p in stream:
         s = seg.feed(t, p)
-        assert not (seg.signing and len(seg._frames) > 100)  # frames are not hoarded
+        assert len(seg._frames) < 100  # frames of raised hands are not hoarded
         if s is not None:
             found.append(s)
     # The 3 s of raised hands are dropped; the sign after them is still found.
@@ -254,3 +254,14 @@ def test_demo_cli_reports_a_missing_model(tmp_path: Path) -> None:
     from finsl.cli import main
 
     assert main(["demo", "--model", str(tmp_path / "model.pt")]) == 3
+
+
+def test_a_live_segment_gets_the_view_of_a_stored_test_clip(tmp_path: Path) -> None:
+    from finsl.model.train import eval_view, live_view
+
+    _, _, store = _cv_store(tmp_path)
+    for i in (0, len(store.items) - 1):  # the last signer is left-handed
+        item = store.items[i]
+        live = live_view(store.clip(i), tuple(item["span"]), None, max_len=16, min_window=12)
+        assert live is not None
+        np.testing.assert_array_equal(live, eval_view(store, i, max_len=16, min_window=12))

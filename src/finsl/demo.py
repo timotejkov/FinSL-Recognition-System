@@ -84,11 +84,11 @@ class Segmenter:
     min_ms: int = 200  # shorter: a twitch, dropped
     max_ms: int = 5000  # longer: not one sign (hands held up, gesturing), dropped
     context_ms: int = 200  # kept around the sign, as around corpus tokens in a store
-    signing: bool = False
-    _frames: deque[tuple[int, np.ndarray]] = field(default_factory=deque)
-    _start: int | None = None
-    _last: int = 0
-    _too_long: bool = False
+    signing: bool = field(default=False, init=False)  # a sign is in progress
+    _frames: deque[tuple[int, np.ndarray]] = field(default_factory=deque, init=False, repr=False)
+    _start: int | None = field(default=None, init=False)
+    _last: int = field(default=0, init=False)
+    _too_long: bool = field(default=False, init=False)
 
     def feed(self, t_ms: int, points: np.ndarray) -> Segment | None:
         """Add a frame; returns the sign that this frame completes, if any."""

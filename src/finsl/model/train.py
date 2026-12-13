@@ -128,9 +128,9 @@ def _fit_length(clip: np.ndarray, max_len: int) -> np.ndarray:
     return clip[idx]
 
 
-def _window(clip: np.ndarray, lo: int, hi: int, item: dict[str, Any]) -> np.ndarray:
-    """Normalised, right-dominant view of ``clip[lo:hi]`` from that window's frames only."""
-    mirrored = F.mirror_for_hands(item.get("hands"))
+def _window(clip: np.ndarray, lo: int, hi: int, mirrored: bool | None) -> np.ndarray:
+    """Normalised, right-dominant view of ``clip[lo:hi]`` from that window's frames only.
+    ``mirrored`` is as for :func:`features.prepare`."""
     view = F.prepare(clip[lo:hi], mirrored=mirrored)
     if view is None:  # no frame of the window has both shoulders: use the whole clip's
         view = F.prepare(clip[lo:hi], F.shoulder_frame(clip), mirrored)
@@ -154,7 +154,8 @@ def eval_view(store: Store, i: int, max_len: int, min_window: int) -> np.ndarray
     """A clip as seen at test time: its token window."""
     clip = store.clip(i)
     lo, hi = token_window(store.items[i]["span"], len(clip), min_window)
-    return _fit_length(_window(clip, lo, hi, store.items[i]), max_len)
+    mirrored = F.mirror_for_hands(store.items[i].get("hands"))
+    return _fit_length(_window(clip, lo, hi, mirrored), max_len)
 
 
 def live_view(
@@ -163,9 +164,10 @@ def live_view(
     """A segment of live input as the model sees test clips (:func:`eval_view`): ``clip``
     is in stored form (:func:`features.featurise`), ``span`` the frames of the sign in it
     and ``mirrored`` as for :func:`features.prepare`. None without a shoulder reference."""
+    if F.shoulder_frame(clip) is None:
+        return None
     lo, hi = token_window(span, len(clip), min_window)
-    view = F.prepare(clip[lo:hi], F.shoulder_frame(clip), mirrored)
-    return None if view is None else _fit_length(view, max_len)
+    return _fit_length(_window(clip, lo, hi, mirrored), max_len)
 
 
 def train_view(store: Store, i: int, cfg: TrainConfig, rng: np.random.Generator) -> np.ndarray:
@@ -177,7 +179,7 @@ def train_view(store: Store, i: int, cfg: TrainConfig, rng: np.random.Generator)
     j = int(math.floor(cfg.boundary_jitter * (w1 - w0)))
     lo = int(rng.integers(max(0, w0 - j), w0 + j + 1))
     hi = int(rng.integers(max(lo + 1, w1 - j), max(lo + 1, min(len(clip), w1 + j)) + 1))
-    clip = _window(clip, lo, hi, store.items[i])
+    clip = _window(clip, lo, hi, F.mirror_for_hands(store.items[i].get("hands")))
     speed = rng.uniform(*cfg.speed)
     m = max(1, int(round(len(clip) / speed)))
     clip = clip[np.minimum((np.arange(m) * speed).astype(np.int64), len(clip) - 1)]
