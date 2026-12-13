@@ -529,6 +529,7 @@ class TagRecogniser:
     _left: list[list[tuple[str, float]]] | None = field(default=None, init=False, repr=False)
     # The sign last reported with confidence and the frame at which its cut ended.
     _said: tuple[int, int] | None = field(default=None, init=False, repr=False)
+    last_cut: tuple[int, int] | None = field(default=None, init=False, repr=False)
     hint = "make a sign"
     ignored = ""
     keep = 500  # frames kept; a longer cut is classified on its last part
@@ -591,8 +592,16 @@ class TagRecogniser:
         cut = self._cutter.step(probs)
         return self._classify(cut) if cut is not None else None
 
-    def _classify(self, cut: tuple[int, int]) -> list[tuple[str, float]] | None:
-        """Name the frames [first, end) of the stream; None for a cut without hands."""
+    def name(self, first: int, end: int) -> list[tuple[str, float]] | None:
+        """What the classifier makes of the frames [first, end) of the stream taken as one
+        sign, as far as they are still held; None without hands. For the guided test, which
+        knows that the parts cut between two pauses are one sign."""
+        named = self._named((max(first, self._first), end))
+        return None if named is None else named[1]
+
+    def _named(self, cut: tuple[int, int]) -> tuple[Segment, list[tuple[str, float]], int] | None:
+        """The frames [first, end) of the stream with a little context, the best signs for
+        them and the index of the best; None for a cut without hands."""
         lo = max(self._first, cut[0] - self.context)
         hi = min(self._first + len(self._clip), cut[1] + self.context)
         clip = np.stack([self._clip[i - self._first] for i in range(lo, hi)])
@@ -612,19 +621,26 @@ class TagRecogniser:
         if probs is None:
             return None
         order = np.argsort(-probs)[: self.top]
-        result = [(self.model.glosses[i], float(probs[i])) for i in order]
+        return segment, [(self.model.glosses[i], float(probs[i])) for i in order], int(order[0])
+
+    def _classify(self, cut: tuple[int, int]) -> list[tuple[str, float]] | None:
+        """Name a cut of the tagger; None for a cut without hands or a repeat."""
+        named = self._named(cut)
+        if named is None:
+            return None
+        segment, result, best = named
         if self.confident(result):
             # The tagger often cuts one sign in two: the sign just reported, again in the
             # cut that follows without a gap, is not a second sign (spot.repeats).
-            again = self._said is not None and self._said == (int(order[0]), cut[0])
-            self._said = (int(order[0]), cut[1])
+            again = self._said is not None and self._said == (best, cut[0])
+            self._said = (best, cut[1])
             if again:
                 if self._row is not None:  # only the trace tells that a cut was left out
                     self._row["repeat"] = result[0][0]
                 return None
         # Kept for the log with the result it belongs to: a cut that is not reported
         # (no hands, a repeat) must not take the place of the frames of the last sign.
-        self.last_segment = segment
+        self.last_segment, self.last_cut = segment, cut
         return result
 
     def confident(self, result: list[tuple[str, float]]) -> bool:
@@ -757,6 +773,7 @@ def run(
     aspect = 0.0
     # Confident results since the last guided answer, and the time of the newest.
     said: list[list[tuple[str, float]]] = []
+    said_cuts: list[tuple[int, int]] = []  # where the tagger cut them, if it did
     said_at = 0
 
     def answer(attempt: dict[str, Any], verdict: str) -> str:
@@ -804,16 +821,25 @@ def run(
                 if new and sure and guide is not None and guide.current is not None:
                     said.append(new)
                     said_at = t
+                    if isinstance(recogniser, TagRecogniser) and recogniser.last_cut is not None:
+                        said_cuts.append(recogniser.last_cut)
             elif t - result_at > RESULT_SHOWN_MS:
                 result = None
             if said and not recogniser.signing and t - said_at >= ANSWER_PAUSE_MS:
                 # One sign of the programme is one answer, also when it was cut into
                 # several parts: the part the model is most certain of counts.
                 assert guide is not None
-                best = max(said, key=lambda r: r[0][1])
+                whole = None
+                if isinstance(recogniser, TagRecogniser) and len(said_cuts) > 1:
+                    # Guided test only: the parts between two pauses are known to be one
+                    # sign here, so the stretch from the first to the last is named too.
+                    whole = recogniser.name(said_cuts[0][0], said_cuts[-1][1])
+                best = max([*said, *([whole] if whole else [])], key=lambda r: r[0][1])
                 attempt = guide.record(best)
                 attempt["parts"] = len(said)
-                said = []
+                if whole:
+                    attempt["whole"] = whole
+                said, said_cuts = [], []
                 verdict = "right" if attempt["top1"] else f"no: {best[0][0]} {best[0][1]:.0%}"
                 previous = answer(attempt, verdict)
             if log is not None and t - stream_saved >= STREAM_SAVED_MS:
@@ -872,11 +898,11 @@ def run(
             if key in (ord("q"), 27):
                 break
             if key == ord("n") and guide is not None and guide.current is not None:
-                said = []
+                said, said_cuts = [], []
                 previous = answer(guide.skip(), "not recognised")
             if key == ord("u") and guide is not None and guide.attempts:
                 guide.undo()
-                said = []
+                said, said_cuts = [], []
                 previous = "taken back: make this sign again"
                 if log is not None:
                     with open(log / "guide.jsonl", "a", encoding="utf-8") as f:

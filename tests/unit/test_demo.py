@@ -473,5 +473,9 @@ def test_the_tagger_recogniser_reports_a_sign_cut_in_two_once() -> None:
     assert live.last_segment is not None and len(live.last_segment.points) == 10
     assert live.last_segment.points[0, 0, 0] == 0
     assert live.trace(0, live._clip[0], None) == {"t": 0, "repeat": "A", "problem": None}
+    # For the guide, the three parts can be named as one stretch; nothing else changes.
+    assert live.last_cut == (0, 10)
+    whole = live.name(0, 30)
+    assert whole is not None and whole[0] == ("A", 0.6) and live.last_cut == (0, 10)
     # After a gap it is a new sign, and so it is after a cut the classifier was unsure of.
     assert [reported(c) for c in [(35, 45), (45, 55), (55, 65)]] == ["A 0.7", "B 0.4", "A 0.8"]
