@@ -584,7 +584,7 @@ class TagRecogniser:
         clip = np.stack([self._clip[i - self._first] for i in range(lo, hi)])
         s0, s1 = max(cut[0], lo) - lo, cut[1] - lo
         ms = 1000.0 / self.model.fps
-        self.last_segment = Segment(
+        segment = Segment(
             (self._t0 + np.arange(lo, hi) * ms).astype(np.int64),
             clip,
             int(self._t0 + (lo + s0) * ms),
@@ -605,7 +605,12 @@ class TagRecogniser:
             again = self._said is not None and self._said == (int(order[0]), cut[0])
             self._said = (int(order[0]), cut[1])
             if again:
+                if self._row is not None:  # only the trace tells that a cut was left out
+                    self._row["repeat"] = result[0][0]
                 return None
+        # Kept for the log with the result it belongs to: a cut that is not reported
+        # (no hands, a repeat) must not take the place of the frames of the last sign.
+        self.last_segment = segment
         return result
 
     def confident(self, result: list[tuple[str, float]]) -> bool:
@@ -613,7 +618,8 @@ class TagRecogniser:
 
     def trace(self, t_ms: int, points: np.ndarray, problem: str | None) -> dict[str, Any] | None:
         """For ``trace.jsonl``: the tag probabilities (begin, inside, no sign) of the
-        newest tagged frame."""
+        newest tagged frame, and under ``repeat`` a sign that was not reported again
+        because the cut before it was the same sign."""
         return None if self._row is None else {**self._row, "problem": problem}
 
 

@@ -453,6 +453,12 @@ def test_the_tagger_recogniser_reports_a_sign_cut_in_two_once() -> None:
 
     # Three cuts that touch are one sign, reported when its first part ends (so with that
     # part's probability, where spot_segments gives the best part's).
+    live._row = {"t": 0}
     assert [reported(c) for c in [(0, 10), (10, 20), (20, 30)]] == ["A 0.6", None, None]
+    # The frames kept for the log are those of the reported part, and the trace row of the
+    # frame names what was left out.
+    assert live.last_segment is not None and len(live.last_segment.points) == 10
+    assert live.last_segment.points[0, 0, 0] == 0
+    assert live.trace(0, live._clip[0], None) == {"t": 0, "repeat": "A", "problem": None}
     # After a gap it is a new sign, and so it is after a cut the classifier was unsure of.
     assert [reported(c) for c in [(35, 45), (45, 55), (55, 65)]] == ["A 0.7", "B 0.4", "A 0.8"]
