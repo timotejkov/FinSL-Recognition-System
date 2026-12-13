@@ -81,6 +81,7 @@ def _cv_row(n: int, pretrained: bool, folds: list[float], **kw: object) -> dict[
     return {
         "vocabulary_size": n,
         "pretrained": pretrained,
+        "top5": sum(folds) / len(folds),
         "top5_folds": folds,
         "seeds": 3,
         "complete": True,
@@ -124,7 +125,7 @@ def test_transfer_n_is_the_largest_size_with_every_smaller_size_passing(tmp_path
         _cv_row(30, True, [0.95]),  # one fold only
         _cv_row(30, True, [0.95] * 5, seeds=1),
         _cv_row(30, True, [0.95] * 5, complete=False),
-        {"vocabulary_size": 30, "pretrained": True, "top5_folds": [0.95] * 5},
+        {"vocabulary_size": 30, "pretrained": True, "top5": 0.95, "top5_folds": [0.95] * 5},
     ],
 )
 def test_transfer_is_blocked_on_incomplete_experiments(tmp_path: Path, row: dict) -> None:

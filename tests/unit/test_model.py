@@ -564,6 +564,7 @@ def test_transfer_check_reads_cv_results(tmp_path: Path) -> None:
                 "arm": "a",
                 "vocabulary_size": 30,
                 "pretrained": True,
+                "top5": 0.95,
                 "top5_folds": [0.95] * 5,
                 "seeds": 3,
                 "complete": True,
@@ -572,6 +573,7 @@ def test_transfer_check_reads_cv_results(tmp_path: Path) -> None:
                 "arm": "b",
                 "vocabulary_size": 30,
                 "pretrained": False,
+                "top5": 0.85,
                 "top5_folds": [0.85] * 5,
                 "seeds": 3,
                 "complete": True,
@@ -616,36 +618,50 @@ def test_training_does_not_depend_on_worker_processes(tmp_path: Path) -> None:
         assert torch.allclose(states[0][k].float(), states[1][k].float(), atol=1e-5), k
 
 
-def test_summary_is_class_balanced_and_reports_the_frequency_baseline(tmp_path: Path) -> None:
-    """Sign 0 has nine tokens per fold, signs 1-5 one each. A model that always answers
-    sign 0 first and ranks signs 1-4 next is right on 13 of 14 test tokens, but fails
-    sign 5 entirely: one sign in six."""
+def test_summary_weighs_every_sign_equally_across_folds(tmp_path: Path) -> None:
+    """Sign 0 has nine tokens in each of the five folds and is always right; sign 1 has one
+    token in every fold and is always right; sign 2 has a single token, in fold 4, and is
+    never in the top 5. Token-weighted, 50 of 51 tokens are right. Class-balanced, two
+    signs of three are. Averaging per fold first would give 0.93 (four folds at 1.0, fold 4
+    at 2/3) and overstate the balanced rate."""
     from finsl.model.store import Store
     from finsl.model.train import _digest, summarise
 
-    vocab = [f"signbank:{i}" for i in range(6)]
-    labels = [0] * 9 + [1, 2, 3, 4, 5]
-    items = [{"label": vocab[c], "signer_id": f"s{f}", "fold": f} for f in range(5) for c in labels]
+    vocab = [f"signbank:{i}" for i in range(8)]
+    fold_labels = {f: [0] * 9 + [1] for f in range(5)}
+    fold_labels[4].append(2)
+    items = [
+        {"label": vocab[c], "signer_id": f"s{f}", "fold": f}
+        for f in range(5)
+        for c in fold_labels[f]
+    ]
     root = tmp_path / "store"
     root.mkdir()
     (root / "store.json").write_text("{}")
     store = Store(root, {"items": len(items)}, items, np.zeros((0, F.N_POINTS, 2), np.float16))
-    probs = np.tile(np.array([0.5, 0.2, 0.1, 0.1, 0.08, 0.02], np.float32), (len(labels), 1))
-    y = np.array(labels)
+    # Sign 2 ranked last of eight, below five other signs.
+    scores = np.array([0.4, 0.3, 0.01, 0.1, 0.08, 0.05, 0.04, 0.02], np.float32)
     fingerprint = {"vocabulary_sha256": _digest(vocab), "corpus_store_sha256": _sha(root)}
+    offset = 0
     for f in range(5):
+        y = np.array(fold_labels[f])
         d = tmp_path / "cv" / "runs" / f"scratch-seed0-fold{f}"
         d.mkdir(parents=True)
         run = {"arm": "scratch", "pretrained": False, "seed": 0, "fold": f}
         (d / "run.json").write_text(json.dumps({**run, "fingerprint": fingerprint}))
-        idx = np.arange(f * len(labels), (f + 1) * len(labels))
-        np.savez(d / "probs.npz", probs=probs, labels=y, items=idx)
-    doc = summarise(store, vocab, tmp_path / "cv", seeds=[0], min_size=6)
+        idx = np.arange(offset, offset + len(y))
+        offset += len(y)
+        np.savez(d / "probs.npz", probs=np.tile(scores, (len(y), 1)), labels=y, items=idx)
+    doc = summarise(store, vocab, tmp_path / "cv", seeds=[0], min_size=8)
     (row,) = doc["runs"]
-    assert row["top5_micro_folds"] == [round(13 / 14, 4)] * 5
-    assert row["top5_folds"] == [round(5 / 6, 4)] * 5
-    # Guessing the five most frequent training signs scores the same 13 of 14 tokens.
-    assert row["top5_prior_micro_folds"] == [round(13 / 14, 4)] * 5
+    assert row["signs_tested"] == 3
+    assert row["top5"] == round(2 / 3, 4)
+    assert row["top5_micro"] == round(50 / 51, 4)
+    assert row["fold_ids"] == [0, 1, 2, 3, 4]
+    assert row["top5_folds"] == [1.0, 1.0, 1.0, 1.0, round(2 / 3, 4)]
+    # Signs 0 and 1 are the most frequent in training; ties among the rest go to the
+    # higher-ranked sign, so the guess includes sign 2 and covers every test token.
+    assert row["top5_prior_micro"] == 1.0
     assert row["complete"]
 
 
@@ -658,28 +674,35 @@ def _sha(root: Path) -> str:
 def test_transfer_check_reports_the_paired_effect_of_pretraining(tmp_path: Path) -> None:
     from finsl.phase0.checks import check_transfer
 
-    def row(pretrained: bool, folds: list[float]) -> dict[str, Any]:
+    def row(pretrained: bool, folds: list[float], ids: list[int]) -> dict[str, Any]:
         return {
             "arm": "pretrained" if pretrained else "scratch",
             "vocabulary_size": 30,
             "pretrained": pretrained,
+            "top5": sum(folds) / len(folds),
+            "fold_ids": ids,
             "top5_folds": folds,
             "seeds": 3,
             "complete": True,
         }
 
+    # The pretrained row lists its folds in another order; pairs are matched by fold ID.
     doc = {
         "schema": "finsl.cv-results/2",
-        "runs": [row(True, [0.92, 0.95, 0.9, 0.88, 0.97]), row(False, [0.9, 0.9, 0.9, 0.9, 0.9])],
+        "runs": [
+            row(True, [0.97, 0.88, 0.9, 0.95, 0.92], [4, 3, 2, 1, 0]),
+            row(False, [0.9, 0.9, 0.9, 0.9, 0.9], [0, 1, 2, 3, 4]),
+        ],
     }
     p = tmp_path / "cv.json"
     p.write_text(json.dumps(doc))
     (effect,) = check_transfer(p, 0.9, 30).metrics["pretraining_effect"]
     assert effect["vocabulary_size"] == 30
-    assert effect["top5_difference_mean"] == pytest.approx(0.024)
-    assert effect["top5_difference_min"] == pytest.approx(-0.02)
+    assert effect["top5_difference"] == pytest.approx(0.024)
+    assert effect["fold_difference_min"] == pytest.approx(-0.02)
+    assert effect["fold_difference_max"] == pytest.approx(0.07)
     assert effect["folds_improved"] == 3
-    doc["runs"].append(row(True, [0.9] * 5))
+    doc["runs"].append(row(True, [0.9] * 5, [0, 1, 2, 3, 4]))
     p.write_text(json.dumps(doc))
     with pytest.raises(DataFormatError, match="two complete rows"):
         check_transfer(p, 0.9, 30)

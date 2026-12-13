@@ -651,17 +651,17 @@ def summarise(
             per_fold[int(it["fold"]), lab[it["label"]]] += 1
     tokens_train = (per_fold.sum(0)[None, :] - per_fold).mean(0)
 
-    # Top-5 of the most frequent training signs, ignoring the clip: what class frequency
-    # alone scores under token-weighted (micro) averaging. Under the class-balanced (macro)
-    # average that decides, the same guess scores exactly 5 / N.
-    prior_micro: dict[int, list[float]] = {n: [] for n in sizes}
+    # Frequency baseline: every token of a fold answered with the five signs most frequent
+    # in that fold's training data, pooled over the folds. Under the class-balanced average
+    # the same guess scores 5 / N, so only the token-weighted value is informative.
+    prior_hits = np.zeros(len(sizes))
+    prior_total = np.zeros(len(sizes))
     for f in folds:
         train_counts = per_fold.sum(0) - per_fold[f]
-        for n in sizes:
-            test_n = per_fold[f, :n]
-            if test_n.sum():
-                top = np.argsort(-train_counts[:n], kind="stable")[:5]
-                prior_micro[n].append(float(test_n[top].sum()) / float(test_n.sum()))
+        for j, n in enumerate(sizes):
+            top = np.argsort(-train_counts[:n], kind="stable")[:5]
+            prior_hits[j] += per_fold[f, top].sum()
+            prior_total[j] += per_fold[f, :n].sum()
 
     runs_out: list[dict[str, Any]] = []
     detail: dict[str, Any] = {}
@@ -670,58 +670,77 @@ def summarise(
         missing = [f"seed{s}-fold{f}" for s in seeds for f in folds if (arm, s, f) not in loaded]
         ignored = sorted({k[1] for k in loaded if k[0] == arm} - set(seeds))
         complete = not missing
-        # Per vocabulary size and metric: one value per fold, the mean over seeds.
-        metrics = ("top5", "top1", "top5_micro", "top1_micro")
-        per_size: dict[int, dict[str, list[float]]] = {n: {k: [] for k in metrics} for n in sizes}
+        arm_seeds = sorted({k[1] for k in loaded if k[0] == arm and k[1] in seeds})
+        # Hits and test tokens per (vocabulary size, seed, k, sign), pooled over the folds,
+        # so that every sign weighs the same however many folds its signers fall in.
+        hits_pool = np.zeros((len(sizes), len(arm_seeds), 2, n_vocab))
+        count_pool = np.zeros((len(sizes), len(arm_seeds), n_vocab))
+        # Class-balanced top-k per fold (mean over seeds), only to show the spread.
+        fold_vals: dict[int, dict[int, list[float]]] = {n: {1: [], 5: []} for n in sizes}
+        fold_ids: dict[int, list[int]] = {n: [] for n in sizes}
         per_signer: dict[str, list[float]] = {}
         sign_hits = np.zeros(n_vocab)
         sign_count = np.zeros(n_vocab)
         eces = []
         for f in folds:
-            fold_vals: dict[int, dict[str, list[float]]] = {
-                n: {k: [] for k in metrics} for n in sizes
-            }
-            for s in seeds:
+            per_seed: dict[int, dict[int, list[float]]] = {n: {1: [], 5: []} for n in sizes}
+            for si, s in enumerate(arm_seeds):
                 r = loaded.get((arm, s, f))
                 if r is None:
                     continue
                 probs, y = r["probs"], r["labels"]
                 eces.append(_ece(probs, y))
-                for n in sizes:
+                for j, n in enumerate(sizes):
                     m = y < n
                     if not m.any():
                         continue
                     hits = topk_hits(probs[m][:, :n], y[m])
-                    for k in (1, 5):
-                        fold_vals[n][f"top{k}_micro"].append(float(hits[k].mean()))
-                        fold_vals[n][f"top{k}"].append(_class_mean(hits[k], y[m]))
+                    for ki, k in enumerate((1, 5)):
+                        np.add.at(hits_pool[j, si, ki], y[m], hits[k].astype(float))
+                        per_seed[n][k].append(_class_mean(hits[k], y[m]))
+                    np.add.at(count_pool[j, si], y[m], 1)
                 full = topk_hits(probs, y)
                 for i, h in zip(r["items"], full[5], strict=True):
                     per_signer.setdefault(items[int(i)]["signer_id"], []).append(float(h))
                 np.add.at(sign_hits, y, full[5].astype(float))
                 np.add.at(sign_count, y, 1)
             for n in sizes:
-                if fold_vals[n]["top5"]:
-                    for name in metrics:
-                        per_size[n][name].append(float(np.mean(fold_vals[n][name])))
-        for n in sizes:
-            vals = per_size[n]
-            if vals["top5"]:
-                runs_out.append(
-                    {
-                        "arm": arm,
-                        "vocabulary_size": n,
-                        "pretrained": pretrained,
-                        "tokens_per_sign_min": round(float(np.min(tokens_train[:n])), 1),
-                        "top5_folds": [round(x, 4) for x in vals["top5"]],
-                        "top1_folds": [round(x, 4) for x in vals["top1"]],
-                        "top5_micro_folds": [round(x, 4) for x in vals["top5_micro"]],
-                        "top1_micro_folds": [round(x, 4) for x in vals["top1_micro"]],
-                        "top5_prior_micro_folds": [round(x, 4) for x in prior_micro[n]],
-                        "seeds": len(seeds),
-                        "complete": complete and len(vals["top5"]) == N_FOLDS,
-                    }
-                )
+                if per_seed[n][5]:
+                    fold_ids[n].append(f)
+                    for k in (1, 5):
+                        fold_vals[n][k].append(float(np.mean(per_seed[n][k])))
+        for j, n in enumerate(sizes):
+            if not fold_ids[n]:
+                continue
+            cnt = count_pool[j]  # (seeds, signs)
+            seen = cnt.sum(0) > 0
+            rate = {
+                k: hits_pool[j, :, ki][:, seen] / np.maximum(cnt[:, seen], 1)
+                for ki, k in enumerate((1, 5))
+            }
+            micro = {
+                k: hits_pool[j, :, ki].sum(1) / np.maximum(cnt.sum(1), 1)
+                for ki, k in enumerate((1, 5))
+            }
+            runs_out.append(
+                {
+                    "arm": arm,
+                    "vocabulary_size": n,
+                    "pretrained": pretrained,
+                    "tokens_per_sign_min": round(float(np.min(tokens_train[:n])), 1),
+                    "signs_tested": int(seen.sum()),
+                    "top5": round(float(rate[5].mean(1).mean()), 4),
+                    "top1": round(float(rate[1].mean(1).mean()), 4),
+                    "top5_micro": round(float(micro[5].mean()), 4),
+                    "top1_micro": round(float(micro[1].mean()), 4),
+                    "top5_prior_micro": round(float(prior_hits[j] / max(prior_total[j], 1)), 4),
+                    "fold_ids": fold_ids[n],
+                    "top5_folds": [round(x, 4) for x in fold_vals[n][5]],
+                    "top1_folds": [round(x, 4) for x in fold_vals[n][1]],
+                    "seeds": len(seeds),
+                    "complete": complete and len(fold_ids[n]) == N_FOLDS,
+                }
+            )
         by_tokens = []
         for lo, hi in TOKEN_BINS:
             m = (
@@ -760,10 +779,14 @@ def summarise(
             "vocabulary": "first N candidates of the audit ranking; N in steps of "
             f"{step}; tested with the vocabulary restriction of FR-ISR-04",
             "evaluation_span": "annotated token span",
-            "fold_value": "mean over seeds; top5/top1: share of a sign's test tokens with the "
-            "true sign in the top k, averaged over the signs (class-balanced, as the live test "
-            "set is); *_micro: share of all test tokens; top5_prior_micro: the five most "
-            "frequent training signs guessed for every token",
+            "top5": "class-balanced: each sign's share of test tokens with the true sign in "
+            "the top 5, pooled over all folds, averaged over the signs, then over seeds; the "
+            "live test set signs every sign equally often",
+            "top5_micro": "share of all test tokens, pooled over folds, mean over seeds",
+            "top5_prior_micro": "token-weighted top-5 of guessing the five most frequent "
+            "training signs for every token",
+            "top5_folds": "class-balanced top-5 within each fold (mean over seeds), for spread",
+            "by_tokens_per_sign": "top-5 over the whole trained vocabulary, not restricted to N",
             "tokens_per_sign": "corpus tokens of the sign outside the test fold, mean over folds",
         },
         "vocabulary": vocabulary,
