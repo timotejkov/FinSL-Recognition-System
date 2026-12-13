@@ -15,10 +15,8 @@ SCHEMA_FILES = {
     "finsl.manifest/1": "manifest.schema.json",
     "finsl.audit/1": "audit.schema.json",
     "finsl.check/1": "check.schema.json",
-    "finsl.gate/1": "gate.schema.json",
     "finsl.extract/1": "extract.schema.json",
     "finsl.dictionary-entry/1": "dictionary_entry.schema.json",
-    "finsl.waiver/1": "waiver.schema.json",
 }
 
 

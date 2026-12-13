@@ -1,15 +1,13 @@
 name: Release
 
 # Builds and publishes on a version tag (vX.Y.Z). Publishing to PyPI uses trusted
-# publishing and is enabled once the project is registered there; the container image is
-# pushed to GitHub Container Registry.
+# publishing and is enabled once the project is registered there.
 on:
   push:
     tags: ["v*.*.*"]
 
 permissions:
   contents: write
-  packages: write
   id-token: write
 
 jobs:
@@ -27,13 +25,3 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: true
-          tags: ghcr.io/${{ github.repository_owner }}/finsl:${{ github.ref_name }}

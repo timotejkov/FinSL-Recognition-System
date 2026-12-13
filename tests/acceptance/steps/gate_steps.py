@@ -1,46 +1,21 @@
-"""Steps for the M0 gate: aggregation on crafted reports, and evidence on the real data root."""
+"""Steps that verify the M0 evidence on the real data root."""
 
 from __future__ import annotations
 
-import json
 import subprocess
 from datetime import date, datetime
 from pathlib import Path
 
-from pytest_bdd import given, parsers, then, when
+from pytest_bdd import given, parsers, then
 
-from ..finsl_cli import CHECK_NAMES, EXIT_MISSING_INPUT, report_path
+from ..finsl_cli import CHECK_NAMES, report_path
 from ..builders import sha256_file
 from .audit_steps import run_audit
-from .common import load_json, validate, validate_package
+from .common import load_json
 from .import_steps import manifest_rows
 
 
 REPO = Path(__file__).resolve().parents[3]
-
-
-def write_report(ctx: dict, check: str, status: str, candidates: int | None = None) -> None:
-    body = {
-        "schema": "finsl.check/1",
-        "check": check,
-        "status": status,
-        "decision": "proceed" if status == "pass" else f"synthetic {status} for {check}",
-        "pending_on": "synthetic pending input" if status == "blocked" else None,
-        "metrics": {} if candidates is None else {"candidate_signs": candidates},
-        "thresholds": {},
-        "inputs": {},
-        "code_version": "test",
-        "generated_at": "2026-01-01T00:00:00Z",
-    }
-    validate("check", body)
-    validate_package("check", body)
-    path = report_path(ctx["reports"], check)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(body), encoding="utf-8")
-
-
-def gate(ctx: dict) -> dict:
-    return load_json(ctx["gate_path"])
 
 
 def parse_when(value: object, what: str = "date") -> datetime:
@@ -51,97 +26,6 @@ def parse_when(value: object, what: str = "date") -> datetime:
     except ValueError:
         d = datetime.combine(date.fromisoformat(text[:10]), datetime.min.time())
     return d.replace(tzinfo=None)
-
-
-# --------------------------------------------------------------------------- aggregation
-
-
-@given(parsers.parse('check reports in which every check has status "pass" and {n:d} candidate signs'))
-def all_checks_pass(ctx: dict, n: int) -> None:
-    ctx["candidates"] = n
-    for check in CHECK_NAMES:
-        write_report(ctx, check, "pass", n if check == "data-audit" else None)
-
-
-@given(parsers.parse('the "{check}" check has status "{status}"'))
-def check_has_status(ctx: dict, check: str, status: str) -> None:
-    write_report(ctx, check, status, ctx["candidates"] if check == "data-audit" else None)
-
-
-@given(parsers.parse('the "{check}" report is missing'))
-def report_missing(ctx: dict, check: str) -> None:
-    report_path(ctx["reports"], check).unlink()
-
-
-@given(parsers.parse('a recorded waiver for the "{check}" check while it is blocked'))
-def waiver_for(ctx: dict, check: str) -> None:
-    path = ctx["tmp"] / f"waiver-{check}.json"
-    path.write_text(
-        json.dumps(
-            {
-                "schema": "finsl.waiver/1",
-                "gate": "m0",
-                "check": check,
-                "pending_on": "synthetic pending input",
-                "decided_by": "maintainer",
-                "decided_at": "2026-01-01",
-                "reason": "synthetic interim evidence",
-                "follow_up": "synthetic follow-up",
-            }
-        ),
-        encoding="utf-8",
-    )
-    ctx.setdefault("waivers", []).append(path)
-
-
-@when("I evaluate the M0 gate")
-def evaluate_gate(ctx: dict, finsl) -> None:
-    ctx["gate_path"] = ctx["tmp"] / "gate.json"
-    result = finsl.gate(ctx["reports"], ctx["gate_path"], ctx.get("waivers"))
-    ctx["results"].append(result)
-    assert ctx["gate_path"].exists(), result.describe()
-
-
-@then("the gate matches the gate contract")
-def gate_contract(ctx: dict) -> None:
-    validate("gate", gate(ctx))
-
-
-@then(parsers.re(r'the gate status is "(?P<status>pass|fail|blocked)"'))
-def gate_status(ctx: dict, status: str) -> None:
-    g = gate(ctx)
-    assert g["status"] == status, g
-
-
-@then('the gate status is not "pass"')
-def gate_status_not(ctx: dict) -> None:
-    assert gate(ctx)["status"] != "pass"
-    assert ctx["results"][-1].code != 0
-
-
-@then(parsers.parse('the gate reports the "{check}" check as "{status}"'))
-def gate_reports_check(ctx: dict, check: str, status: str) -> None:
-    assert gate(ctx)["checks"].get(check) == status, gate(ctx)
-
-
-@then(parsers.parse('the gate lists the waiver for the "{check}" check'))
-def gate_lists_waiver(ctx: dict, check: str) -> None:
-    assert [w["check"] for w in gate(ctx).get("waived", [])] == [check], gate(ctx)
-
-
-@then(parsers.parse('the gate lists the waiver for the "{check}" check as not applied'))
-def gate_lists_unapplied(ctx: dict, check: str) -> None:
-    assert [w["check"] for w in gate(ctx).get("unapplied_waivers", [])] == [check], gate(ctx)
-
-
-@then(parsers.parse("the gate reports {n:d} candidate signs"))
-def gate_candidates(ctx: dict, n: int) -> None:
-    assert gate(ctx)["candidate_signs"] == n
-
-
-@then(parsers.parse("the gate reports at least {n:d} candidate signs"))
-def gate_candidates_at_least(ctx: dict, n: int) -> None:
-    assert (gate(ctx)["candidate_signs"] or 0) >= n, gate(ctx)
 
 
 # --------------------------------------------------------------------------- real data root
@@ -156,11 +40,6 @@ def m0_data_root(ctx: dict, gate_root: Path) -> None:
         evidence=gate_root / "evidence",
         cache=gate_root / "cache",
     )
-
-
-@when("I evaluate the M0 gate from the stored check reports")
-def evaluate_stored_gate(ctx: dict, finsl) -> None:
-    evaluate_gate(ctx, finsl)
 
 
 def manifest_digest(report: dict, reports: Path, depth: int = 0) -> str | None:
@@ -266,9 +145,3 @@ def nothing_tracked(ctx: dict) -> None:
     files = subprocess.run(["git", "-C", str(REPO), "ls-files"], capture_output=True, text=True, check=True).stdout.split()
     bad = [f for f in files if f.endswith((".npz", "manifest.jsonl", ".parquet")) and "tests/acceptance" not in f]
     assert not bad, bad
-
-
-@then("the evidence records the date the Suvi and S-pot request was sent")
-def request_sent(ctx: dict) -> None:
-    access = load_json(ctx["evidence"] / "access.json")
-    parse_when(access.get("suvi_spot_request_sent"), "date the Suvi and S-pot request was sent")

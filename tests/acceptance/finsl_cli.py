@@ -30,8 +30,6 @@ CHECK_NAMES = (
     "test-signers",
 )
 
-# Checks that decide the M0 gate. "transfer" decides M1 and "test-signers" M2.
-M0_GATING_CHECKS = ("data-audit", "landmark-quality", "hardware-benchmark", "landmark-compat")
 
 # Keyword arguments of Finsl.check() mapped to CLI flags.
 CHECK_INPUT_FLAGS = {
@@ -135,7 +133,7 @@ class Finsl:
             args += ["--min-signers", str(min_signers)]
         return self.run(*args)
 
-    # Phase 0 checks (PRD 9.3) and the M0 gate (PRD 12)
+    # Phase 0 checks (PRD 9.3)
     def check(self, name: str, out: Path, **inputs: Any) -> Result:
         if name not in CHECK_NAMES:
             raise ValueError(f"unknown check {name!r}")
@@ -145,12 +143,6 @@ class Finsl:
                 continue
             args += [CHECK_INPUT_FLAGS[key], str(value)]
         return self.run(*args)
-
-    def gate(self, reports: Path, out: Path, waivers: list[Path] | None = None) -> Result:
-        extra: list[object] = []
-        for w in waivers or []:
-            extra += ["--waiver", w]
-        return self.run("gate", "m0", "--reports", reports, "--out", out, *extra)
 
 
 def report_path(reports: Path, check: str) -> Path:

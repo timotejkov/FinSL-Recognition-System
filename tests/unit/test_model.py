@@ -16,8 +16,7 @@ from finsl.landmarks.cache import cache_key, entry_path
 from finsl.landmarks.format import LandmarkSequence
 from finsl.model import features as F
 from finsl.model.store import (
-    build_corpus_store,
-    build_dictionary_store,
+    build_cache_store,
     build_gislr_store,
     estimate_gislr_aspect,
     gislr_frames,
@@ -113,16 +112,14 @@ def test_normalise_needs_shoulders() -> None:
     assert F.normalise(pts) is None
 
 
-def test_missing_points_stay_nan_and_presence_reports_them() -> None:
+def test_missing_points_stay_nan() -> None:
     rng = np.random.default_rng(0)
     parts = _signer_frames(8, 0, rng)
     parts["left_hand"][3:5] = np.nan
     feats = F.featurise(_raw(parts), FPS, 1.0)
     assert feats is not None
-    pres = F.presence(feats)
-    li = F.PRESENCE_PARTS.index("left_hand")
-    assert not pres[3, li] and not pres[4, li] and pres[2, li]
-    assert np.isnan(feats[3, F.SLICES["left_hand"]]).all()
+    assert np.isnan(feats[3:5, F.SLICES["left_hand"]]).all()
+    assert np.isfinite(feats[2, F.SLICES["left_hand"]]).all()
 
 
 def test_resample_uses_timestamps_and_never_invents_frames() -> None:
@@ -267,10 +264,11 @@ def test_corpus_store_holds_annotated_spans_with_context(tmp_path: Path) -> None
     rows, cache = _corpus(tmp_path, signers=2, reps=1)
     rows.append(dict(rows[0], clip_id="cfinsl-p1:x", category="pointing"))
     rows.append(dict(rows[0], clip_id="cfinsl-p1:y", video_sha256="f" * 64))
-    meta = build_corpus_store(
+    meta = build_cache_store(
         rows,
         cache,
         tmp_path / "store",
+        kind="corpus",
         fps=FPS,
         context_ms=200,
         backend_meta=BACKEND,
@@ -291,10 +289,11 @@ def test_corpus_store_holds_annotated_spans_with_context(tmp_path: Path) -> None
 def test_store_with_image_side_hand_labels_is_refused(tmp_path: Path) -> None:
     rows, cache = _corpus(tmp_path, signers=1, reps=1, swap_hands=True)
     with pytest.raises(DataFormatError, match="image side"):
-        build_corpus_store(
+        build_cache_store(
             rows,
             cache,
             tmp_path / "store",
+            kind="corpus",
             fps=FPS,
             context_ms=200,
             backend_meta=BACKEND,
@@ -310,10 +309,12 @@ def test_dictionary_store_takes_only_dictionary_clips(tmp_path: Path) -> None:
         dict(r, clip_id=f"signbank:{k}", source="signbank", fold=None, category=None, end_ms=None)
         for k, r in enumerate(rows[:2])
     ]
-    meta = build_dictionary_store(
+    meta = build_cache_store(
         rows + dict_rows,
         cache,
         tmp_path / "dict",
+        kind="dictionary",
+        context_ms=0,
         fps=FPS,
         backend_meta=BACKEND,
         manifest_sha256="0" * 64,
@@ -424,10 +425,11 @@ def test_cross_validation_end_to_end(tmp_path: Path) -> None:
     from finsl.model.train import TrainConfig, cross_validate, pretrain, summarise
 
     rows, cache = _corpus(tmp_path)
-    build_corpus_store(
+    build_cache_store(
         rows,
         cache,
         tmp_path / "store",
+        kind="corpus",
         fps=FPS,
         context_ms=200,
         backend_meta=BACKEND,
@@ -491,13 +493,21 @@ def test_dictionary_clips_of_test_signers_are_not_trained_on(tmp_path: Path) -> 
     dict_rows = [
         dict(r, clip_id=f"signbank:{k}", source="signbank", fold=None) for k, r in enumerate(rows)
     ]
-    build_dictionary_store(
-        dict_rows, cache, tmp_path / "dict", fps=FPS, backend_meta=BACKEND, manifest_sha256="0"
+    build_cache_store(
+        dict_rows,
+        cache,
+        tmp_path / "dict",
+        kind="dictionary",
+        context_ms=0,
+        fps=FPS,
+        backend_meta=BACKEND,
+        manifest_sha256="0",
     )
-    build_corpus_store(
+    build_cache_store(
         rows,
         cache,
         tmp_path / "store",
+        kind="corpus",
         fps=FPS,
         context_ms=200,
         backend_meta=BACKEND,
@@ -517,10 +527,11 @@ def test_train_view_handles_one_frame_spans(tmp_path: Path) -> None:
     rows, cache = _corpus(tmp_path, signers=1, reps=1)
     for r in rows:
         r["end_ms"] = r["start_ms"] + 20
-    build_corpus_store(
+    build_cache_store(
         rows,
         cache,
         tmp_path / "store",
+        kind="corpus",
         fps=FPS,
         context_ms=0,
         backend_meta=BACKEND,
@@ -592,10 +603,11 @@ def test_training_does_not_depend_on_worker_processes(tmp_path: Path) -> None:
     from finsl.model.train import Example, TrainConfig, train_model
 
     rows, cache = _corpus(tmp_path, signers=2, reps=2)
-    build_corpus_store(
+    build_cache_store(
         rows,
         cache,
         tmp_path / "store",
+        kind="corpus",
         fps=FPS,
         context_ms=200,
         backend_meta=BACKEND,

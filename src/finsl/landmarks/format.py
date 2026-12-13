@@ -74,20 +74,6 @@ class LandmarkSequence:
             meta=dict(meta or {}),
         )
 
-    def slice_ms(self, start_ms: int, end_ms: int | None) -> LandmarkSequence:
-        """Frames with ``start_ms <= t < end_ms`` (to the end when ``end_ms`` is None)."""
-        lo = int(np.searchsorted(self.t_ms, start_ms, side="left"))
-        hi = (
-            self.n_frames
-            if end_ms is None
-            else int(np.searchsorted(self.t_ms, end_ms, side="left"))
-        )
-        return LandmarkSequence(
-            t_ms=self.t_ms[lo:hi],
-            parts={k: v[lo:hi] for k, v in self.parts.items()},
-            meta=self.meta,
-        )
-
     def save(self, npz_path: Path) -> None:
         import io
 

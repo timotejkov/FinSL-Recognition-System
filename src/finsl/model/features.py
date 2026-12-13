@@ -268,8 +268,3 @@ def featurise(raw: RawFrames, fps: float, aspect: float) -> np.ndarray | None:
     if shoulder_frame(pts) is None:
         return None
     return pts
-
-
-def presence(points: np.ndarray) -> np.ndarray:
-    """(T, len(PRESENCE_PARTS)) bool: part detected in the frame (its first point is finite)."""
-    return np.stack([np.isfinite(points[:, SLICES[p].start, 0]) for p in PRESENCE_PARTS], axis=1)

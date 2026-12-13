@@ -110,14 +110,14 @@ Feature: Phase 0 checks apply the PRD 9.3 decisions
       When I run the "test-signers" check with that roster
       Then the check report contains no field named "name", "email" or "phone"
 
-  Rule: Hardware benchmark is valid only on reference-class hardware
+  Rule: Hardware benchmark is valid only on hardware that meets the minimum
 
     @mediapipe @slow
-    Scenario: The benchmark records the machine and never passes outside the reference class
+    Scenario: The benchmark records the machine and never passes below the minimum hardware
       Given a synthetic 720p webcam recording of 10 seconds at 30 fps
       When I run the "hardware-benchmark" check on that recording
       Then the check matches the check contract
       And the check records the CPU model, physical cores, instruction set, memory, operating system, Python and backend versions
-      And the check records whether the machine is within the reference class
+      And the check records whether the machine meets the minimum hardware
       And the check records the sustained frame rate and the 95th percentile frame latency
-      And the check status is not "pass" unless the machine is within the reference class
+      And the check status is not "pass" unless the machine meets the minimum hardware

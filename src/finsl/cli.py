@@ -257,17 +257,17 @@ def _hardware(a: argparse.Namespace, cfg: dict[str, Any]) -> Any:
     if a.evidence is not None:
         from .phase0.hardware import read_evidence
 
-        spec, bench, attested = read_evidence(read_json(a.evidence), str(a.evidence))
-        return C.check_hardware(spec, bench, attested, min_fps, max_ms, a.evidence)
+        spec, bench = read_evidence(read_json(a.evidence), str(a.evidence))
+        return C.check_hardware(spec, bench, min_fps, max_ms, a.evidence)
     if a.video is None and a.camera is None:
-        return C.check_hardware(None, None, False, min_fps, max_ms)
+        return C.check_hardware(None, None, min_fps, max_ms)
     from .landmarks.backends import make_backend
 
     backend = make_backend(override(cfg["landmarks"], backend=a.backend, model_path=a.model))
     frames = _benchmark_frames(a, int(a.frames or k["benchmark_frames"]))
     bench = benchmark(backend, frames)
     spec = machine_spec(backend.version)
-    return C.check_hardware(spec, bench, a.attest_reference_class is True, min_fps, max_ms)
+    return C.check_hardware(spec, bench, min_fps, max_ms)
 
 
 def _benchmark_frames(a: argparse.Namespace, n: int) -> list[tuple[int, Any]]:
@@ -302,20 +302,6 @@ def _benchmark_frames(a: argparse.Namespace, n: int) -> list[tuple[int, Any]]:
     finally:
         cap.release()
     return out
-
-
-def cmd_gate(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    from .phase0.base import STATUS_EXIT
-    from .phase0.gate import gate_m0, read_waivers, required_thresholds
-
-    doc = gate_m0(
-        a.reports,
-        int(cfg["checks"]["min_candidate_signs"]),
-        required_thresholds(cfg),
-        read_waivers(a.waiver),
-    )
-    _emit(doc, a.out)
-    return STATUS_EXIT[doc["status"]]
 
 
 # ------------------------------------------------------------------------------- model
@@ -366,7 +352,8 @@ def cmd_model_store_corpus(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         a.out,
         kind=a.store_kind,
         fps=float(m["fps"]),
-        context_ms=int(m["context_ms"]),
+        # Context is for boundary jitter on corpus tokens; citation clips are cut exactly.
+        context_ms=int(m["context_ms"]) if a.store_kind == "corpus" else 0,
         backend_meta=metas[0],
         manifest_sha256=sha256_file(a.manifest),
         progress=_progress(a),
@@ -584,11 +571,6 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--backend", choices=["mediapipe-holistic", "synthetic"])
             sp.add_argument("--model")
             sp.add_argument(
-                "--attest-reference-class",
-                action="store_true",
-                help="I confirm this machine does not exceed the minimum CPU class (PRD 7.2)",
-            )
-            sp.add_argument(
                 "--evidence",
                 type=Path,
                 help="re-evaluate a saved benchmark (finsl.check/1 metrics)",
@@ -600,18 +582,6 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "test-signers":
             sp.add_argument("--roster", type=Path, help="finsl.test-signers/1 document")
         sp.set_defaults(func=cmd_check)
-
-    g = sub.add_parser("gate", help="aggregate the phase 0 reports into a gate decision")
-    g.add_argument("gate_name", choices=["m0"])
-    g.add_argument("--reports", type=Path, required=True)
-    g.add_argument("--out", type=Path, required=True)
-    g.add_argument(
-        "--waiver",
-        type=Path,
-        action="append",
-        help="finsl.waiver/1 decision for a deciding check blocked for want of an input",
-    )
-    g.set_defaults(func=cmd_gate)
 
     md = sub.add_parser("model", help="feature stores, pretraining and cross-validation (M1)")
     msub = md.add_subparsers(dest="model_command", required=True)

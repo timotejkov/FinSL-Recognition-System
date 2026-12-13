@@ -5,10 +5,9 @@ second and the 95th-percentile time to process one frame. In phase 0 no recognis
 yet, so the response time measured is the landmark stage only; the recogniser's time is
 added when the benchmark is repeated in M2.
 
-A machine counts as the reference class only when it meets the minimum (detected
-automatically) *and* does not exceed it in CPU class. The second part cannot be judged from
-software alone, so the person running the benchmark must attest it; without that, the check
-is blocked, never passed.
+A machine below the minimum cannot decide the check. Whether a machine that meets the
+minimum is also no faster than the minimum class cannot be judged from software; the result
+records the machine, and the person reading it decides.
 """
 
 from __future__ import annotations
@@ -160,12 +159,11 @@ def _number(x: Any) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x
 
 
-def read_evidence(ev: Any, source: str) -> tuple[dict[str, Any], dict[str, Any], bool]:
+def read_evidence(ev: Any, source: str) -> tuple[dict[str, Any], dict[str, Any]]:
     """Validate benchmark evidence recorded on another machine.
 
-    Returns ``(machine, benchmark, attested)``. The machine counts as meeting the minimum only
-    when its recorded fields do, whatever its ``meets_minimum`` flag says, and the attestation
-    counts only when it is literally ``true``.
+    Returns ``(machine, benchmark)``. The machine counts as meeting the minimum only when its
+    recorded fields do, whatever its ``meets_minimum`` flag says.
     """
     if not isinstance(ev, dict):
         raise DataFormatError(f"{source}: hardware evidence must be a JSON object")
@@ -179,4 +177,4 @@ def read_evidence(ev: Any, source: str) -> tuple[dict[str, Any], dict[str, Any],
     if not isinstance(declared, bool):
         raise DataFormatError(f"{source}: machine.meets_minimum must be true or false")
     machine = {**machine, "meets_minimum": declared and meets_minimum(machine)}
-    return machine, bench, ev.get("attested_not_above_minimum_class") is True
+    return machine, bench

@@ -1,4 +1,4 @@
-"""Phase 0 checks (PRD section 9.3) and the M0 gate."""
+"""Feasibility checks (PRD section 9.3)."""
 
 from .base import CHECK_NAMES, CheckResult
 

@@ -29,8 +29,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-CATEGORIES = ("lexical", "pointing", "depicting", "gesture", "numeral", "fingerspelling", "other")
-
 # Child-tier or inline codes that mark the token as uncertain or unclear.
 UNCERTAIN_CODES = frozenset({"@epä", "@hv", "@kes"})
 

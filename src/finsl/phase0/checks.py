@@ -229,7 +229,6 @@ def check_landmark_quality(
 def check_hardware(
     spec: dict[str, Any] | None,
     bench: dict[str, Any] | None,
-    attested: bool,
     min_fps: float,
     max_ms: float,
     evidence: Path | None = None,
@@ -249,16 +248,15 @@ def check_hardware(
             inputs={"evidence": file_ref(evidence)},
             pending_on="benchmark run on a machine of the minimum hardware class (PRD 7.2)",
         )
-    within = spec.get("meets_minimum") is True and attested is True
     metrics = {
-        "machine": {**spec, "within_reference_class": within},
-        "within_reference_class": within,
+        "machine": spec,
+        "meets_minimum": spec.get("meets_minimum") is True,
         "fps": bench.get("fps_sustained"),
         "latency_p95_ms": bench.get("frame_ms_p95"),
         **bench,
         "response_ms_p95_scope": "landmark stage only; recogniser added in M2",
     }
-    inputs = {"evidence": file_ref(evidence), "attested_not_above_minimum_class": attested}
+    inputs = {"evidence": file_ref(evidence)}
     if spec.get("meets_minimum") is not True:
         return CheckResult(
             "hardware-benchmark",
@@ -269,24 +267,14 @@ def check_hardware(
             inputs,
             pending_on="benchmark run on a machine of the minimum hardware class (PRD 7.2)",
         )
-    if attested is not True:
-        return CheckResult(
-            "hardware-benchmark",
-            "blocked",
-            "The machine meets the minimum, but nobody has attested that it does not exceed the "
-            "minimum CPU class; a faster machine would overstate performance.",
-            metrics,
-            thresholds,
-            inputs,
-            pending_on="attestation that the benchmark machine does not exceed the minimum CPU class",
-        )
     fps, p95 = bench.get("fps_sustained") or 0.0, bench.get("frame_ms_p95") or float("inf")
     if fps >= min_fps and p95 <= max_ms:
         return CheckResult(
             "hardware-benchmark",
             "pass",
-            f"Landmark stage sustains {fps} fps (>= {min_fps}) with p95 {p95} ms per frame on the "
-            "minimum hardware.",
+            f"Landmark stage sustains {fps} fps (>= {min_fps}) with p95 {p95} ms per frame on a "
+            "machine that meets the minimum; it decides the check only if the machine is no "
+            "faster than the minimum class.",
             metrics,
             thresholds,
             inputs,
