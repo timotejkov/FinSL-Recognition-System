@@ -148,6 +148,11 @@ class Segmenter:
         self._prev_t = t_ms
         return active
 
+    @property
+    def rest(self) -> list[np.ndarray | None]:
+        """Rest positions of the left and right wrist; None for one out of the picture."""
+        return list(self._rest) if self._rest is not None else [None, None]
+
     def feed(self, t_ms: int, points: np.ndarray) -> Segment | None:
         """Add a frame; returns the sign that this frame completes, if any."""
         active = self._active(t_ms, points)
@@ -470,6 +475,29 @@ def save_sign(
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def trace_row(
+    t_ms: int, points: np.ndarray, segmenter: Segmenter, problem: str | None
+) -> dict[str, Any]:
+    """One frame of the session for ``trace.jsonl``: what the segmenter saw and decided, to
+    find out afterwards why a sign was or was not followed."""
+
+    def xy(i: int) -> list[float] | None:
+        return [round(float(v), 3) for v in points[i]] if np.isfinite(points[i]).all() else None
+
+    return {
+        "t": t_ms,
+        "signing": segmenter.signing,
+        "ignored": segmenter.ignored,
+        "problem": problem,
+        "shoulders": [xy(L_SHOULDER), xy(R_SHOULDER)],
+        "wrists": [xy(w) for w in WRISTS],
+        "rest": [None if r is None else [round(float(v), 3) for v in r] for r in segmenter.rest],
+        "hands": [
+            bool(np.isfinite(points[F.SLICES[h].start, 0])) for h in ("left_hand", "right_hand")
+        ],
+    }
+
+
 def run(
     backend: Any,
     recogniser: Recogniser,
@@ -515,6 +543,10 @@ def run(
     # Numbering goes on after the signs a folder already holds from earlier runs.
     signs = len(list(log.glob("sign-*.npz"))) if log is not None else 0
     ignored = ""
+    trace = None
+    if log is not None:
+        log.mkdir(parents=True, exist_ok=True)
+        trace = open(log / "trace.jsonl", "a", encoding="utf-8")  # noqa: SIM115
     reference: Any = None  # the open reference video and the item it belongs to
     reference_of: tuple[str, Path] | None = None
     previous = ""
@@ -549,6 +581,8 @@ def run(
                 print(status, flush=True)
             ignored = recogniser.segmenter.ignored
             problem = framing_problem(points)
+            if trace is not None:
+                trace.write(json.dumps(trace_row(t, points, recogniser.segmenter, problem)) + "\n")
             draw_landmarks(cv2, bgr, points, w / h)
             if video is None:
                 bgr = cv2.flip(bgr, 1)  # a camera is shown like a mirror
@@ -602,4 +636,6 @@ def run(
         cap.release()
         if reference is not None:
             reference.release()
+        if trace is not None:
+            trace.close()
         cv2.destroyAllWindows()

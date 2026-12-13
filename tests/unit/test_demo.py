@@ -403,3 +403,19 @@ def test_guide_needs_the_reference_videos(tmp_path: Path, model_path: Path) -> N
     from finsl.cli import main
 
     assert main(["demo", "--model", str(model_path), "--guide", "KOIRA"]) == 2
+
+
+def test_trace_rows_record_what_the_segmenter_saw() -> None:
+    import json
+
+    from finsl.demo import trace_row
+
+    seg = Segmenter(aspect=1.0)
+    rows = []
+    for t, p in _stream([0])[:25]:
+        seg.feed(t, p)
+        rows.append(json.loads(json.dumps(trace_row(t, p, seg, None))))
+    assert not rows[5]["signing"] and rows[20]["signing"]
+    assert rows[5]["wrists"][1] == rows[5]["rest"][1] == [0.38, 0.78]  # right wrist at rest
+    assert rows[20]["rest"] == rows[14]["rest"]  # frozen during the sign
+    assert rows[20]["hands"] == [True, True] and rows[20]["problem"] is None
