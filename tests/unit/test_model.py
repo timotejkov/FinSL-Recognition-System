@@ -829,12 +829,175 @@ def test_training_returns_the_weights_of_the_best_scored_epoch(tmp_path: Path) -
         snapshots[epoch] = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         return next(scores)
 
-    model, epoch = train_model(ex, 3, cfg, seed=1, select=select)
+    model, epoch, _ = train_model(ex, 3, cfg, seed=1, select=select)
     assert epoch == 6 and model.training
     for k, v in model.state_dict().items():
         assert torch.equal(v, snapshots[6][k])
     scores = iter([0.5, 0.9, 0.1])
     snapshots.clear()
-    model, epoch = train_model(ex, 3, cfg, seed=1, select=select)
+    model, epoch, _ = train_model(ex, 3, cfg, seed=1, select=select)
     assert epoch == 4
     assert all(torch.equal(v, snapshots[4][k]) for k, v in model.state_dict().items())
+
+
+def test_backbone_learning_rate_is_scaled_and_chosen_on_validation(tmp_path: Path) -> None:
+    from finsl.model.train import (
+        Example,
+        TrainConfig,
+        cross_validate,
+        load_backbone,
+        pretrain,
+        train_model,
+    )
+
+    rows, cache = _corpus(tmp_path)
+    build_cache_store(
+        rows,
+        cache,
+        tmp_path / "store",
+        kind="corpus",
+        fps=FPS,
+        context_ms=200,
+        backend_meta=BACKEND,
+        manifest_sha256="0" * 64,
+    )
+    st = open_store(tmp_path / "store")
+    net = {"dim": 16, "blocks": 1, "heads": 2, "max_len": 32}
+    base = {"epochs": 4, "batch_size": 8, "warmup_epochs": 1, "net": net}
+    pretrain(st, TrainConfig.from_dict(base), tmp_path / "pre", holdout_signers=1)
+    backbone = tmp_path / "pre" / "backbone.pt"
+    vocab = ["signbank:100", "signbank:101", "signbank:102"]
+    # Choosing among several rates needs validation signers.
+    two = TrainConfig.from_dict({**base, "backbone_lr_scale": [1.0, 0.0]})
+    with pytest.raises(ConfigError, match="val_groups"):
+        cross_validate(st, vocab, two, tmp_path / "x", seeds=[0], arms={"p": backbone}, folds=[0])
+    # A zero scale freezes the backbone; the classifier still learns.
+    init = load_backbone(backbone, two, st)
+    ex = [Example(st, i, int(it["label"][-1])) for i, it in enumerate(st.items)]
+    model, _, _ = train_model(ex, 3, two, 0, init, backbone_lr_scale=0.0)
+    trained = model.state_dict()
+    assert all(torch.equal(trained[k], v) for k, v in init.items())
+    # With validation, each pretrained run records the rate it chose; scratch runs none.
+    cfg = TrainConfig.from_dict({**base, "backbone_lr_scale": [1.0, 0.0], "val_groups": 1})
+    runs = cross_validate(
+        st, vocab, cfg, tmp_path / "cv", seeds=[0], arms={"s": None, "p": backbone}, folds=[0]
+    )
+    by_arm = {r["arm"]: r for r in runs}
+    assert by_arm["s"]["backbone_lr_scale"] is None
+    assert by_arm["p"]["backbone_lr_scale"] in (1.0, 0.0)
+
+
+def test_default_backbone_rate_keeps_the_fingerprint_of_older_runs(tmp_path: Path) -> None:
+    from finsl.model.train import TrainConfig, run_fingerprint
+
+    rows, cache = _corpus(tmp_path, signers=2, reps=1)
+    build_cache_store(
+        rows,
+        cache,
+        tmp_path / "store",
+        kind="corpus",
+        fps=FPS,
+        context_ms=200,
+        backend_meta=BACKEND,
+        manifest_sha256="0" * 64,
+    )
+    st = open_store(tmp_path / "store")
+    vocab = ["signbank:100"]
+    plain = run_fingerprint(st, vocab, TrainConfig(), None, None)
+    scaled = run_fingerprint(st, vocab, TrainConfig(backbone_lr_scale=(0.1,)), None, None)
+    assert plain["train_config_sha256"] != scaled["train_config_sha256"]
+    import hashlib
+
+    learn = {
+        k: v
+        for k, v in TrainConfig().to_dict().items()
+        if k not in ("device", "workers", "threads", "backbone_lr_scale")
+    }
+    old = hashlib.sha256(
+        json.dumps(learn, sort_keys=True, ensure_ascii=False, indent=2).encode()
+    ).hexdigest()
+    assert plain["train_config_sha256"] == old
+
+
+def test_cross_validation_tests_on_held_out_citation_clips(tmp_path: Path) -> None:
+    from finsl.model.train import TrainConfig, cross_validate, summarise
+
+    rows, cache = _corpus(tmp_path)
+    build_cache_store(
+        rows,
+        cache,
+        tmp_path / "store",
+        kind="corpus",
+        fps=FPS,
+        context_ms=200,
+        backend_meta=BACKEND,
+        manifest_sha256="0" * 64,
+    )
+    dict_rows = [
+        dict(r, clip_id=f"signbank:{k}", source="signbank", fold=None, category=None)
+        for k, r in enumerate(rows[:6])
+    ]
+    build_cache_store(
+        dict_rows,
+        cache,
+        tmp_path / "cit",
+        kind="dictionary",
+        context_ms=0,
+        fps=FPS,
+        backend_meta=BACKEND,
+        manifest_sha256="0" * 64,
+    )
+    st, cit = open_store(tmp_path / "store"), open_store(tmp_path / "cit")
+    cfg = TrainConfig.from_dict(
+        {
+            "epochs": 12,
+            "batch_size": 16,
+            "warmup_epochs": 1,
+            "net": {"dim": 32, "blocks": 1, "heads": 2, "max_len": 32},
+        }
+    )
+    vocab = ["signbank:100", "signbank:101", "signbank:102"]
+    with pytest.raises(ConfigError, match="held out"):
+        cross_validate(
+            st,
+            vocab,
+            cfg,
+            tmp_path / "x",
+            seeds=[0],
+            arms={"s": None},
+            dictionary=cit,
+            citation=cit,
+        )
+    with pytest.raises(DataFormatError, match="not a dictionary store"):
+        cross_validate(st, vocab, cfg, tmp_path / "x", seeds=[0], arms={"s": None}, citation=st)
+    (run,) = cross_validate(
+        st, vocab, cfg, tmp_path / "cv", seeds=[0], arms={"s": None}, citation=cit, folds=[0]
+    )
+    assert run["citation_store"]["items"] == 6
+    with np.load(tmp_path / "cv" / "runs" / "s-seed0-fold0" / "citation_probs.npz") as z:
+        assert z["probs"].shape == (6, 3) and sorted(z["labels"]) == [0, 0, 1, 1, 2, 2]
+    doc = summarise(st, vocab, tmp_path / "cv", seeds=[0], min_size=2, step=1)
+    full = next(r for r in doc["runs"] if r["vocabulary_size"] == 3)
+    assert full["citation_top5"] == 1.0 and full["citation_top1"] >= 0.5
+    # A resumed job must test on the same citation clips as the saved runs.
+    build_cache_store(
+        dict_rows[:3],
+        cache,
+        tmp_path / "cit2",
+        kind="dictionary",
+        context_ms=0,
+        fps=FPS,
+        backend_meta=BACKEND,
+        manifest_sha256="0" * 64,
+    )
+    with pytest.raises(ConfigError, match="citation store"):
+        cross_validate(
+            st,
+            vocab,
+            cfg,
+            tmp_path / "cv",
+            seeds=[0],
+            arms={"s": None},
+            citation=open_store(tmp_path / "cit2"),
+            folds=[0],
+        )
