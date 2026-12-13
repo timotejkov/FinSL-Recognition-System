@@ -714,10 +714,13 @@ def summarise(
                 continue
             cnt = count_pool[j]  # (seeds, signs)
             seen = cnt.sum(0) > 0
-            rate = {
-                k: hits_pool[j, :, ki][:, seen] / np.maximum(cnt[:, seen], 1)
-                for ki, k in enumerate((1, 5))
-            }
+            # A sign's rate per seed; NaN where that seed has no test token of the sign (a
+            # missing run), so an incomplete arm is not scored as if it had failed them.
+            with np.errstate(invalid="ignore", divide="ignore"):
+                rate = {
+                    k: np.where(cnt > 0, hits_pool[j, :, ki] / cnt, np.nan)[:, seen]
+                    for ki, k in enumerate((1, 5))
+                }
             micro = {
                 k: hits_pool[j, :, ki].sum(1) / np.maximum(cnt.sum(1), 1)
                 for ki, k in enumerate((1, 5))
@@ -729,8 +732,8 @@ def summarise(
                     "pretrained": pretrained,
                     "tokens_per_sign_min": round(float(np.min(tokens_train[:n])), 1),
                     "signs_tested": int(seen.sum()),
-                    "top5": round(float(rate[5].mean(1).mean()), 4),
-                    "top1": round(float(rate[1].mean(1).mean()), 4),
+                    "top5": round(float(np.nanmean(np.nanmean(rate[5], 1))), 4),
+                    "top1": round(float(np.nanmean(np.nanmean(rate[1], 1))), 4),
                     "top5_micro": round(float(micro[5].mean()), 4),
                     "top1_micro": round(float(micro[1].mean()), 4),
                     "top5_prior_micro": round(float(prior_hits[j] / max(prior_total[j], 1)), 4),

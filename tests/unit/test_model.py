@@ -566,6 +566,7 @@ def test_transfer_check_reads_cv_results(tmp_path: Path) -> None:
                 "pretrained": True,
                 "top5": 0.95,
                 "top5_folds": [0.95] * 5,
+                "fold_ids": [0, 1, 2, 3, 4],
                 "seeds": 3,
                 "complete": True,
             },
@@ -575,6 +576,7 @@ def test_transfer_check_reads_cv_results(tmp_path: Path) -> None:
                 "pretrained": False,
                 "top5": 0.85,
                 "top5_folds": [0.85] * 5,
+                "fold_ids": [0, 1, 2, 3, 4],
                 "seeds": 3,
                 "complete": True,
             },
@@ -706,3 +708,39 @@ def test_transfer_check_reports_the_paired_effect_of_pretraining(tmp_path: Path)
     p.write_text(json.dumps(doc))
     with pytest.raises(DataFormatError, match="two complete rows"):
         check_transfer(p, 0.9, 30)
+
+
+def test_summary_of_an_incomplete_arm_ignores_the_missing_runs(tmp_path: Path) -> None:
+    """Seed 1 lacks fold 4, the only fold with sign 2: its rate over the signs it tested is
+    1.0, not 2/3 with sign 2 counted as failed."""
+    from finsl.model.store import Store
+    from finsl.model.train import _digest, summarise
+
+    vocab = ["signbank:0", "signbank:1", "signbank:2"]
+    fold_labels = {f: [0, 1] for f in range(5)}
+    fold_labels[4] = [0, 1, 2]
+    items = [
+        {"label": vocab[c], "signer_id": f"s{f}", "fold": f}
+        for f in range(5)
+        for c in fold_labels[f]
+    ]
+    root = tmp_path / "store"
+    root.mkdir()
+    (root / "store.json").write_text("{}")
+    store = Store(root, {"items": len(items)}, items, np.zeros((0, F.N_POINTS, 2), np.float16))
+    fingerprint = {"vocabulary_sha256": _digest(vocab), "corpus_store_sha256": _sha(root)}
+    offset = 0
+    for f in range(5):
+        y = np.array(fold_labels[f])
+        idx = np.arange(offset, offset + len(y))
+        offset += len(y)
+        for seed in (0, 1):
+            if seed == 1 and f == 4:
+                continue
+            d = tmp_path / "cv" / "runs" / f"scratch-seed{seed}-fold{f}"
+            d.mkdir(parents=True)
+            run = {"arm": "scratch", "pretrained": False, "seed": seed, "fold": f}
+            (d / "run.json").write_text(json.dumps({**run, "fingerprint": fingerprint}))
+            np.savez(d / "probs.npz", probs=np.eye(3, dtype=np.float32)[y], labels=y, items=idx)
+    (row,) = summarise(store, vocab, tmp_path / "cv", seeds=[0, 1], min_size=3)["runs"]
+    assert row["top1"] == 1.0 and not row["complete"]

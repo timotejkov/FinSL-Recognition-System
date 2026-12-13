@@ -406,7 +406,7 @@ def check_transfer(
     for i, run in enumerate(doc["runs"]):
         _check_run(run, f"{results}: runs[{i}]")
         fold_values = [float(x) for x in run["top5_folds"]]
-        fold_ids = run.get("fold_ids") or list(range(len(fold_values)))
+        fold_ids = run["fold_ids"]
         seeds = run.get("seeds")
         if (
             run.get("complete") is not True
@@ -541,6 +541,16 @@ def _check_run(run: Any, where: str) -> None:
         )
     ):
         raise DataFormatError(f"{where}: top5_folds must be a non-empty list of shares in [0, 1]")
+    ids = run.get("fold_ids")
+    if (
+        not isinstance(ids, list)
+        or len(ids) != len(folds)
+        or len(set(ids)) != len(ids)
+        or not all(isinstance(x, int) and not isinstance(x, bool) for x in ids)
+    ):
+        raise DataFormatError(
+            f"{where}: fold_ids must list one distinct integer per value of top5_folds"
+        )
 
 
 # ------------------------------------------------------------------------ test-signers
