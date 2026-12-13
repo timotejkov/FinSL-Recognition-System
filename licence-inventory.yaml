@@ -44,3 +44,4 @@ dependencies:
   opencv-contrib-python: Apache-2.0 (OpenCV), MIT (packaging)
   pyarrow: Apache-2.0
   torch: BSD-3-Clause
+  pillow: MIT-CMU
