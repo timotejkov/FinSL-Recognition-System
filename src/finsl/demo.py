@@ -36,7 +36,7 @@ import numpy as np
 from .errors import BackendError, ConfigError, DataFormatError, InputMissingError
 from .model import features as F
 from .model.segment import L_SHOULDER, POSE, R_SHOULDER, WRISTS, Segment, Segmenter
-from .model.spot import LENGTHS, Decoder, Detection, window_scores
+from .model.spot import Decoder, Detection, window_scores
 from .model.train import SignModel
 
 HANDS = ("auto", "right", "left")
@@ -201,7 +201,7 @@ class Spotter:
             return None
         self._stepped = t_ms
         fps = self.model.fps
-        since = t_ms - (max(LENGTHS) + 1) * 1000.0 / fps
+        since = t_ms - (max(self.model.spot_lengths) + 1) * 1000.0 / fps
         recent = [(t, p) for t, p in self._frames if t >= since]
         clip = F.resample(
             np.stack([p for _, p in recent]), np.array([t for t, _ in recent], np.int64), fps

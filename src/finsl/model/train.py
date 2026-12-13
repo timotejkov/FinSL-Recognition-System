@@ -86,6 +86,10 @@ class TrainConfig:
     # many examples per sign example (see background_examples), so that the model can be
     # slid over a stream and say where a sign is (``spot``).
     background: float = 0.0
+    # With background: cut every training window as ``spot`` cuts the stream (SPOT_LENGTHS;
+    # see stream_window and off_windows) instead of by the token rule, so that the model
+    # is trained on what it is slid over.
+    spot_windows: bool = False
     net: NetConfig = field(default_factory=NetConfig)
 
     def __post_init__(self) -> None:
@@ -98,6 +102,8 @@ class TrainConfig:
             raise ConfigError("backbone_lr_scale must be 0 or more")
         if not self.background >= 0:
             raise ConfigError("background must be 0 or more")
+        if self.spot_windows and not self.background:
+            raise ConfigError("spot_windows needs the background setting above 0")
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> TrainConfig:
@@ -204,6 +210,57 @@ def part_window(
     return lo, lo + n
 
 
+# Window lengths ``spot`` classifies, in frames at the model frame rate (25 fps: 0.5 to
+# 1.9 s), and the frames between its steps. Corpus tokens are mostly shorter than the
+# shortest and are widened to it (min_window); a sign made from rest and back takes the
+# longer ones.
+SPOT_LENGTHS = (12, 18, 26, 36, 48)
+SPOT_STRIDE = 3
+
+
+def stream_window(
+    span: tuple[int, int], length: int, alone: bool, rng: np.random.Generator
+) -> tuple[int, int]:
+    """A window as ``spot`` cuts them that shows the sign of a clip: one of SPOT_LENGTHS
+    that holds the span, anywhere it does so, give or take the frames between two steps.
+    ``alone`` says that the clip holds nothing but this sign and rest (a dictionary clip):
+    then every length that holds the span is drawn from, as live the longest window that
+    shows a sign is the one reported; otherwise only the shortest, because what surrounds
+    a corpus token is other signs. A sign longer than the longest window is shown by a
+    window inside it, which is all a stream shows of it at once."""
+    s0, s1 = span
+    fits = [n for n in SPOT_LENGTHS if n >= s1 - s0]
+    if not fits:
+        n = max(SPOT_LENGTHS)
+        first, last = s0, s1 - n
+    else:
+        inside = [n for n in fits if n <= length] if alone else []
+        # A clip too short for any of them is taken whole.
+        n = inside[int(rng.integers(len(inside)))] if inside else min(fits[0], length)
+        slack = SPOT_STRIDE - 1
+        first, last = s1 - n - slack, s0 + slack
+    lo = int(rng.integers(max(0, first), min(length - n, last) + 1))
+    return lo, lo + n
+
+
+def off_windows(span: tuple[int, int], length: int, view: str) -> list[tuple[int, int, int]]:
+    """Where windows as ``spot`` cuts them show no sign in a dictionary clip, as (first
+    start, last start, frames) for each of SPOT_LENGTHS that has such a place. "rest":
+    wholly before or after the sign. "part": over one end of the sign, holding at least a
+    frame and at most a third of it, which is the movement from or to rest and not yet a
+    sign; windows that hold more are trained on as neither."""
+    s0, s1 = span
+    third = (s1 - s0) // 3
+    out = []
+    for n in SPOT_LENGTHS:
+        if view == "rest":
+            places = [(0, s0 - n), (s1, length - n)]
+        else:  # ends in (s0, s0 + third], or starts in [s1 - third, s1)
+            places = [(max(0, s0 + 1 - n), s0 + third - n), (s1 - third, min(s1 - 1, length - n))]
+        out += [(a, b, n) for a, b in places if b >= a]
+    return out
+
+
 def train_view(
     store: Store, i: int, cfg: TrainConfig, rng: np.random.Generator, view: str = "sign"
 ) -> np.ndarray:
@@ -214,7 +271,17 @@ def train_view(
     (:func:`part_window`)."""
     clip = store.clip(i)
     span = store.items[i]["span"]
-    if view == "rest":
+    if cfg.spot_windows and view != "sign":
+        places = off_windows(span, len(clip), view)
+        if not places:
+            raise DataFormatError(f"clip without a {view} window to train on")
+        first, last, n = places[int(rng.integers(len(places)))]
+        lo = int(rng.integers(first, last + 1))
+        hi = lo + n
+    elif cfg.spot_windows:
+        alone = store.meta.get("source_kind") == "dictionary"
+        lo, hi = stream_window(span, len(clip), alone, rng)
+    elif view == "rest":
         sides = rest_sides(span, len(clip), cfg.min_window)
         r0, r1 = sides[int(rng.integers(len(sides)))]
         n = int(rng.integers(cfg.min_window, min(r1 - r0, cfg.net.max_len) + 1))
@@ -551,62 +618,77 @@ BACKGROUND_MODEL_SCHEMA = "finsl.sign-model/2"
 
 
 def background_examples(
-    corpora: list[Store],
+    corpus: Store,
     dictionary: Store | None,
     lab: dict[str, int],
     n: int,
     cfg: TrainConfig,
     rng: np.random.Generator,
+    background_store: Store | None = None,
 ) -> tuple[list[Example], dict[str, int]]:
     """``n`` examples of the "no sign" class (label ``len(lab)``) and how many of each kind.
 
-    With a dictionary store, a third are windows of the rest before and after the sign of
-    a dictionary clip and a third are windows that hold only a part of its sign (whether
-    the sign is in the vocabulary or not), both cut anew every epoch: sliding over a
-    stream, a model sees far more of these than of whole signs. The others are signs
-    outside the vocabulary: every such dictionary clip (they are few, and made from rest
-    like live signs), then corpus tokens drawn at random from ``corpora``, whatever their
-    category. Corpus tokens without a fold are left out, as they are from the signs.
-    Without a dictionary store, all are corpus tokens.
+    The kinds have equal shares. With a dictionary store, two are windows cut anew every
+    epoch from a dictionary clip (whether its sign is in the vocabulary or not): the rest
+    before and after the sign, and a part of the sign; sliding over a stream, a model sees
+    far more of these than of whole signs. With ``background_store`` (a corpus store of
+    what is not a sign, such as the stretches between annotated tokens), one is its items,
+    as far as it has that many. The remaining share is signs outside the vocabulary: every
+    such dictionary clip (they are few, and made from rest like live signs), then tokens
+    of ``corpus`` drawn at random, whatever their category. Corpus tokens without a fold
+    are left out, as they are from the signs.
     """
     from ..data.manifest import DICTIONARY_SOURCES
 
     label = len(lab)
     windows: dict[str, list[Example]] = {"rest": [], "part": []}
     cited: list[Example] = []
+    clips = []
     if dictionary is not None:
         clips = [
             (i, it)
             for i, it in enumerate(dictionary.items)
             if it.get("fold") is None and it.get("source") in DICTIONARY_SOURCES
         ]
+        cited = [Example(dictionary, i, label) for i, it in clips if it["label"] not in lab]
+    if cfg.spot_windows:
+        usable = {
+            view: [i for i, it in clips if off_windows(it["span"], it["length"], view)]
+            for view in windows
+        }
+    else:
         usable = {
             "rest": [i for i, it in clips if rest_sides(it["span"], it["length"], cfg.min_window)],
             "part": [i for i, it in clips if it["span"][1] - it["span"][0] >= 2 * cfg.min_window],
         }
-        for view, of in usable.items():
-            if of:  # drawn with replacement: each use is another window
-                windows[view] = [
-                    Example(dictionary, int(i), label, view) for i in rng.choice(of, n // 3)
-                ]
-        cited = [Example(dictionary, i, label) for i, it in clips if it["label"] not in lab]
+    share = n // (2 * (dictionary is not None) + (background_store is not None) + 1)
+    for view, of in usable.items():
+        if of and dictionary is not None:  # with replacement: each use is another window
+            windows[view] = [
+                Example(dictionary, int(i), label, view) for i in rng.choice(of, share)
+            ]
     rest, part = windows["rest"], windows["part"]
-    left = n - len(rest) - len(part)
+
+    def tokens_of(store: Store, k: int) -> list[Example]:
+        found = [
+            Example(store, i, label)
+            for i, it in enumerate(store.items)
+            if it["label"] not in lab and it.get("fold") is not None
+        ]
+        return [found[i] for i in rng.permutation(len(found))[:k]]
+
+    stored = tokens_of(background_store, share) if background_store is not None else []
+    left = n - len(rest) - len(part) - len(stored)
     cited = [cited[i] for i in rng.permutation(len(cited))[:left]]
-    tokens = [
-        Example(store, i, label)
-        for store in corpora
-        for i, it in enumerate(store.items)
-        if it["label"] not in lab and it.get("fold") is not None
-    ]
-    tokens = [tokens[i] for i in rng.permutation(len(tokens))[: left - len(cited)]]
+    tokens = tokens_of(corpus, left - len(cited))
     kinds = {
         "rest_windows": len(rest),
         "part_windows": len(part),
+        "background_store_items": len(stored),
         "other_dictionary_signs": len(cited),
         "other_corpus_tokens": len(tokens),
     }
-    return rest + part + cited + tokens, kinds
+    return rest + part + stored + cited + tokens, kinds
 
 
 def fit(
@@ -632,8 +714,8 @@ def fit(
     rate, ``min_window``, the signs in output order and how often each was trained on.
 
     With ``cfg.background`` above 0 the model gets one more output after the signs, "no
-    sign" (:func:`background_examples`); ``background_store`` is a second corpus store to draw
-    such examples from as well, such as the corpus tokens that are not lexical signs.
+    sign" (:func:`background_examples`); ``background_store`` is a corpus store of what is
+    not a sign, which gives a fixed share of those examples.
     """
     if corpus.meta.get("source_kind") != "corpus":
         raise DataFormatError(f"{corpus.root}: not a corpus store")
@@ -658,20 +740,19 @@ def fit(
     if background_store is not None and not cfg.background:
         raise ConfigError("a background store needs the background setting above 0")
     if cfg.background:
-        corpora = [corpus] if background_store is None else [corpus, background_store]
-        for store in corpora[1:]:
-            if (
-                store.meta.get("source_kind") != "corpus"
-                or store.meta["layout"] != (corpus.meta["layout"])
-            ):
-                raise DataFormatError(f"{store.root}: not a corpus store of the same layout")
+        if background_store is not None and (
+            background_store.meta.get("source_kind") != "corpus"
+            or background_store.meta["layout"] != corpus.meta["layout"]
+        ):
+            raise DataFormatError(f"{background_store.root}: not a corpus store of the same layout")
         negatives, kinds = background_examples(
-            corpora,
+            corpus,
             dictionary,
             lab,
             round(cfg.background * len(examples)),
             cfg,
             np.random.default_rng([seed, 2]),
+            background_store,
         )
         if not negatives:
             raise DataFormatError("no clips to train the background class on")
@@ -689,6 +770,8 @@ def fit(
             "signs": list(vocabulary),
             "glosses": [glosses.get(s, s) for s in vocabulary],
             "class_counts": counts.tolist(),
+            # The window lengths the model is to be slid at (those of its training).
+            **({"spot_lengths": list(SPOT_LENGTHS)} if kinds else {}),
             "state": model.state_dict(),
         },
         out / "model.pt",
@@ -728,6 +811,7 @@ class SignModel:
     glosses: list[str]
     log_prior: np.ndarray  # log share of each sign among the training clips of signs
     background: bool = False  # the network has a last output for "no sign"
+    spot_lengths: tuple[int, ...] = SPOT_LENGTHS  # window lengths ``spot`` slides it at
     # Further fits of the same model (other seeds); their probabilities are averaged.
     more: tuple[SignNet, ...] = ()
 
@@ -790,6 +874,7 @@ def load_model(path: Path) -> SignModel:
         glosses=list(doc["glosses"]),
         log_prior=np.log(counts / counts.sum()),
         background=background,
+        spot_lengths=tuple(doc.get("spot_lengths") or SPOT_LENGTHS),
     )
 
 
@@ -799,8 +884,15 @@ def load_models(paths: list[Path]) -> SignModel:
     first, *others = [load_model(p) for p in paths]
     for path, m in zip(paths[1:], others, strict=True):
         same = (
-            (m.signs, m.fps, m.min_window, m.background, m.net.cfg)
-            == (first.signs, first.fps, first.min_window, first.background, first.net.cfg)
+            (m.signs, m.fps, m.min_window, m.background, m.spot_lengths, m.net.cfg)
+            == (
+                first.signs,
+                first.fps,
+                first.min_window,
+                first.background,
+                first.spot_lengths,
+                first.net.cfg,
+            )
         ) and np.allclose(m.log_prior, first.log_prior)
         if not same:
             raise ConfigError(f"{path}: not another fit of the model in {paths[0]}")
@@ -855,6 +947,8 @@ def run_fingerprint(
         del learn["backbone_lr_scale"]
     if not learn["background"]:
         del learn["background"]
+    if not learn["spot_windows"]:
+        del learn["spot_windows"]
     return {
         "vocabulary_sha256": _digest(vocabulary),
         "train_config_sha256": _digest(learn),
