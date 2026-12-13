@@ -1,0 +1,20 @@
+# Cross-validation by signer on CFinSL tokens (PRD 11.2 step 2), read by
+# `finsl model cv --train-config`. Both arms (random initialisation and the pretrained
+# backbone) use the same schedule; nothing here is tuned on a test fold.
+epochs: 60
+batch_size: 64
+lr: 0.001
+weight_decay: 0.05
+warmup_epochs: 3
+label_smoothing: 0.1
+device: auto
+workers: 4
+net:
+  dim: 192
+  blocks: 3
+  heads: 4
+  ff_mult: 2
+  kernel: 7
+  dropout: 0.2
+  head_dropout: 0.3
+  max_len: 48

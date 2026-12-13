@@ -92,6 +92,14 @@ DEFAULTS: dict[str, Any] = {
         "swap_hands": False,
     },
     "audit": {"min_tokens": 20, "min_signers": 5},
+    "model": {
+        # Model frame rate: the CFinSL video rate found by the data audit (25 fps).
+        "fps": 25.0,
+        # Context kept around each corpus token for boundary augmentation.
+        "context_ms": 200,
+        # Frame rate assumed for GISLR files, which carry frame numbers but no timestamps.
+        "gislr_source_fps": 30.0,
+    },
     "checks": {
         "min_candidate_signs": 30,
         "min_hands_detected_share": 0.80,
@@ -100,6 +108,10 @@ DEFAULTS: dict[str, Any] = {
         "max_response_ms_p95": 1000.0,
         "benchmark_frames": 300,
         "transfer_min_top5": 0.90,
+        # The transfer check decides only on complete experiments: every signer fold, and
+        # at least this many training seeds per fold.
+        "transfer_folds": 5,
+        "transfer_min_seeds": 3,
         "min_test_signers": 3,
     },
 }
