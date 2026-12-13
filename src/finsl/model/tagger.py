@@ -318,7 +318,7 @@ def fit_tagger(
         x = inputs(clip, cfg.reference_frames)[a - max(0, a - lead) :]
         y = targets[i][a:b]
         # The answer for a frame comes ``delay`` frames later; the first ones have none.
-        y = np.concatenate([np.full(cfg.delay, -100), y[: len(y) - cfg.delay]])
+        y = np.concatenate([np.full(cfg.delay, -100), y])[: len(y)]
         pad = cfg.chunk - len(x)
         if pad:
             x = np.concatenate([x, np.zeros((pad, x.shape[1]), np.float32)])
