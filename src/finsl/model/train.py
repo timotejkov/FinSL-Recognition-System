@@ -770,6 +770,8 @@ def fit(
             "signs": list(vocabulary),
             "glosses": [glosses.get(s, s) for s in vocabulary],
             "class_counts": counts.tolist(),
+            # The window lengths the model is to be slid at (those of its training).
+            **({"spot_lengths": list(SPOT_LENGTHS)} if kinds else {}),
             "state": model.state_dict(),
         },
         out / "model.pt",
@@ -809,6 +811,7 @@ class SignModel:
     glosses: list[str]
     log_prior: np.ndarray  # log share of each sign among the training clips of signs
     background: bool = False  # the network has a last output for "no sign"
+    spot_lengths: tuple[int, ...] = SPOT_LENGTHS  # window lengths ``spot`` slides it at
     # Further fits of the same model (other seeds); their probabilities are averaged.
     more: tuple[SignNet, ...] = ()
 
@@ -871,6 +874,7 @@ def load_model(path: Path) -> SignModel:
         glosses=list(doc["glosses"]),
         log_prior=np.log(counts / counts.sum()),
         background=background,
+        spot_lengths=tuple(doc.get("spot_lengths") or SPOT_LENGTHS),
     )
 
 
@@ -880,8 +884,15 @@ def load_models(paths: list[Path]) -> SignModel:
     first, *others = [load_model(p) for p in paths]
     for path, m in zip(paths[1:], others, strict=True):
         same = (
-            (m.signs, m.fps, m.min_window, m.background, m.net.cfg)
-            == (first.signs, first.fps, first.min_window, first.background, first.net.cfg)
+            (m.signs, m.fps, m.min_window, m.background, m.spot_lengths, m.net.cfg)
+            == (
+                first.signs,
+                first.fps,
+                first.min_window,
+                first.background,
+                first.spot_lengths,
+                first.net.cfg,
+            )
         ) and np.allclose(m.log_prior, first.log_prior)
         if not same:
             raise ConfigError(f"{path}: not another fit of the model in {paths[0]}")

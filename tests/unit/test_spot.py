@@ -163,6 +163,14 @@ def test_spot_windows_are_cut_as_the_decoder_cuts_the_stream(
     quick = T.TrainConfig.from_dict({**CFG.to_dict(), "epochs": 1, "spot_windows": True})
     report = T.fit(corpus, VOCAB, {}, quick, tmp_path, dictionary=dictionary)
     assert report["config"]["spot_windows"] and T.load_model(tmp_path / "model.pt").background
+    # The file names the window lengths to slide the model at; older files mean the defaults.
+    doc = T.torch.load(tmp_path / "model.pt", weights_only=True)
+    assert doc["spot_lengths"] == list(T.SPOT_LENGTHS)
+    T.torch.save({**doc, "spot_lengths": [12, 24]}, tmp_path / "model.pt")
+    assert T.load_model(tmp_path / "model.pt").spot_lengths == (12, 24)
+    del doc["spot_lengths"]
+    T.torch.save(doc, tmp_path / "model.pt")
+    assert T.load_model(tmp_path / "model.pt").spot_lengths == T.SPOT_LENGTHS
 
 
 def test_rest_and_part_windows_do_not_show_the_sign(stores: tuple[Store, Store]) -> None:

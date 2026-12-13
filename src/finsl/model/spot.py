@@ -17,9 +17,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import features as F
-from .train import SPOT_LENGTHS, SPOT_STRIDE, SignModel, live_view
+from .train import SPOT_STRIDE, SignModel, live_view
 
-LENGTHS = SPOT_LENGTHS  # window lengths in frames at the model frame rate
 STRIDE = SPOT_STRIDE  # frames between steps
 NEAR = 0.1  # probabilities this close to the best count as equally good
 _WRISTS = [F.SLICES["right_hand"].start, F.SLICES["left_hand"].start]
@@ -30,7 +29,7 @@ def window_scores(
     clip: np.ndarray,
     ends: list[int],
     *,
-    lengths: tuple[int, ...] = LENGTHS,
+    lengths: tuple[int, ...] | None = None,
     mirrored: bool | None = None,
     prior_correction: bool = True,
     min_hand_share: float = 0.5,
@@ -39,9 +38,11 @@ def window_scores(
     ``clip`` (stored features at the model frame rate) that ends there, and the window
     length it goes with: arrays (ends, signs). A sign's probability is the highest over the
     window lengths that fit (so those of the signs need not add up to 1 or less), and its
-    window the longest that comes within ``NEAR`` of that;
+    window the longest that comes within ``NEAR`` of that. ``lengths`` are the window
+    lengths in frames, by default those the model file names (``spot_lengths``);
     a window with a detected hand in less than ``min_hand_share`` of its frames, or without
     shoulders, counts as no sign."""
+    lengths = lengths or model.spot_lengths
     views, where = [], []
     for k, end in enumerate(ends):
         for n in sorted(lengths):
@@ -158,12 +159,13 @@ def spot(
     threshold: float = 0.5,
     min_steps: int = 2,
     stride: int = STRIDE,
-    lengths: tuple[int, ...] = LENGTHS,
+    lengths: tuple[int, ...] | None = None,
     mirrored: bool | None = None,
     prior_correction: bool = True,
 ) -> list[Detection]:
     """The signs found in ``clip`` (stored features at the model frame rate), in order.
     The places of a detection are frame indices: its window is ``clip[start:at]``."""
+    lengths = lengths or model.spot_lengths
     ends = list(range(min(lengths), len(clip) + 1, stride))
     scores, best = window_scores(
         model, clip, ends, lengths=lengths, mirrored=mirrored, prior_correction=prior_correction
