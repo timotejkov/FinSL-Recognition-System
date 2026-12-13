@@ -459,6 +459,7 @@ def cmd_model_cv(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     if not arms:
         raise DataFormatError("nothing to run: --skip-scratch without --backbone")
     dictionary = open_store(a.dictionary_store) if a.dictionary_store else None
+    citation = open_store(a.citation_store) if a.citation_store else None
     a.out.mkdir(parents=True, exist_ok=True)
     runs = cross_validate(
         corpus,
@@ -468,6 +469,7 @@ def cmd_model_cv(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         seeds=a.seed or [0],
         arms=arms,
         dictionary=dictionary,
+        citation=citation,
         folds=a.fold,
         log=_progress(a),
     )
@@ -679,6 +681,11 @@ def build_parser() -> argparse.ArgumentParser:
             cv.add_argument("--backbone", type=Path, help="pretrained backbone.pt")
             cv.add_argument("--skip-scratch", action="store_true")
             cv.add_argument("--dictionary-store", type=Path, help="training-only citation clips")
+            cv.add_argument(
+                "--citation-store",
+                type=Path,
+                help="held-out citation clips that every run's model is also tested on",
+            )
             cv.add_argument("--fold", type=int, action="append", choices=range(5))
             cv.add_argument("--quiet", action="store_true")
         cv.set_defaults(func=func)

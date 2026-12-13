@@ -53,9 +53,13 @@ def atomic_write_bytes(path: str | os.PathLike[str], data: bytes) -> None:
         raise
 
 
+def json_text(obj: Any) -> str:
+    """Indented JSON with sorted keys: the form of every JSON document the tools write."""
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, indent=2)
+
+
 def write_json(path: str | os.PathLike[str], obj: Any) -> None:
-    text = json.dumps(obj, sort_keys=True, ensure_ascii=False, indent=2) + "\n"
-    atomic_write_bytes(path, text.encode("utf-8"))
+    atomic_write_bytes(path, (json_text(obj) + "\n").encode("utf-8"))
 
 
 def read_json(path: str | os.PathLike[str]) -> Any:

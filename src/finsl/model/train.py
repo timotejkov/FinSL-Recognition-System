@@ -19,14 +19,12 @@ job never leaves a half-written run behind.
 
 from __future__ import annotations
 
-import hashlib
 import itertools
-import json
 import math
 import os
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +34,7 @@ from torch import nn
 
 from .. import __version__
 from ..errors import ConfigError, DataFormatError, InputMissingError
-from ..io_utils import read_json, sha256_file, utc_now, write_json
+from ..io_utils import json_text, read_json, sha256_file, sha256_text, utc_now, write_json
 from . import features as F
 from .net import NetConfig, SignNet
 from .store import Store
@@ -73,7 +71,22 @@ class TrainConfig:
     # 0: no validation; the last epoch is tested.
     val_groups: int = 0
     val_every: int = 5
+    # Cross-validation: with values, every run of every arm trains once per learning rate and
+    # keeps the one whose model scores best on the validation signers (needs val_groups), so
+    # each arm gets its own rate from the same search. Empty: ``lr``.
+    lr_candidates: tuple[float, ...] = ()
+    # Learning rate of a loaded (pretrained) backbone as a share of the learning rate; the
+    # new classifier always trains at the full rate.
+    backbone_lr_scale: float = 1.0
     net: NetConfig = field(default_factory=NetConfig)
+
+    def __post_init__(self) -> None:
+        if any(not v > 0 for v in self.lr_candidates) or not self.lr > 0:
+            raise ConfigError("learning rates must be positive")
+        if len(set(self.lr_candidates)) != len(self.lr_candidates):
+            raise ConfigError("lr_candidates has duplicates")
+        if not self.backbone_lr_scale >= 0:
+            raise ConfigError("backbone_lr_scale must be 0 or more")
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> TrainConfig:
@@ -86,12 +99,16 @@ class TrainConfig:
         for k in ("speed", "scale", "stretch"):
             if k in d:
                 d[k] = tuple(d[k])
+        if "lr_candidates" in d:
+            v = d["lr_candidates"]
+            d["lr_candidates"] = tuple(v) if isinstance(v, (list, tuple)) else (v,)
         return cls(net=net, **d)
 
     def to_dict(self) -> dict[str, Any]:
         out = {k: getattr(self, k) for k in self.__dataclass_fields__ if k != "net"}
         out["speed"], out["scale"] = list(self.speed), list(self.scale)
         out["stretch"] = list(self.stretch)
+        out["lr_candidates"] = list(self.lr_candidates)
         out["net"] = self.net.to_dict()
         return out
 
@@ -251,12 +268,13 @@ def train_model(
     init_backbone: dict[str, torch.Tensor] | None = None,
     log: Callable[[str], None] | None = None,
     select: Callable[[SignNet], float] | None = None,
-) -> tuple[SignNet, int]:
-    """Train and return the model and the epoch whose weights it holds.
+) -> tuple[SignNet, int, float | None]:
+    """Train and return the model, the epoch whose weights it holds and their score.
 
     With ``select`` (a score on validation data, higher is better), the model is scored
     every ``cfg.val_every`` epochs and after the last, and the best-scoring weights are
-    returned; otherwise the weights of the last epoch.
+    returned; otherwise the weights of the last epoch and no score. A loaded backbone
+    trains at ``cfg.backbone_lr_scale`` times ``cfg.lr``, the classifier at ``cfg.lr``.
     """
     if not examples:
         raise DataFormatError("no training examples")
@@ -268,10 +286,20 @@ def train_model(
     if init_backbone is not None:
         model.load_backbone(init_backbone)
     model.to(device)
-    decay = [p for n, p in model.named_parameters() if p.ndim >= 2 and n != "pos"]
-    other = [p for n, p in model.named_parameters() if not (p.ndim >= 2 and n != "pos")]
+    groups: dict[tuple[bool, float], list[nn.Parameter]] = {}
+    for n, p in model.named_parameters():
+        decays = p.ndim >= 2 and n != "pos"
+        scale = (
+            cfg.backbone_lr_scale
+            if init_backbone is not None and not n.startswith("head.")
+            else 1.0
+        )
+        groups.setdefault((decays, scale), []).append(p)
     opt = torch.optim.AdamW(
-        [{"params": decay, "weight_decay": cfg.weight_decay}, {"params": other, "weight_decay": 0}],
+        [
+            {"params": ps, "weight_decay": cfg.weight_decay if decays else 0.0, "scale": scale}
+            for (decays, scale), ps in groups.items()
+        ],
         lr=cfg.lr,
     )
     loss_fn = nn.CrossEntropyLoss(label_smoothing=cfg.label_smoothing)
@@ -298,7 +326,7 @@ def train_model(
     best: tuple[float, int, dict[str, torch.Tensor]] | None = None
     for k, (x, mask, y) in enumerate(loader):
         for g in opt.param_groups:
-            g["lr"] = _lr_at(k, total, warmup, cfg.lr)
+            g["lr"] = _lr_at(k, total, warmup, cfg.lr) * g["scale"]
         loss = loss_fn(model(x.to(device), mask.to(device)), y.to(device))
         opt.zero_grad(set_to_none=True)
         loss.backward()
@@ -316,6 +344,8 @@ def train_model(
             epoch = (k + 1) // data.per_epoch
             if select is not None and (epoch % cfg.val_every == 0 or epoch == cfg.epochs):
                 score = select(model)
+                if not math.isfinite(score):  # a diverged model never wins
+                    score = -math.inf
                 model.train()
                 if log:
                     log(f"epoch {epoch}: validation score {score:.4f}")
@@ -325,9 +355,9 @@ def train_model(
                     best = (score, epoch, state)
     model = model.cpu()
     if best is None:
-        return model, cfg.epochs
+        return model, cfg.epochs, None
     model.load_state_dict(best[2])
-    return model, best[1]
+    return model, best[1], best[0]
 
 
 @torch.no_grad()
@@ -359,6 +389,8 @@ def pretrain(
 ) -> dict[str, Any]:
     """Train on a pretraining store and save the backbone; a few signers are held out to
     show that pretraining learned something that generalises across signers."""
+    if cfg.lr_candidates:
+        raise ConfigError("pretraining trains at lr; lr_candidates is for cross-validation")
     labels = sorted({it["label"] for it in store.items})
     lab = {k: i for i, k in enumerate(labels)}
     signers = sorted({it["signer_id"] for it in store.items})
@@ -373,7 +405,7 @@ def pretrain(
         if it["signer_id"] not in held
     ]
     test_idx = [i for i, it in enumerate(store.items) if it["signer_id"] in held]
-    model, _ = train_model(train_ex, len(labels), cfg, seed, log=log)
+    model, _, _ = train_model(train_ex, len(labels), cfg, seed, log=log)
     probs = predict(model, store, test_idx, device=cfg.device)
     y = np.array([lab[store.items[i]["label"]] for i in test_idx])
     top = topk_hits(probs, y)
@@ -441,7 +473,7 @@ def vocabulary_from_audit(audit: dict[str, Any]) -> list[str]:
 
 
 def _digest(doc: Any) -> str:
-    return hashlib.sha256(json_dump(doc).encode("utf-8")).hexdigest()
+    return sha256_text(json_text(doc))
 
 
 # Settings that change how fast a run goes but not what it learns.
@@ -457,6 +489,14 @@ def run_fingerprint(
 ) -> dict[str, Any]:
     """Everything a saved run's result depends on; a run is reused only if it matches."""
     learn = {k: v for k, v in cfg.to_dict().items() if k not in _RUNTIME_SETTINGS}
+    # Settings at their defaults, or without effect on this arm, are left out, so that runs
+    # saved before they existed (and scratch runs) still match.
+    if not learn["lr_candidates"]:
+        del learn["lr_candidates"]
+    else:
+        del learn["lr"]  # the candidates replace it
+    if learn["backbone_lr_scale"] == 1.0 or backbone is None:
+        del learn["backbone_lr_scale"]
     return {
         "vocabulary_sha256": _digest(vocabulary),
         "train_config_sha256": _digest(learn),
@@ -496,16 +536,34 @@ def _validation_split(
 
 
 def dictionary_examples(
-    dictionary: Store | None, lab: dict[str, int], exclude_signers: set[str]
+    dictionary: Store | None,
+    lab: dict[str, int],
+    exclude_signers: set[str],
+    held_out: Store | None = None,
 ) -> list[Example]:
     """Training-only dictionary clips: dictionary sources, no fold, and no clip of a signer
-    who is being tested (a dictionary model may also appear in the corpus)."""
+    who is being tested (a dictionary model may also appear in the corpus). With
+    ``held_out`` (the citation test store), no clip of it and no other recording of one of
+    its signs by the same signer is trained on."""
     if dictionary is None:
         return []
     from ..data.manifest import DICTIONARY_SOURCES
 
     if dictionary.meta.get("source_kind") != "dictionary":
         raise DataFormatError(f"{dictionary.root}: not a dictionary store")
+    held = held_out.items if held_out is not None else []
+    held_clips = {it["clip_id"] for it in held}
+    held_signers: dict[str, set[str | None]] = {}
+    for it in held:
+        held_signers.setdefault(it["label"], set()).add(it.get("signer_id"))
+
+    def same_signer_held(it: dict[str, Any]) -> bool:
+        # An unknown signer (None) on either side may be anyone, so it matches every signer.
+        signers = held_signers.get(it["label"], set())
+        return bool(signers) and (
+            it.get("signer_id") is None or None in signers or it.get("signer_id") in signers
+        )
+
     return [
         Example(dictionary, i, lab[it["label"]])
         for i, it in enumerate(dictionary.items)
@@ -513,6 +571,8 @@ def dictionary_examples(
         and it.get("fold") is None
         and it.get("source") in DICTIONARY_SOURCES
         and it.get("signer_id") not in exclude_signers
+        and it["clip_id"] not in held_clips
+        and not same_signer_held(it)
     ]
 
 
@@ -525,6 +585,7 @@ def cross_validate(
     seeds: list[int],
     arms: dict[str, Path | None],
     dictionary: Store | None = None,
+    citation: Store | None = None,
     folds: list[int] | None = None,
     log: Callable[[str], None] | None = None,
 ) -> list[dict[str, Any]]:
@@ -533,9 +594,23 @@ def cross_validate(
     ``arms`` maps an arm name to a backbone file, or None for random initialisation.
     Finished runs (``probs.npz`` present) made with the same inputs are reused, so an
     interrupted job can resume; runs made with other inputs are refused.
+
+    ``citation`` is a dictionary store whose clips no run trains on (nor other recordings of
+    the same sign by the same signer from ``dictionary``): every run's model also predicts
+    them (``citation_probs.npz``). Citation forms signed from rest are the condition of live
+    use, which corpus tokens cut from continuous signing are not.
     """
     if corpus.meta.get("source_kind") != "corpus":
         raise DataFormatError(f"{corpus.root}: not a corpus store")
+    if len(cfg.lr_candidates) > 1 and not cfg.val_groups:
+        raise ConfigError("choosing among several lr_candidates needs val_groups")
+    cit_idx: list[int] = []
+    cit_ref: dict[str, Any] | None = None
+    if citation is not None:
+        if citation.meta.get("source_kind") != "dictionary":
+            raise DataFormatError(f"{citation.root}: not a dictionary store")
+        cit_idx = [i for i, it in enumerate(citation.items) if it["label"] in set(vocabulary)]
+        cit_ref = _citation_ref(citation)
     lab = {s: i for i, s in enumerate(vocabulary)}
     items = corpus.items
     in_vocab = [
@@ -564,7 +639,10 @@ def cross_validate(
                 raise DataFormatError(
                     f"fold {fold}: signers in both training and test data: {sorted(overlap)}"
                 )
-            dict_ex = dictionary_examples(dictionary, lab, test_signers | val_signers)
+            dict_ex = dictionary_examples(dictionary, lab, test_signers | val_signers, citation)
+            if log and citation is not None and dictionary is not None:
+                kept = len(dictionary_examples(dictionary, lab, test_signers | val_signers))
+                log(f"fold {fold}: {kept - len(dict_ex)} dictionary clips held out as citation")
             y_val = np.array([lab[items[i]["label"]] for i in val_idx], np.int64)
 
             def select(
@@ -583,6 +661,15 @@ def cross_validate(
                 if (run_dir / "probs.npz").is_file():
                     run = read_json(run_dir / "run.json")
                     _check_fingerprint(run, prints[arm], run_dir)
+                    # The citation store also decides which dictionary clips are trained on,
+                    # so saved runs must have been made with the same one, or with none.
+                    if run.get("citation_store") != cit_ref or (
+                        cit_ref is not None and not (run_dir / "citation_probs.npz").is_file()
+                    ):
+                        raise ConfigError(
+                            f"{run_dir}: saved run was made with another citation store, or "
+                            "none; use a new output directory"
+                        )
                     done.append(run)
                     continue
                 if log:
@@ -590,15 +677,33 @@ def cross_validate(
                         f"run {run_dir.name}: {len(train_ex)} training clips, {len(test_idx)} test clips"
                     )
                 t0 = time.perf_counter()
-                model, epoch = train_model(
-                    train_ex,
-                    len(vocabulary),
-                    cfg,
-                    seed * 1000 + fold,
-                    backbone,
-                    log,
-                    select if val_idx else None,
-                )
+                # Every arm trains once per candidate learning rate, with the same seed, and
+                # keeps the model that scores best on the validation signers.
+                rates = cfg.lr_candidates or (cfg.lr,)
+                # Ties go to the earlier candidate (and, within a training, the later epoch).
+                if len(rates) > 1 and not val_idx:
+                    raise DataFormatError(
+                        f"fold {fold}: no validation tokens to choose a learning rate with"
+                    )
+                best_fit: tuple[float, SignNet, int, float] | None = None
+                for rate in rates:
+                    if log and len(rates) > 1:
+                        log(f"run {run_dir.name}: lr {rate:g}")
+                    model, epoch, score = train_model(
+                        train_ex,
+                        len(vocabulary),
+                        replace(cfg, lr=rate),
+                        seed * 1000 + fold,
+                        backbone,
+                        log,
+                        select if val_idx else None,
+                    )
+                    key = score if score is not None and math.isfinite(score) else -math.inf
+                    if best_fit is None or key > best_fit[0]:
+                        best_fit = (key, model, epoch, rate)
+                if best_fit is None:  # unreachable: rates is never empty
+                    raise ConfigError("no learning rate to train with")
+                _, model, epoch, chosen_lr = best_fit
                 probs = predict(model, corpus, test_idx, device=cfg.device)
                 y = np.array([lab[items[i]["label"]] for i in test_idx], np.int64)
                 hits = topk_hits(probs, y)
@@ -613,6 +718,8 @@ def cross_validate(
                     "validation_signers": sorted(val_signers),
                     "validation_clips": len(val_idx),
                     "epoch": epoch,
+                    "lr": chosen_lr,
+                    "citation_store": cit_ref,
                     "test_clips": len(test_idx),
                     "top1": round(float(hits[1].mean()), 4),
                     "top5": round(float(hits[5].mean()), 4),
@@ -622,6 +729,16 @@ def cross_validate(
                     "torch_version": torch.__version__,
                     "code_version": __version__,
                 }
+                if citation is not None:
+                    c_probs = predict(model, citation, cit_idx, device=cfg.device)
+                    c_y = np.array([lab[citation.items[i]["label"]] for i in cit_idx], np.int64)
+                    run_dir.mkdir(parents=True, exist_ok=True)
+                    np.savez_compressed(
+                        run_dir / "citation_probs.npz",
+                        probs=c_probs.astype(np.float32),
+                        labels=c_y,
+                        items=np.array(cit_idx, np.int64),
+                    )
                 _save_run(run_dir, run, probs, y, np.array(test_idx, np.int64))
                 done.append(run)
                 if log:
@@ -639,6 +756,14 @@ def _save_run(
     write_json(run_dir / "run.json.tmp", run)
     os.replace(run_dir / "run.json.tmp", run_dir / "run.json")
     os.replace(tmp_probs, run_dir / "probs.npz")
+
+
+def _citation_ref(store: Store) -> dict[str, Any]:
+    """What a citation test result depends on: the store's content, not where it lives."""
+    return {
+        "store_json_sha256": sha256_file(store.root / "store.json"),
+        "items": store.meta["items"],
+    }
 
 
 def _store_ref(store: Store) -> dict[str, Any]:
@@ -664,6 +789,32 @@ def _ece(probs: np.ndarray, y: np.ndarray, bins: int = 15) -> float:
 def _class_mean(hits: np.ndarray, y: np.ndarray) -> float:
     """Mean over the classes present in ``y`` of each class's hit rate."""
     return float(np.mean([hits[y == c].mean() for c in np.unique(y)]))
+
+
+def _citation_scores(runs: list[tuple[np.ndarray, np.ndarray] | None], n: int) -> dict[str, Any]:
+    """Class-balanced top-1 and top-5 on the held-out citation clips of the first ``n`` signs,
+    the mean over runs. None unless every run tested them, so that arms are compared on the
+    same runs."""
+    none = {"citation_top1": None, "citation_top5": None, "citation_signs": 0, "citation_runs": 0}
+    if not runs or any(r is None for r in runs):
+        return none
+    vals: dict[int, list[float]] = {1: [], 5: []}
+    signs = 0
+    for r in runs:
+        assert r is not None
+        probs, y = r
+        m = y < n
+        signs = len(np.unique(y[m]))
+        if not m.any():
+            return none
+        hits = topk_hits(probs[m][:, :n], y[m])
+        for k in (1, 5):
+            vals[k].append(_class_mean(hits[k], y[m]))
+    return {
+        **{f"citation_top{k}": round(float(np.mean(v)), 4) for k, v in vals.items()},
+        "citation_signs": signs,
+        "citation_runs": len(runs),
+    }
 
 
 TOKEN_BINS = [(20, 29), (30, 49), (50, 99), (100, 199), (200, None)]
@@ -707,14 +858,26 @@ def summarise(
             raise DataFormatError(
                 f"{d}: probabilities of shape {probs.shape} do not match {n_vocab} signs"
             )
+        citation = None
+        if (d / "citation_probs.npz").is_file():
+            with np.load(d / "citation_probs.npz") as z:
+                citation = (z["probs"], z["labels"])
         loaded[(run["arm"], run["seed"], run["fold"])] = {
             "run": run,
             "probs": probs,
             "labels": labels,
             "items": idx,
+            "citation": citation,
         }
     if not loaded:
         raise InputMissingError(f"no finished runs under {runs_dir}")
+    cit_refs = {
+        json_text(v["run"].get("citation_store")) for k, v in loaded.items() if k[1] in seeds
+    }
+    if len(cit_refs) > 1:
+        raise ConfigError(
+            f"{runs_dir}: runs were made with different citation stores (or some with none)"
+        )
     arms = sorted({k[0] for k in loaded})
     folds = list(range(N_FOLDS))
     sizes = list(range(min_size, n_vocab + 1, step))
@@ -815,6 +978,13 @@ def summarise(
                     "top5_micro": round(float(micro[5].mean()), 4),
                     "top1_micro": round(float(micro[1].mean()), 4),
                     "top5_prior_micro": round(float(prior_hits[j] / max(prior_total[j], 1)), 4),
+                    # Only for complete rows, so that both arms are scored on the same runs.
+                    **_citation_scores(
+                        [v["citation"] for k, v in loaded.items() if k[0] == arm and k[1] in seeds]
+                        if complete and len(fold_ids[n]) == N_FOLDS
+                        else [],
+                        n,
+                    ),
                     "fold_ids": fold_ids[n],
                     "top5_folds": [round(x, 4) for x in fold_vals[n][5]],
                     "top1_folds": [round(x, 4) for x in fold_vals[n][1]],
@@ -867,6 +1037,16 @@ def summarise(
             "top5_prior_micro": "token-weighted top-5 of guessing the five most frequent "
             "training signs for every token",
             "top5_folds": "class-balanced top-5 within each fold (mean over seeds), for spread",
+            "citation_top5": "class-balanced top-5 on held-out dictionary citation clips "
+            "(every dictionary source in the store), mean over the arm's runs, reported only "
+            "when every run was tested on them; citation signs from rest are the condition of "
+            "live use; given only for complete rows. No run trains on these clips or on another "
+            "dictionary recording of the same sign by the same or an unknown signer, but "
+            "citation signers may appear in the corpus training folds",
+            "lr": "with lr_candidates, each run's learning rate is chosen per arm on the "
+            "validation signers from the same candidates",
+            "vocabulary_selection": "candidates ranked by token count over all corpus signers, "
+            "test folds included: the sign set is chosen by frequency, never by accuracy",
             "by_tokens_per_sign": "top-5 over the whole trained vocabulary, not restricted to N",
             "tokens_per_sign": "corpus tokens of the sign outside the test fold, mean over "
             "folds (validation signers included)",
@@ -892,7 +1072,3 @@ def load_train_config(path: Path | None) -> TrainConfig:
     if not isinstance(doc, dict):
         raise ConfigError(f"{path}: top level must be a mapping")
     return TrainConfig.from_dict(doc)
-
-
-def json_dump(doc: Any) -> str:
-    return json.dumps(doc, sort_keys=True, ensure_ascii=False, indent=2)
