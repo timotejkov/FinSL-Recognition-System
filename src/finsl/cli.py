@@ -541,6 +541,8 @@ def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         tc = replace(tc, background=a.background)
     if a.spot_windows:
         tc = replace(tc, spot_windows=True)
+    if a.other_signs_only:
+        tc = replace(tc, background_windows=False)
     if a.backbone is not None and not a.backbone.is_file():
         raise InputMissingError(f"backbone not found: {a.backbone}")
     audit = read_json(a.audit)
@@ -840,6 +842,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--spot-windows",
         action="store_true",
         help="with --background: cut training windows as the demo cuts the stream",
+    )
+    ft.add_argument(
+        "--other-signs-only",
+        action="store_true",
+        help="with --background: the extra class is trained on whole signs outside the "
+        "vocabulary only, for a classifier behind a tagger",
     )
     ft.add_argument("--quiet", action="store_true")
     ft.set_defaults(func=cmd_model_fit)

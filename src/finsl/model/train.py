@@ -90,6 +90,10 @@ class TrainConfig:
     # see stream_window and off_windows) instead of by the token rule, so that the model
     # is trained on what it is slid over.
     spot_windows: bool = False
+    # With background: False leaves out the windows of rest and of parts of signs, so that
+    # the extra class is "another sign" only: for a classifier that is given cut signs (by
+    # the tagger) and has to turn away those outside its vocabulary, not to find signs.
+    background_windows: bool = True
     net: NetConfig = field(default_factory=NetConfig)
 
     def __post_init__(self) -> None:
@@ -104,6 +108,8 @@ class TrainConfig:
             raise ConfigError("background must be 0 or more")
         if self.spot_windows and not self.background:
             raise ConfigError("spot_windows needs the background setting above 0")
+        if self.spot_windows and not self.background_windows:
+            raise ConfigError("spot_windows is about the windows background_windows leaves out")
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> TrainConfig:
@@ -636,7 +642,8 @@ def background_examples(
     as far as it has that many. The remaining share is signs outside the vocabulary: every
     such dictionary clip (they are few, and made from rest like live signs), then tokens
     of ``corpus`` drawn at random, whatever their category. Corpus tokens without a fold
-    are left out, as they are from the signs.
+    are left out, as they are from the signs. Without ``cfg.background_windows`` there are
+    no windows of rest or parts, only whole clips.
     """
     from ..data.manifest import DICTIONARY_SOURCES
 
@@ -651,7 +658,10 @@ def background_examples(
             if it.get("fold") is None and it.get("source") in DICTIONARY_SOURCES
         ]
         cited = [Example(dictionary, i, label) for i, it in clips if it["label"] not in lab]
-    if cfg.spot_windows:
+    usable: dict[str, list[int]]
+    if not cfg.background_windows:
+        usable = {"rest": [], "part": []}
+    elif cfg.spot_windows:
         usable = {
             view: [i for i, it in clips if off_windows(it["span"], it["length"], view)]
             for view in windows
@@ -661,7 +671,8 @@ def background_examples(
             "rest": [i for i, it in clips if rest_sides(it["span"], it["length"], cfg.min_window)],
             "part": [i for i, it in clips if it["span"][1] - it["span"][0] >= 2 * cfg.min_window],
         }
-    share = n // (2 * (dictionary is not None) + (background_store is not None) + 1)
+    kinds_of_window = 2 * (dictionary is not None and cfg.background_windows)
+    share = n // (kinds_of_window + (background_store is not None) + 1)
     for view, of in usable.items():
         if of and dictionary is not None:  # with replacement: each use is another window
             windows[view] = [
@@ -949,6 +960,8 @@ def run_fingerprint(
         del learn["background"]
     if not learn["spot_windows"]:
         del learn["spot_windows"]
+    if learn["background_windows"]:
+        del learn["background_windows"]
     return {
         "vocabulary_sha256": _digest(vocabulary),
         "train_config_sha256": _digest(learn),
