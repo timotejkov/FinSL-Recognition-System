@@ -256,6 +256,11 @@ class Guide:
         self.attempts.append(attempt)
         return attempt
 
+    def undo(self) -> None:
+        """Take back the last attempt (a stray movement was scored), to make it again."""
+        if self.attempts:
+            self.attempts.pop()
+
     def summary(self) -> str:
         n = len(self.attempts)
         top1 = sum(a["top1"] for a in self.attempts)
@@ -530,11 +535,19 @@ def run(
                     if item is not None
                     else [("finished", h // 24), (guide.summary(), h // 18)]
                 )
-                panel = guide_panel(cv2, h, frame, [*lines, (previous, h // 24)])
+                hint = ("u: take back the last answer", h // 36)
+                panel = guide_panel(cv2, h, frame, [*lines, (previous, h // 24), hint])
                 bgr = np.hstack([bgr, panel])
             cv2.imshow(WINDOW, bgr)
-            if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
+            key = cv2.waitKey(1) & 0xFF
+            if key in (ord("q"), 27):
                 break
+            if key == ord("u") and guide is not None and guide.attempts:
+                guide.undo()
+                previous = "taken back: make this sign again"
+                if log is not None:
+                    with open(log / "guide.jsonl", "a", encoding="utf-8") as f:
+                        f.write(json.dumps({"undo": len(guide.attempts) + 1}) + "\n")
         else:
             last = recogniser.end()
             if last is not None:

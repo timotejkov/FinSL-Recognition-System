@@ -353,6 +353,8 @@ def test_guide_finds_reference_videos_and_scores_answers(tmp_path: Path, model_p
     assert guide.current is None and guide.summary() == "1 of 2 right, 2 of 2 in the top 3"
     with pytest.raises(ValueError):
         guide.record([("KOIRA", 1.0)])
+    guide.undo()  # the second answer was a stray movement
+    assert guide.current == items[1] and guide.summary() == "1 of 1 right, 1 of 1 in the top 3"
 
     import cv2
 
