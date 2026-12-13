@@ -20,7 +20,7 @@ from typing import Any
 
 from . import __version__
 from .config import load_config, override
-from .errors import EXIT_OK, DataFormatError, FinslError, InputMissingError
+from .errors import EXIT_OK, ConfigError, DataFormatError, FinslError, InputMissingError
 from .io_utils import read_json, write_json
 
 
@@ -67,10 +67,15 @@ def cmd_import_cfinsl(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     manifest_path = root / MANIFEST_NAME
     existing = read_manifest(manifest_path) if manifest_path.is_file() else []
     merged = merge_source(existing, rows, {importer.source})
-    folds = F.assign_folds(merged, F.load_folds(root / FOLDS_NAME))
+    links = F.load_links(root / FOLDS_NAME)
+    existing_folds = None if a.reassign_folds else F.load_folds(root / FOLDS_NAME)
+    folds = F.assign_folds(merged, existing_folds, links=links)
     F.apply_folds(merged, folds)
     write_manifest(manifest_path, merged)
-    F.write_folds(root / FOLDS_NAME, folds, merged)
+    F.write_folds(root / FOLDS_NAME, folds, merged, links)
+    warning = F.balance_warning(merged, folds)
+    if warning:
+        _err(f"finsl: warning: {warning}")
     record_source(
         root,
         importer.source,
@@ -83,6 +88,36 @@ def cmd_import_cfinsl(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     report["signers"] = len({r["signer_id"] for r in rows})
     write_json(root / f"import_report_{importer.source}.json", report)
     _emit(report, root / "import_report.json")
+    return EXIT_OK
+
+
+def cmd_folds_assign(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    """Reassign all folds from scratch by recording group and links (finsl.folds/2)."""
+    from .data import folds as F
+    from .data.manifest import FOLDS_NAME, MANIFEST_NAME, read_manifest, write_manifest
+
+    root: Path = a.root
+    manifest_path = root / MANIFEST_NAME
+    if not manifest_path.is_file():
+        raise InputMissingError(f"no manifest at {manifest_path}")
+    rows = read_manifest(manifest_path)
+    known = {r.get("signer_id") for r in rows if r.get("source") in F.CORPUS_SOURCES}
+    links = [] if a.clear_links else F.load_links(root / FOLDS_NAME)
+    links += [sorted({x.strip() for x in spec.split(",") if x.strip()}) for spec in a.link or []]
+    for group in links:
+        if len(group) < 2:
+            raise ConfigError(f"a link needs at least two signer IDs: {group}")
+        unknown = [x for x in group if x not in known]
+        if unknown:
+            raise ConfigError(f"linked signers not in the manifest: {unknown}")
+    folds = F.assign_folds(rows, None, links=links)
+    F.apply_folds(rows, folds)
+    write_manifest(manifest_path, rows)
+    F.write_folds(root / FOLDS_NAME, folds, rows, links)
+    warning = F.balance_warning(rows, folds)
+    if warning:
+        _err(f"finsl: warning: {warning}")
+    _emit(read_json(root / FOLDS_NAME))
     return EXIT_OK
 
 
@@ -499,6 +534,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--privacy-notice", help="URL of the project's published privacy notice (NFR-PRIV-03)"
     )
     c.add_argument("--signer-map", help="CSV eaf_stem,participant,signer_id")
+    c.add_argument(
+        "--reassign-folds",
+        action="store_true",
+        help="assign every fold afresh instead of keeping folds.json (keeps its links)",
+    )
     c.set_defaults(func=cmd_import_cfinsl)
     s = isub.add_parser(
         "signbank", help="dictionary export in finsl.dictionary-entry/1 JSON Lines (FR-DAT-02)"
@@ -642,6 +682,22 @@ def build_parser() -> argparse.ArgumentParser:
             cv.add_argument("--fold", type=int, action="append", choices=range(5))
             cv.add_argument("--quiet", action="store_true")
         cv.set_defaults(func=func)
+
+    fo = sub.add_parser("folds", help="cross-validation folds")
+    fosub = fo.add_subparsers(dest="folds_command", required=True)
+    fa = fosub.add_parser(
+        "assign", help="reassign every fold by recording group (signers recorded together)"
+    )
+    fa.add_argument("--root", type=Path, required=True, help="data root with manifest.jsonl")
+    fa.add_argument(
+        "--link",
+        action="append",
+        metavar="ID,ID[,ID...]",
+        help="signer IDs that may be the same person; kept in one fold (repeatable; added "
+        "to the links already recorded in folds.json)",
+    )
+    fa.add_argument("--clear-links", action="store_true", help="drop the recorded links first")
+    fa.set_defaults(func=cmd_folds_assign)
 
     sc = sub.add_parser("schema", help="print a packaged JSON Schema, or list them")
     sc.add_argument("name", nargs="?")
