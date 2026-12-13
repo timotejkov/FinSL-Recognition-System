@@ -361,3 +361,35 @@ def test_transfer_check_reads_cv_results(tmp_path: Path) -> None:
     p.write_text(json.dumps(doc))
     res = check_transfer(p, 0.9, 30)
     assert res.status == "pass"
+
+
+def test_training_does_not_depend_on_worker_processes(tmp_path: Path) -> None:
+    from finsl.model.train import Example, TrainConfig, train_model
+
+    rows, cache = _corpus(tmp_path, signers=2, reps=2)
+    build_corpus_store(
+        rows,
+        cache,
+        tmp_path / "store",
+        fps=FPS,
+        context_ms=200,
+        backend_meta=BACKEND,
+        manifest_sha256="0" * 64,
+    )
+    st = open_store(tmp_path / "store")
+    ex = [Example(st, i, int(it["label"][-1])) for i, it in enumerate(st.items)]
+    states = []
+    for workers in (0, 2):
+        cfg = TrainConfig.from_dict(
+            {
+                "epochs": 1,
+                "batch_size": 4,
+                "warmup_epochs": 1,
+                "device": "cpu",
+                "workers": workers,
+                "net": {"dim": 16, "blocks": 1, "heads": 2, "max_len": 32},
+            }
+        )
+        states.append(train_model(ex, 3, cfg, seed=5).state_dict())
+    for k in states[0]:
+        assert torch.allclose(states[0][k].float(), states[1][k].float(), atol=1e-5), k

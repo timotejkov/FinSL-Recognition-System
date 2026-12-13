@@ -57,6 +57,8 @@ class TrainConfig:
     frame_drop: float = 0.1
     hand_drop: float = 0.05
     threads: int = 0  # 0: leave torch's default
+    device: str = "auto"  # auto: CUDA, then Apple MPS, then CPU
+    workers: int = 0  # processes preparing batches; 0: in the training process
     net: NetConfig = field(default_factory=NetConfig)
 
     @classmethod
@@ -156,6 +158,61 @@ def _lr_at(step: int, total: int, warmup: int, base: float) -> float:
     return base * 0.5 * (1 + math.cos(math.pi * min(1.0, p)))
 
 
+def resolve_device(name: str) -> torch.device:
+    """``auto`` picks CUDA, then Apple's Metal (MPS), then the CPU."""
+    if name == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        mps = getattr(torch.backends, "mps", None)
+        if mps is not None and mps.is_available():
+            return torch.device("mps")
+        return torch.device("cpu")
+    return torch.device(name)
+
+
+_OPEN_STORES: dict[str, Store] = {}
+
+
+def _store_at(root: str) -> Store:
+    """Stores are memory-mapped; worker processes open their own mapping by path."""
+    if root not in _OPEN_STORES:
+        from .store import open_store
+
+        _OPEN_STORES[root] = open_store(Path(root))
+    return _OPEN_STORES[root]
+
+
+class _Batches(torch.utils.data.Dataset):
+    """One element per training batch of an epoch; augmentation is seeded per batch, so the
+    result does not depend on the number of worker processes."""
+
+    def __init__(
+        self,
+        refs: list[tuple[str, int]],
+        labels: np.ndarray,
+        order: np.ndarray,
+        cfg: TrainConfig,
+        seed: tuple[int, int],
+    ) -> None:
+        self.refs, self.labels, self.cfg, self.seed = refs, labels, cfg, seed
+        self.batches = [
+            order[b * cfg.batch_size : (b + 1) * cfg.batch_size]
+            for b in range(max(1, len(order) // cfg.batch_size))
+        ]
+
+    def __len__(self) -> int:
+        return len(self.batches)
+
+    def __getitem__(self, b: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        rng = np.random.default_rng([*self.seed, b])
+        idx = self.batches[b]
+        clips = [
+            train_view(_store_at(self.refs[i][0]), self.refs[i][1], self.cfg, rng) for i in idx
+        ]
+        x, mask = collate(clips)
+        return x, mask, torch.from_numpy(self.labels[idx]).long()
+
+
 def train_model(
     examples: list[Example],
     n_classes: int,
@@ -170,9 +227,11 @@ def train_model(
     rng = np.random.default_rng(seed)
     if cfg.threads:
         torch.set_num_threads(cfg.threads)
+    device = resolve_device(cfg.device)
     model = SignNet(n_classes, cfg.net)
     if init_backbone is not None:
         model.load_backbone(init_backbone)
+    model.to(device)
     decay = [p for n, p in model.named_parameters() if p.ndim >= 2 and n != "pos"]
     other = [p for n, p in model.named_parameters() if not (p.ndim >= 2 and n != "pos")]
     opt = torch.optim.AdamW(
@@ -185,41 +244,53 @@ def train_model(
     warmup = steps_per_epoch * cfg.warmup_epochs
     step = 0
     labels = np.array([e.label for e in examples])
+    refs = []
+    for e in examples:
+        _OPEN_STORES.setdefault(str(e.store.root), e.store)
+        refs.append((str(e.store.root), e.index))
     for epoch in range(cfg.epochs):
         model.train()
         order = rng.permutation(len(examples))
-        t0, run_loss = time.perf_counter(), 0.0
-        for b in range(steps_per_epoch):
-            idx = order[b * cfg.batch_size : (b + 1) * cfg.batch_size]
-            x, mask = collate(
-                [train_view(examples[i].store, examples[i].index, cfg, rng) for i in idx]
-            )
-            y = torch.from_numpy(labels[idx]).long()
+        loader = torch.utils.data.DataLoader(
+            _Batches(refs, labels, order, cfg, (seed, epoch)),
+            batch_size=None,
+            shuffle=False,
+            num_workers=cfg.workers,
+            persistent_workers=False,
+        )
+        t0 = time.perf_counter()
+        losses = []
+        for x, mask, y in loader:
             for g in opt.param_groups:
                 g["lr"] = _lr_at(step, total, warmup, cfg.lr)
-            loss = loss_fn(model(x, mask), y)
+            loss = loss_fn(model(x.to(device), mask.to(device)), y.to(device))
             opt.zero_grad(set_to_none=True)
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
             opt.step()
             step += 1
-            run_loss += loss.item()
+            losses.append(loss.detach())
         if log:
+            mean_loss = float(torch.stack(losses).mean())
             log(
-                f"epoch {epoch + 1}/{cfg.epochs} loss {run_loss / steps_per_epoch:.4f} "
-                f"({time.perf_counter() - t0:.0f} s)"
+                f"epoch {epoch + 1}/{cfg.epochs} loss {mean_loss:.4f} "
+                f"({time.perf_counter() - t0:.0f} s, {device.type})"
             )
-    return model
+    return model.cpu()
 
 
 @torch.no_grad()
-def predict(model: SignNet, store: Store, indices: list[int], batch: int = 256) -> np.ndarray:
+def predict(
+    model: SignNet, store: Store, indices: list[int], batch: int = 256, device: str = "auto"
+) -> np.ndarray:
     """Class probabilities (n, classes) for clips evaluated on their annotated span."""
-    model.eval()
+    dev = resolve_device(device)
+    model.eval().to(dev)
     out = []
     for b in range(0, len(indices), batch):
         x, mask = collate([eval_view(store, i, model.cfg.max_len) for i in indices[b : b + batch]])
-        out.append(torch.softmax(model(x, mask), dim=-1).numpy())
+        out.append(torch.softmax(model(x.to(dev), mask.to(dev)), dim=-1).float().cpu().numpy())
+    model.cpu()
     return np.concatenate(out) if out else np.zeros((0, model.head.out_features), np.float32)
 
 
@@ -247,7 +318,7 @@ def pretrain(
     ]
     test_idx = [i for i, it in enumerate(store.items) if it["signer_id"] in held]
     model = train_model(train_ex, len(labels), cfg, seed, log=log)
-    probs = predict(model, store, test_idx)
+    probs = predict(model, store, test_idx, device=cfg.device)
     y = np.array([lab[store.items[i]["label"]] for i in test_idx])
     top = topk_hits(probs, y)
     out.mkdir(parents=True, exist_ok=True)
@@ -366,7 +437,7 @@ def cross_validate(
                 model = train_model(
                     train_ex, len(vocabulary), cfg, seed * 1000 + fold, backbone, log
                 )
-                probs = predict(model, corpus, test_idx)
+                probs = predict(model, corpus, test_idx, device=cfg.device)
                 run_dir.mkdir(parents=True, exist_ok=True)
                 np.savez_compressed(
                     run_dir / "probs.npz",
