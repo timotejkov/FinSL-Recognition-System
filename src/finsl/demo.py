@@ -287,6 +287,10 @@ class Guide:
         self.attempts.append(attempt)
         return attempt
 
+    def skip(self) -> dict[str, Any]:
+        """The current sign was made and not recognised: a miss, and on to the next."""
+        return self.record([])
+
     def undo(self) -> None:
         """Take back the last attempt (a stray movement was scored), to make it again."""
         if self.attempts:
@@ -304,11 +308,14 @@ def guide_items(
 ) -> list[tuple[str, Path]]:
     """The programme for ``glosses`` (as the model names them, or without a bracketed
     variant where that is unambiguous), ``rounds`` times over. The reference video of a
-    sign is the first file under ``videos`` named like Signbank's, ``<gloss>-<id>_vid*``."""
+    sign is the first file under ``videos`` named like Signbank's, ``<gloss>-<id>_vid*``,
+    or the one named after ``@`` (``KOIRA@vid3706``): an entry can hold videos of several
+    forms, and the first is not always the usual one."""
     if not videos.is_dir():
         raise InputMissingError(f"no reference videos at {videos}")
     items = []
-    for name in glosses:
+    for entry in glosses:
+        name, _, video = entry.partition("@")
         match = [g for g in model.glosses if g == name] or [
             g for g in model.glosses if g.split("(")[0] == name
         ]
@@ -318,9 +325,12 @@ def guide_items(
                 f"its signs: {', '.join(model.glosses)}"
             )
         sign_id = model.signs[model.glosses.index(match[0])].rsplit(":", 1)[-1]
-        found = sorted(videos.rglob(f"*-{sign_id}_vid*.mp4"))
+        # Signbank names end in the video's number, some with a random suffix after it.
+        named = [f"{video}.mp4", f"{video}_*.mp4"] if video else ["vid*.mp4"]
+        found = sorted(f for end in named for f in videos.rglob(f"*-{sign_id}_{end}"))
         if not found:
-            raise InputMissingError(f"no reference video for {match[0]} ({sign_id}) in {videos}")
+            which = f"reference video {video}" if video else "reference video"
+            raise InputMissingError(f"no {which} for {match[0]} ({sign_id}) in {videos}")
         items.append((match[0], found[0]))
     return items * rounds
 
@@ -339,6 +349,12 @@ COLOURS = {
     "lips": (160, 160, 255),
 }
 RESULT_SHOWN_MS = 3000
+# A guided answer is complete when no sign has been followed for this long: the parts a
+# tagger cuts one sign into come without a pause.
+ANSWER_PAUSE_MS = 600
+# The stream of a logged session is saved this often, not only at the end: a session
+# that ends by closing the terminal leaves no chance to save then.
+STREAM_SAVED_MS = 30_000
 WINDOW = "FinSL demo (q: quit)"
 
 
@@ -623,12 +639,23 @@ class TagRecogniser:
         return None if self._row is None else {**self._row, "problem": problem}
 
 
-def save_stream(log: Path, t_ms: list[int], points: list[np.ndarray], aspect: float) -> Path:
+def save_stream(
+    log: Path, t_ms: list[int], points: list[np.ndarray], aspect: float, path: Path | None = None
+) -> Path:
     """Keep the landmarks of every frame of a session as ``stream-NNN.npz``, so that it can
-    be played again without the camera (:func:`replay`). Personal data, as the signs are."""
+    be played again without the camera (:func:`replay`). Personal data, as the signs are.
+    ``path`` is the file of an earlier call for the same session, which is replaced."""
     log.mkdir(parents=True, exist_ok=True)
-    path = log / f"stream-{len(list(log.glob('stream-*.npz'))) + 1:03d}.npz"
-    np.savez_compressed(path, t_ms=np.array(t_ms, np.int64), points=np.stack(points), aspect=aspect)
+    if path is None:
+        path = log / f"stream-{len(list(log.glob('stream-*.npz'))) + 1:03d}.npz"
+    # Written beside the file and moved over it: a session that is killed while saving
+    # keeps the last whole file.
+    part = path.with_name(path.name + ".part")
+    with open(part, "wb") as f:
+        np.savez_compressed(
+            f, t_ms=np.array(t_ms, np.int64), points=np.stack(points), aspect=aspect
+        )
+    part.replace(path)
     return path
 
 
@@ -692,8 +719,9 @@ def run(
     With ``log``, every sign that is found is saved there (:func:`save_sign`) with a picture
     of the window at that moment, and the landmarks of the whole session
     (:func:`save_stream`). With ``guide``, the right half of the window shows which
-    sign to make, with its reference video, and each classified sign is scored against it
-    (``guide.jsonl`` in ``log``)."""
+    sign to make, with its reference video, and what the demo recognised until the hands
+    pause is scored against it (``guide.jsonl`` in ``log``); n passes over a sign that was
+    not recognised, u takes the last answer back."""
     import cv2
 
     if not hasattr(backend, "stream"):
@@ -726,7 +754,26 @@ def run(
     hand = hand_note(recogniser.model, recogniser.hand)
     stream_t: list[int] = []
     stream_points: list[np.ndarray] = []
+    stream_path: Path | None = None
+    stream_saved = 0
     aspect = 0.0
+    # Confident results since the last guided answer, and the time of the newest.
+    said: list[list[tuple[str, float]]] = []
+    said_at = 0
+
+    def answer(attempt: dict[str, Any], verdict: str) -> str:
+        """A guided answer for the terminal, the log and the panel."""
+        assert guide is not None
+        line = f"{attempt['n']}. {attempt['expected']}: {verdict}"
+        print(line, flush=True)
+        if log is not None:
+            log.mkdir(parents=True, exist_ok=True)
+            with open(log / "guide.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(attempt, ensure_ascii=False) + "\n")
+        if guide.current is None:
+            print(guide.summary(), flush=True)
+        return line
+
     # Numbering goes on after the signs a folder already holds from earlier runs.
     signs = len(list(log.glob("sign-*.npz"))) if log is not None else 0
     ignored = ""
@@ -754,19 +801,26 @@ def run(
                 status = describe(new, sure)
                 print(status, flush=True)
                 result, result_at = (new, t) if sure else (None, 0)
-                if new and guide is not None and guide.current is not None:
-                    attempt = guide.record(new)
-                    verdict = "right" if attempt["top1"] else f"no: {new[0][0]} {new[0][1]:.0%}"
-                    previous = f"{attempt['n']}. {attempt['expected']}: {verdict}"
-                    print(previous, flush=True)
-                    if log is not None:
-                        log.mkdir(parents=True, exist_ok=True)
-                        with open(log / "guide.jsonl", "a", encoding="utf-8") as f:
-                            f.write(json.dumps(attempt, ensure_ascii=False) + "\n")
-                    if guide.current is None:
-                        print(guide.summary(), flush=True)
+                # In a guided test only a sign the demo commits to is an answer: with a
+                # tagger, movements that are no sign are cut too and stay unsure.
+                if new and sure and guide is not None and guide.current is not None:
+                    said.append(new)
+                    said_at = t
             elif t - result_at > RESULT_SHOWN_MS:
                 result = None
+            if said and not recogniser.signing and t - said_at >= ANSWER_PAUSE_MS:
+                # One sign of the programme is one answer, also when it was cut into
+                # several parts: the part the model is most certain of counts.
+                assert guide is not None
+                best = max(said, key=lambda r: r[0][1])
+                attempt = guide.record(best)
+                attempt["parts"] = len(said)
+                said = []
+                verdict = "right" if attempt["top1"] else f"no: {best[0][0]} {best[0][1]:.0%}"
+                previous = answer(attempt, verdict)
+            if log is not None and t - stream_saved >= STREAM_SAVED_MS:
+                stream_path = save_stream(log, stream_t, stream_points, aspect, stream_path)
+                stream_saved = t
             if recogniser.ignored and recogniser.ignored != ignored:
                 status = f"ignored: {recogniser.ignored}"
                 print(status, flush=True)
@@ -809,15 +863,22 @@ def run(
                     if item is not None
                     else [("finished", h // 24), (guide.summary(), h // 18)]
                 )
-                hint = ("u: take back the last answer", h // 36)
-                panel = guide_panel(cv2, h, frame, [*lines, (previous, h // 24), hint])
+                keys = [
+                    ("u: take back the last answer", h // 36),
+                    ("n: not recognised, next sign", h // 36),
+                ]
+                panel = guide_panel(cv2, h, frame, [*lines, (previous, h // 24), *keys])
                 bgr = np.hstack([bgr, panel])
             cv2.imshow(WINDOW, bgr)
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
                 break
+            if key == ord("n") and guide is not None and guide.current is not None:
+                said = []
+                previous = answer(guide.skip(), "not recognised")
             if key == ord("u") and guide is not None and guide.attempts:
                 guide.undo()
+                said = []
                 previous = "taken back: make this sign again"
                 if log is not None:
                     with open(log / "guide.jsonl", "a", encoding="utf-8") as f:
@@ -832,5 +893,5 @@ def run(
         if trace is not None:
             trace.close()
         if log is not None and stream_t:
-            save_stream(log, stream_t, stream_points, aspect)
+            save_stream(log, stream_t, stream_points, aspect, stream_path)
         cv2.destroyAllWindows()
