@@ -425,3 +425,34 @@ def test_trace_rows_record_what_the_segmenter_saw() -> None:
     assert rows[5]["wrists"][1] == rows[5]["rest"][1] == [0.38, 0.78]  # right wrist at rest
     assert rows[20]["rest"] == rows[14]["rest"]  # frozen during the sign
     assert rows[20]["hands"] == [True, True] and rows[20]["problem"] is None
+
+
+def test_the_tagger_recogniser_reports_a_sign_cut_in_two_once() -> None:
+    from collections import deque
+    from types import SimpleNamespace
+
+    from finsl.demo import TagRecogniser
+
+    # What the classifier says of the cut that starts at each frame: (sign, probability).
+    says = {0: (0, 0.6), 10: (0, 0.9), 20: (0, 0.8), 35: (0, 0.7), 45: (0, 0.2), 55: (0, 0.8)}
+
+    def classify(clip: np.ndarray, span: tuple[int, int], *_: object) -> np.ndarray:
+        sign, p = says[int(clip[span[0], 0, 0])]
+        probs = np.full(3, (1 - p) / 2)
+        probs[sign] = p
+        return probs
+
+    model = SimpleNamespace(fps=25.0, glosses=["A", "B", "C"], classify=classify)
+    tagger = SimpleNamespace(fps=25.0, begin=0.2, reference_frames=75)
+    live = TagRecogniser(model, tagger, context=0)  # type: ignore[arg-type]
+    live._clip = deque(np.full((99, 2), float(k), np.float32) for k in range(70))
+
+    def reported(cut: tuple[int, int]) -> str | None:
+        result = live._classify(cut)
+        return None if result is None else f"{result[0][0]} {result[0][1]:.1f}"
+
+    # Three cuts that touch are one sign, reported when its first part ends (so with that
+    # part's probability, where spot_segments gives the best part's).
+    assert [reported(c) for c in [(0, 10), (10, 20), (20, 30)]] == ["A 0.6", None, None]
+    # After a gap it is a new sign, and so it is after a cut the classifier was unsure of.
+    assert [reported(c) for c in [(35, 45), (45, 55), (55, 65)]] == ["A 0.7", "B 0.4", "A 0.8"]

@@ -488,7 +488,9 @@ class TagRecogniser:
     """Cuts the stream with a tagger (a model that marks for every frame whether a sign
     begins, goes on or there is none; :mod:`finsl.model.tagger`) and names each cut with
     the classifier, as :func:`finsl.model.spot.spot_segments` does for a recording. A sign
-    is reported about a third of a second after it ends."""
+    is reported about a third of a second after it ends. A sign the tagger cuts in two is
+    reported once, at its first part and with that part's probability (a recording gets
+    the best part's)."""
 
     model: SignModel
     tagger: Tagger
