@@ -15,6 +15,7 @@ from finsl.errors import ConfigError, DataFormatError
 from finsl.landmarks.cache import cache_key, entry_path
 from finsl.landmarks.format import LandmarkSequence
 from finsl.model import features as F
+from finsl.model.segment import signing_span, span_rule
 from finsl.model.store import (
     build_cache_store,
     build_gislr_store,
@@ -487,6 +488,97 @@ def test_cross_validation_end_to_end(tmp_path: Path) -> None:
         summarise(st, vocab[:2], tmp_path / "cv", seeds=[0], min_size=2, step=1)
 
 
+def _at_rest(n: int, rng: np.random.Generator) -> dict[str, np.ndarray]:
+    """The synthetic signer with both hands at the hip, as before and after a citation sign."""
+    parts = _signer_frames(n, 0, rng)
+    for wrist, side, xy in ((16, "right", (0.38, 0.78)), (15, "left", (0.62, 0.78))):
+        parts["pose"][:, wrist, :2] = xy
+        parts[f"{side}_hand"][:, :, :2] = np.array(xy) + np.linspace(0, 0.03, 21)[:, None]
+    return parts
+
+
+def test_dictionary_span_is_the_signing_between_the_rests(tmp_path: Path) -> None:
+    rng = np.random.default_rng(0)
+    cache = tmp_path / "cache"
+    clips = {
+        "signed": [_at_rest(10, rng), _signer_frames(25, 1, rng), _at_rest(15, rng)],
+        "resting": [_at_rest(30, rng)],
+        "no rest": [_signer_frames(25, 2, rng)],
+    }
+    rows = []
+    for k, (name, segs) in enumerate(clips.items()):
+        for seg in segs:
+            seg["face"] = _face(len(seg["pose"]), 1.0)
+        sha = f"{k + 50:064x}"
+        _write_cache(cache, sha, {key: np.concatenate([g[key] for g in segs]) for key in segs[0]})
+        rows.append(
+            {
+                "clip_id": f"signbank:{name}",
+                "source": "signbank",
+                "sign_id": "signbank:101",
+                "signer_id": None,
+                "video_sha256": sha,
+                "crop": None,
+            }
+        )
+    meta = build_cache_store(
+        rows,
+        cache,
+        tmp_path / "dict",
+        kind="dictionary",
+        context_ms=0,
+        fps=FPS,
+        backend_meta=BACKEND,
+        manifest_sha256="0" * 64,
+    )
+    items = {it["clip_id"]: it for it in open_store(tmp_path / "dict").items}
+    # The whole clip is stored, so training can jitter the boundaries into the rests.
+    assert items["signbank:signed"]["length"] == 50
+    # The sign is frames 10-34; the hands dropping back still counts as moving.
+    assert items["signbank:signed"]["span"] == [10, 38]
+    assert "signbank:resting" not in items  # no sign in it
+    assert items["signbank:no rest"]["span"] == [1, 25]
+    assert meta["span_rule"] == span_rule()
+    assert meta["span_rule"]["gap_ms"] == 300
+    report = meta["report"]
+    assert report["rows_unusable"] == 1
+    assert report["spans_nearly_whole_clip"] == 1
+    assert report["span_share_median"] == pytest.approx((28 / 50 + 24 / 25) / 2)
+
+
+def _clip_features(segs: list[dict[str, np.ndarray]]) -> np.ndarray:
+    for seg in segs:
+        seg["face"] = _face(len(seg["pose"]), 1.0)
+    feats = F.featurise(_raw({k: np.concatenate([g[k] for g in segs]) for k in segs[0]}), FPS, 1.0)
+    assert feats is not None
+    return feats
+
+
+@pytest.mark.parametrize(
+    ("frames", "span"),
+    [
+        # (rest, sign, rest, sign, ...) in frames of 40 ms
+        ((3, 10, 2, 8, 5), (3, 26)),  # hands down for 80 ms inside a sign: one sign
+        ((3, 2, 30, 20, 5), (35, 58)),  # a twitch long before the sign is not part of it
+        ((5, 20, 30, 2, 5), (5, 28)),  # nor one long after it
+        ((5, 14, 20, 25, 5), (39, 67)),  # two signs: the longer
+        ((10, 3, 10), None),  # 120 ms away from rest is no sign
+        ((30,), None),
+    ],
+)
+def test_signing_span_is_the_longest_sign_the_segmenter_cuts(
+    frames: tuple[int, ...], span: tuple[int, int] | None
+) -> None:
+    rng = np.random.default_rng(0)
+    feats = _clip_features(
+        [
+            _at_rest(n, rng) if k % 2 == 0 else _signer_frames(n, 1, rng)
+            for k, n in enumerate(frames)
+        ]
+    )
+    assert signing_span(feats, FPS, 1.0) == span
+
+
 def test_dictionary_clips_of_test_signers_are_not_trained_on(tmp_path: Path) -> None:
     from finsl.model.train import dictionary_examples
 
@@ -520,6 +612,11 @@ def test_dictionary_clips_of_test_signers_are_not_trained_on(tmp_path: Path) -> 
     assert len(dictionary_examples(d, lab, {"signer-0"})) == 3
     with pytest.raises(DataFormatError, match="not a dictionary store"):
         dictionary_examples(open_store(tmp_path / "store"), lab, set())
+    meta = json.loads((tmp_path / "dict" / "store.json").read_text())
+    meta["span_rule"] = dict(meta["span_rule"], gap_ms=1000)
+    (tmp_path / "dict" / "store.json").write_text(json.dumps(meta))
+    with pytest.raises(DataFormatError, match="rebuild it"):
+        dictionary_examples(open_store(tmp_path / "dict"), lab, set())
 
 
 def test_train_view_handles_one_frame_spans(tmp_path: Path) -> None:

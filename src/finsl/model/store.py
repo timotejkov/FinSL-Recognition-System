@@ -12,8 +12,10 @@ A store is a directory holding every clip of one source after :func:`features.fe
 
 Corpus clips are cut with a margin of context around the annotation (``context_ms``) so
 that training can jitter the boundaries; ``span`` gives the annotated frames inside the
-clip, which is what evaluation uses. Normalisation and mirroring happen when a window is
-taken from a clip (``features.prepare``), from that window's frames only.
+clip, which is what evaluation uses. A dictionary clip is stored whole and has no
+annotation: the signer starts and ends at rest, and its ``span`` is the stretch with a hand
+away from rest as the live demo's segmenter cuts it (``segment.signing_span``). A
+dictionary clip in which it finds no sign is left out.
 
 Stores hold landmarks of identifiable recordings and inherit the licence of their source:
 they stay on the controller's own machines like the cache they are built from.
@@ -35,6 +37,7 @@ from .. import __version__
 from ..errors import DataFormatError, InputMissingError
 from ..io_utils import sha256_file, utc_now, write_json
 from . import features as F
+from .segment import signing_span, span_rule
 
 SCHEMA = "finsl.feature-store/1"
 LAYOUT = {
@@ -175,6 +178,13 @@ def _check_hand_sides(agreement: list[float], what: str) -> float | None:
     return round(mean, 4)
 
 
+def _span_report(shares: list[float]) -> dict[str, Any]:
+    return {
+        "span_share_median": round(float(np.median(shares)), 4) if shares else None,
+        "spans_nearly_whole_clip": sum(s > 0.9 for s in shares),
+    }
+
+
 def build_cache_store(
     rows: list[dict[str, Any]],
     cache_dir: Path,
@@ -191,8 +201,11 @@ def build_cache_store(
     """Featurise manifest rows with a Signbank ID from the landmark cache.
 
     ``kind`` "corpus" takes corpus tokens of the given categories, cut with ``context_ms``
-    of context; "dictionary" takes dictionary citation clips (training only, no fold), cut
-    at their own boundaries: give ``context_ms`` 0 for them.
+    of context; "dictionary" takes dictionary citation clips (no fold) whole: give
+    ``context_ms`` 0 for them. Their span is the signing between the rests before and
+    after it; a clip in which no sign is found counts as unusable. The report gives the
+    median share of a clip that is span, and how many spans are nearly the whole clip
+    (no rest was seen, so nothing was cut).
     """
     from ..data.manifest import CORPUS_SOURCES, DICTIONARY_SOURCES
     from ..landmarks.cache import row_entry_path
@@ -221,6 +234,7 @@ def build_cache_store(
     agreement: list[float] = []
     ratios: list[float] = []
     left_spans = 0
+    span_shares: list[float] = []
     try:
         for k, (path, unit_rows) in enumerate(sorted(by_unit.items())):
             t_ms, parts, aspect = _cache_raw(path)
@@ -246,6 +260,13 @@ def build_cache_store(
                 s0 = int(np.floor((start - t0) * fps / 1000.0 + 1e-9))
                 s1 = int(np.ceil((end - t0) * fps / 1000.0 - 1e-9))
                 s0, s1 = max(0, s0), min(len(feats), max(s1, s0 + 1))
+                if kind == "dictionary":
+                    signing = signing_span(feats, fps, aspect)
+                    if signing is None:
+                        skipped += 1
+                        continue
+                    s0, s1 = signing
+                    span_shares.append((s1 - s0) / len(feats))
                 view = F.normalise(feats[s0:s1], F.shoulder_frame(feats)) if s1 > s0 else None
                 if view is None:
                     skipped += 1
@@ -283,12 +304,14 @@ def build_cache_store(
         {
             "source_kind": kind,
             "context_ms": context_ms,
+            **({"span_rule": span_rule()} if kind == "dictionary" else {}),
             "inputs": {"manifest_sha256": manifest_sha256, "backend": backend_meta},
             "report": {
                 "rows_selected": len(todo),
                 "rows_without_landmarks": missing,
                 "rows_unusable": skipped,
                 "left_dominant_spans": left_spans,
+                **(_span_report(span_shares) if kind == "dictionary" else {}),
                 "hand_side_agreement_mean": hand_sides,
                 "face_ratio_median": round(float(np.median(ratios)), 4) if ratios else None,
             },
