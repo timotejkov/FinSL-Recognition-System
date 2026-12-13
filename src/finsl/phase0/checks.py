@@ -358,12 +358,18 @@ def check_transfer(
 ) -> CheckResult:
     """Read cross-validation results produced by M1 training code.
 
-    Expected document (``finsl.cv-results/1``)::
+    Expected document (``finsl.cv-results/2``)::
 
-        {"schema": "finsl.cv-results/1",
+        {"schema": "finsl.cv-results/2",
          "runs": [{"vocabulary_size": 30, "pretrained": true, "tokens_per_sign_min": 20,
+                   "top5": 0.92, "fold_ids": [0, 1, 2, 3, 4],
                    "top5_folds": [0.93, 0.91, 0.95, 0.90, 0.92], "seeds": 3,
                    "complete": true}, ...]}
+
+    ``top5`` decides. It is class-balanced (each sign's hit rate pooled over the folds,
+    averaged over the signs), because the live test set signs every vocabulary sign equally
+    often; the token-weighted rate of the corpus, where a few signs make up most tokens,
+    would overstate it. ``top5_folds`` shows the spread over signer folds.
 
     Only complete rows decide: ``complete`` true, one value per signer fold and at least
     ``min_seeds`` seeds. The estimated N of an arm is the largest vocabulary size up to
@@ -376,7 +382,7 @@ def check_transfer(
         "folds": folds,
         "min_seeds": min_seeds,
     }
-    pending = "cross-validation results from the transfer-learning experiment (finsl.cv-results/1)"
+    pending = "cross-validation results from the transfer-learning experiment (finsl.cv-results/2)"
     if results is None or not results.is_file():
         return CheckResult(
             "transfer",
@@ -389,21 +395,23 @@ def check_transfer(
     doc = read_json(results)
     if (
         not isinstance(doc, dict)
-        or doc.get("schema") != "finsl.cv-results/1"
+        or doc.get("schema") != "finsl.cv-results/2"
         or not isinstance(doc.get("runs"), list)
     ):
-        raise DataFormatError(f"{results}: not a finsl.cv-results/1 document")
+        raise DataFormatError(f"{results}: not a finsl.cv-results/2 document")
     if not doc["runs"]:
-        raise DataFormatError(f"{results}: finsl.cv-results/1 lists no runs")
+        raise DataFormatError(f"{results}: finsl.cv-results/2 lists no runs")
     table = []
     incomplete = 0
     for i, run in enumerate(doc["runs"]):
         _check_run(run, f"{results}: runs[{i}]")
         fold_values = [float(x) for x in run["top5_folds"]]
+        fold_ids = run["fold_ids"]
         seeds = run.get("seeds")
         if (
             run.get("complete") is not True
             or len(fold_values) != folds
+            or sorted(fold_ids) != list(range(folds))
             or not isinstance(seeds, int)
             or seeds < min_seeds
         ):
@@ -413,10 +421,13 @@ def check_transfer(
             {
                 "vocabulary_size": int(run["vocabulary_size"]),
                 "pretrained": bool(run["pretrained"]),
-                "top5_mean": round(sum(fold_values) / len(fold_values), 4),
-                "top5_min": round(min(fold_values), 4),
-                "top5_sd": round(float(_sd(fold_values)), 4),
+                "top5": float(run["top5"]),
+                "top5_fold_min": round(min(fold_values), 4),
+                "top5_fold_sd": _sd(fold_values),
+                "top5_micro": run.get("top5_micro"),
+                "top5_prior_micro": run.get("top5_prior_micro"),
                 "tokens_per_sign_min": run.get("tokens_per_sign_min"),
+                "by_fold": dict(zip(fold_ids, fold_values, strict=True)),
             }
         )
     inputs = {"results": file_ref(results)}
@@ -439,14 +450,42 @@ def check_transfer(
         )
         n = None
         for r in rows:
-            if r["top5_mean"] < min_top5:
+            if r["top5"] < min_top5:
                 break
             n = r["vocabulary_size"]
         return n
 
     n_pre, n_scratch = best_n(True), best_n(False)
+    # Effect of pretraining at the same N. Both arms are tested on the same signer folds,
+    # so the per-fold differences are paired by fold ID.
+    by_key: dict[tuple[bool, int], dict[str, Any]] = {}
+    for r in table:
+        key = (r["pretrained"], r["vocabulary_size"])
+        if key in by_key:
+            raise DataFormatError(f"{results}: two complete rows for {key} (pretrained, N)")
+        by_key[key] = r
+    pretraining_effect = []
+    for (pre, size), with_pre in sorted(by_key.items()):
+        without = by_key.get((False, size))
+        if pre and without is not None:
+            d = [
+                with_pre["by_fold"][f] - without["by_fold"][f] for f in sorted(with_pre["by_fold"])
+            ]
+            pretraining_effect.append(
+                {
+                    "vocabulary_size": size,
+                    "top5_difference": round(with_pre["top5"] - without["top5"], 4),
+                    "fold_difference_min": round(min(d), 4),
+                    "fold_difference_max": round(max(d), 4),
+                    "fold_difference_sd": _sd(d),
+                    "folds_improved": sum(x > 0 for x in d),
+                }
+            )
+    for r in table:
+        del r["by_fold"]
     metrics = {
         "runs": sorted(table, key=lambda r: (not r["pretrained"], r["vocabulary_size"])),
+        "pretraining_effect": pretraining_effect,
         "estimated_n_pretrained": n_pre,
         "estimated_n_without_pretraining": n_scratch,
         "incomplete_rows": incomplete,
@@ -473,9 +512,12 @@ def check_transfer(
     )
 
 
-def _sd(values: list[float]) -> float:
+def _sd(values: list[float]) -> float | None:
+    """Sample standard deviation (n - 1), rounded; None for fewer than two values."""
+    if len(values) < 2:
+        return None
     m = sum(values) / len(values)
-    return (sum((v - m) ** 2 for v in values) / len(values)) ** 0.5
+    return round((sum((v - m) ** 2 for v in values) / (len(values) - 1)) ** 0.5, 4)
 
 
 def _check_run(run: Any, where: str) -> None:
@@ -486,6 +528,9 @@ def _check_run(run: Any, where: str) -> None:
         raise DataFormatError(f"{where}: vocabulary_size must be a positive integer")
     if not isinstance(run.get("pretrained"), bool):
         raise DataFormatError(f"{where}: pretrained must be true or false")
+    top5 = run.get("top5")
+    if not isinstance(top5, (int, float)) or isinstance(top5, bool) or not 0.0 <= top5 <= 1.0:
+        raise DataFormatError(f"{where}: top5 must be a share in [0, 1]")
     folds = run.get("top5_folds")
     if (
         not isinstance(folds, list)
@@ -496,6 +541,16 @@ def _check_run(run: Any, where: str) -> None:
         )
     ):
         raise DataFormatError(f"{where}: top5_folds must be a non-empty list of shares in [0, 1]")
+    ids = run.get("fold_ids")
+    if (
+        not isinstance(ids, list)
+        or len(ids) != len(folds)
+        or len(set(ids)) != len(ids)
+        or not all(isinstance(x, int) and not isinstance(x, bool) for x in ids)
+    ):
+        raise DataFormatError(
+            f"{where}: fold_ids must list one distinct integer per value of top5_folds"
+        )
 
 
 # ------------------------------------------------------------------------ test-signers

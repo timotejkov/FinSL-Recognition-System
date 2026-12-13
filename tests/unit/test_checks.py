@@ -81,7 +81,9 @@ def _cv_row(n: int, pretrained: bool, folds: list[float], **kw: object) -> dict[
     return {
         "vocabulary_size": n,
         "pretrained": pretrained,
+        "top5": sum(folds) / len(folds),
         "top5_folds": folds,
+        "fold_ids": list(range(len(folds))),
         "seeds": 3,
         "complete": True,
         **kw,
@@ -90,7 +92,7 @@ def _cv_row(n: int, pretrained: bool, folds: list[float], **kw: object) -> dict[
 
 def _transfer(tmp_path: Path, runs: list[dict[str, object]]) -> tuple[int, dict]:
     res = tmp_path / "cv.json"
-    res.write_text(json.dumps({"schema": "finsl.cv-results/1", "runs": runs}))
+    res.write_text(json.dumps({"schema": "finsl.cv-results/2", "runs": runs}))
     return _run("check", "transfer", "--results", str(res), "--out", str(tmp_path / "t.json"))
 
 
@@ -124,7 +126,14 @@ def test_transfer_n_is_the_largest_size_with_every_smaller_size_passing(tmp_path
         _cv_row(30, True, [0.95]),  # one fold only
         _cv_row(30, True, [0.95] * 5, seeds=1),
         _cv_row(30, True, [0.95] * 5, complete=False),
-        {"vocabulary_size": 30, "pretrained": True, "top5_folds": [0.95] * 5},
+        {
+            "vocabulary_size": 30,
+            "pretrained": True,
+            "top5": 0.95,
+            "top5_folds": [0.95] * 5,
+            "fold_ids": [0, 1, 2, 3, 4],
+        },
+        _cv_row(30, True, [0.95] * 5, fold_ids=[0, 1, 2, 3, 5]),  # not the five folds
     ],
 )
 def test_transfer_is_blocked_on_incomplete_experiments(tmp_path: Path, row: dict) -> None:

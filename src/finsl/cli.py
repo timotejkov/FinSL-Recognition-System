@@ -596,7 +596,7 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "landmark-compat":
             sp.add_argument("--reference", type=Path, help="GISLR landmark Parquet file")
         if name == "transfer":
-            sp.add_argument("--results", type=Path, help="finsl.cv-results/1 document")
+            sp.add_argument("--results", type=Path, help="finsl.cv-results/2 document")
         if name == "test-signers":
             sp.add_argument("--roster", type=Path, help="finsl.test-signers/1 document")
         sp.set_defaults(func=cmd_check)

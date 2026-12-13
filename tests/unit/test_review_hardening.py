@@ -224,11 +224,21 @@ def test_benchmark_with_too_few_frames_is_missing_input() -> None:
         [{"vocabulary_size": 30, "pretrained": True}],
         [{"vocabulary_size": 30, "pretrained": "yes", "top5_folds": [0.9]}],
         [{"vocabulary_size": 30, "pretrained": True, "top5_folds": [93]}],
+        [{"vocabulary_size": 30, "pretrained": True, "top5": 0.9, "top5_folds": [0.9]}],
+        [
+            {
+                "vocabulary_size": 30,
+                "pretrained": True,
+                "top5": 0.9,
+                "top5_folds": [0.9, 0.9],
+                "fold_ids": [0, "a"],
+            }
+        ],
     ],
 )
 def test_malformed_cv_results_are_data_errors(tmp_path: Path, runs: list[Any]) -> None:
     p = tmp_path / "cv.json"
-    p.write_text(json.dumps({"schema": "finsl.cv-results/1", "runs": runs}))
+    p.write_text(json.dumps({"schema": "finsl.cv-results/2", "runs": runs}))
     with pytest.raises(DataFormatError):
         check_transfer(p, 0.9, 30)
 
