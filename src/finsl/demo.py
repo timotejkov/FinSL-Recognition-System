@@ -85,7 +85,7 @@ class Segmenter:
     _start: int | None = field(default=None, init=False)
     _last: int = field(default=0, init=False)
     _dropped: bool = field(default=False, init=False)
-    _last_seen: int = field(default=0, init=False)
+    _prev_t: int = field(default=0, init=False)
     _moved: int = field(default=0, init=False)  # last frame with a wrist moving fast
 
     def _active(self, t_ms: int, points: np.ndarray) -> bool:
@@ -117,9 +117,9 @@ class Segmenter:
             if away or moving:
                 active = True
             elif self._start is None:
-                follow = min(1.0, (t_ms - self._last_seen) / self.rest_follow_ms)
+                follow = min(1.0, (t_ms - self._prev_t) / self.rest_follow_ms)
                 self._rest[i] = None if not ok else rest + (w - rest) * follow
-        self._last_seen = t_ms
+        self._prev_t = t_ms
         return active
 
     def feed(self, t_ms: int, points: np.ndarray) -> Segment | None:
