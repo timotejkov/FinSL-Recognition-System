@@ -1,3 +1,5 @@
+# A plain `pre-commit install` sets up both the pre-commit and the commit-msg hook.
+default_install_hook_types: [pre-commit, commit-msg]
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.6.9

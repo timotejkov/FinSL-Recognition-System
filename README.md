@@ -1,8 +1,10 @@
 # FinSL Recognition System
 
-Recognition of isolated Finnish Sign Language (FinSL, *suomalainen viittomakieli*) signs from an ordinary camera. Video is turned into body, hand and face landmarks with MediaPipe on the user's machine, and a small neural network classifies each sign from the landmarks into a vocabulary of [Suomen Signbank](https://signbank.csc.fi/) glosses.
+Software that recognises signs of Finnish Sign Language (FinSL, *suomalainen viittomakieli*) from an ordinary camera. It watches a signer, follows the hands, arms and face, and names each sign it knows with its label in [Suomen Signbank](https://signbank.csc.fi/), the reference dictionary of FinSL.
 
-The repository holds the recognition core only: data tooling, landmark extraction, model training and evaluation, and a camera demo. It is a Python package with a command-line tool, `finsl`. No data and no trained models are included.
+It recognises signs one at a time from a fixed vocabulary. It does not translate sentences.
+
+The repository holds the recognition core: the tools that prepare the data, the code that trains and tests the models, and a demo that runs a trained model on a camera. Everything is one Python package with one command-line tool, `finsl`. Neither data nor trained models are included; the data comes from the sources listed under [Data](#data).
 
 ## Status
 
@@ -10,87 +12,209 @@ Under development; nothing is released yet.
 
 | Part | State |
 | --- | --- |
-| Import of the corpus and dictionaries, landmark cache, data audit | Working |
-| Isolated-sign model: training, cross-validation by signer, optional ASL pretraining | Working, accepted at a 30-sign vocabulary |
-| Live camera demo | Working, not yet formally tested with signers |
-| Larger vocabulary, live test set with fluent signers | In progress |
+| Data import, landmark extraction, data audit | Working |
+| Sign classifier: training and testing on signers it has never seen | Working, accepted at a 30-sign vocabulary |
+| Camera demo | Working, not yet formally tested with signers |
+| Finding where signs start and end in continuous signing | Built, accuracy not yet good enough |
+| Larger vocabulary, test set recorded with fluent signers | In progress |
 | Speed benchmark on minimum-class hardware | Open ([#11](https://github.com/timotejkov/FinSL-Recognition-System/issues/11)) |
-| Fingerspelled letters, exported model bundles | Not started |
-| Sign spotting and continuous signing | Not planned for the first version |
+| Fingerspelled letters, model files in an exchange format | Not started |
+| Sentence-level recognition | Not planned for the first version |
 
 Requirements and milestones are in the [PRD](https://github.com/timotejkov/FinSL-Recognition-System/wiki/PRD) in the project wiki. Open work is in the [issue tracker](https://github.com/timotejkov/FinSL-Recognition-System/issues).
 
+## How it works
+
+```mermaid
+flowchart LR
+    V[Camera or video] --> L[Landmarks<br>MediaPipe]
+    L --> F[Features<br>99 points per frame]
+    F --> T[Sign finder<br>where is a sign?]
+    T --> C[Sign classifier<br>which sign is it?]
+    C --> R[Sign label<br>and probability]
+```
+
+### 1. Landmarks
+
+Each video frame goes through Google's [MediaPipe Holistic Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/holistic_landmarker), which finds the positions of points on the body, hands and face. Everything after this step works on those positions, never on the picture. This keeps the models small, makes them indifferent to clothing, background and lighting, and means no video has to leave the machine.
+
+### 2. Features
+
+From each frame the system keeps 99 points: 21 on each hand, 17 on the upper body (face, shoulders, elbows, wrists) and 40 around the lips. Only the horizontal and vertical positions are used, because MediaPipe's depth estimate is unreliable. The points are then made comparable between recordings:
+
+- Frames are resampled to 25 per second.
+- Positions are measured from the midpoint between the shoulders, in units of shoulder width, so the signer's distance from the camera and place in the picture do not matter.
+- A point MediaPipe could not find is marked as missing, so that a hidden hand is not mistaken for a hand at some position.
+- The classifier expects a right-handed signer. A sign made left-handed is mirrored, or the classifier is trained on every sign both ways so that handedness does not matter (`--both-views`).
+
+The code is in [`src/finsl/model/features.py`](src/finsl/model/features.py).
+
+### 3. Sign classifier
+
+The classifier takes the features of one sign, up to 48 frames, and gives a probability for every sign in its vocabulary. For each frame it reads the position of every point, how far the point moved since the previous frame, and which body parts were found. The network has three blocks, each a convolution over time followed by a transformer encoder layer, at a width of 192. The frame outputs are averaged into one vector, and a linear layer turns that into the probabilities. The design follows the leading entries of Google's 2023 isolated sign language recognition competition, which solved the same task for American Sign Language on phones.
+
+The code is in [`src/finsl/model/net.py`](src/finsl/model/net.py).
+
+### 4. Finding the signs in a stream
+
+A camera delivers an unbroken stream, so something has to decide where a sign starts and ends before the classifier can name it. The package has three ways, from the simplest to the one development is now aimed at:
+
+- **Rest position.** A sign is taken to be one movement of the hands away from where they rest and back. This needs no training but only works when the signer pauses with the hands at rest between signs.
+- **Sliding window.** The classifier is trained with an extra "no sign" answer and is run several times a second over the last two seconds of the stream. A sign is reported where it stays the most likely answer for a few steps in a row.
+- **Frame tagger.** A second, smaller network (a recurrent network that reads the stream forward) marks every frame as "a sign begins", "inside a sign" or "no sign". The marked stretches are cut out and handed to the classifier. The tagger knows no vocabulary; it is trained on the corpus recordings, in which annotators have marked where every sign starts and ends. The classifier behind it can be given an extra "other sign" answer, so that it can turn away signs outside its vocabulary. The method follows Moryossef et al. (2020, 2023).
+
+The code is in [`src/finsl/model/segment.py`](src/finsl/model/segment.py), [`spot.py`](src/finsl/model/spot.py) and [`tagger.py`](src/finsl/model/tagger.py).
+
+## Training and evaluation
+
+**Training data.** The models learn from the Corpus of Finnish Sign Language: recordings of signers telling stories to each other, in which annotators have marked every sign with its start, its end and its Signbank label. One such marked occurrence is called a *token*. Dictionary videos, which show one sign made on its own, can be added. A sign becomes a candidate for the vocabulary when the corpus has at least 20 tokens of it from at least 5 signers. Candidates are ranked by token count, and a vocabulary of size N is the first N.
+
+**Testing on unseen signers.** A model that is tested on people it was trained on looks far better than it is. The signers (33 in the two corpus parts used here) are therefore divided into five groups, called folds. Five models are trained, each on four folds, and each is tested on the fold it never saw. Signers who were recorded together are always in the same fold, because they retell the same stories to each other. The whole procedure is repeated with three random seeds.
+
+**No choices made on test data.** Decisions such as when to stop training or which learning rate to use are made on a few signers set aside from the training folds. The test fold is used once, for the final score.
+
+**Metric.** The main figure is class-balanced top-5 accuracy: for each sign, how often the right answer is among the model's five best guesses, averaged over the signs. Averaging over signs rather than tokens stops a few very frequent signs from dominating the score. Top-1 accuracy is reported beside it. A vocabulary size is accepted when this figure reaches 0.90.
+
+**Variations during training.** Each training example is changed slightly every time it is shown: start and end shifted, played faster or slower, scaled, stretched, rotated and moved a little, with some frames and occasionally a hand removed. This makes the model tolerant of different cameras and signing styles.
+
+**A second test on dictionary videos.** Corpus tokens are cut from fluent signing, while a user in front of a camera makes one sign at a time. Models are therefore also tested on dictionary videos of other signers that were kept out of training.
+
+**Pretraining.** The classifier can first be trained on the much larger American Sign Language dataset of the Google competition and then continued on FinSL. So far this has made no measurable difference.
+
+**Repeatability.** Every run records its settings, the fingerprints of its input data, the code version and the random seed, and a saved run is reused only when all of them match.
+
+**The model you use.** Cross-validation produces scores, not a model to use. `finsl model fit` trains one model on all five folds with the same settings, and the cross-validation score is the estimate of how good that model is.
+
 ## Results so far
 
-All figures are class-balanced top-5 accuracy (the mean over signs of how often the right sign is among the five best guesses).
+All figures are class-balanced top-5 accuracy on signers the models were not trained on.
 
 | Test | 30 signs | 209 signs |
 | --- | --- | --- |
-| Corpus tokens of signers not seen in training, single model | 0.91 | 0.77 |
-| Same, six models averaged | 0.95 | |
-| Signbank dictionary clips not used in training, trimmed to the signing span, six models averaged | 0.96 | 0.90 |
-| Suvi dictionary clips not used in training, six models averaged | 0.93 | 0.89 |
+| Corpus tokens, single model | 0.91 | 0.77 |
+| Corpus tokens, six models averaged | 0.95 | |
+| Signbank dictionary videos, six models averaged | 0.96 | 0.90 |
+| Suvi dictionary videos, six models averaged | 0.93 | 0.89 |
 
-The corpus figures come from 5-fold cross-validation with folds split by recording pair, three seeds, with and without pretraining ([#14](https://github.com/timotejkov/FinSL-Recognition-System/issues/14)). The dictionary figures come from an experiment whose trimming step is not in the package yet, and the 30-sign dictionary sets are small: 97 Signbank clips, and Suvi clips for only 15 of the 30 signs ([#61](https://github.com/timotejkov/FinSL-Recognition-System/issues/61)). Pretraining on American Sign Language data has shown no measurable effect at 30 signs. Accuracy on live signing has not been measured.
+These are scores for signs that have already been cut out. The corpus figures are recorded in [#14](https://github.com/timotejkov/FinSL-Recognition-System/issues/14) and the dictionary figures in [#61](https://github.com/timotejkov/FinSL-Recognition-System/issues/61). The 30-sign dictionary sets are small: 97 Signbank videos, and Suvi videos for only 15 of the 30 signs. Finding the signs in continuous signing has no accepted figure yet ([#85](https://github.com/timotejkov/FinSL-Recognition-System/issues/85)), and accuracy with live users has not been measured.
 
-## Requirements
+## Getting started
+
+These steps take you from nothing to a model running on your camera. Steps 3 to 6 need the data; allow several hours for step 4.
+
+### What you need
 
 - Python 3.10, 3.11 or 3.12.
-- Linux, macOS or Windows. On Linux, OpenCV and MediaPipe need `libgl1`, `libegl1` and `libgles2`.
-- For training, PyTorch 2.4 or later. A GPU (CUDA or Apple MPS) is used when present.
-- The data, which you obtain yourself (see [Data](#data)).
+- Linux, macOS or Windows. On Linux, also install the system libraries `libgl1`, `libegl1` and `libgles2`.
+- About 100 GB of free disk space for the corpus videos.
+- A graphics processor is not required. Training uses one if it is there (NVIDIA CUDA or Apple Silicon).
 
-## Installation
+### Step 1: install the package
 
 ```bash
 git clone https://github.com/timotejkov/FinSL-Recognition-System.git
 cd FinSL-Recognition-System
-pip install -e ".[landmarks,train,demo]"
-finsl landmarks fetch-model    # MediaPipe Holistic Landmarker, checksum verified
+python -m venv .venv
+source .venv/bin/activate          # on Windows: .venv\Scripts\activate
+pip install -e ".[train,demo]"
+finsl landmarks fetch-model
 ```
 
-The extras are `landmarks` (MediaPipe), `train` (PyTorch), `demo` (both, plus Pillow), `compat` (reading the pretraining files for `finsl check landmark-compat`) and `dev` (tests and linters).
+The last command downloads the MediaPipe model file and checks that it is the expected file. `finsl --version` should now print a version number.
 
-## Usage
+### Step 2: get the data
 
-From raw data to a model in front of the camera:
+Download these yourself; see [Data](#data) for where and under which terms.
+
+1. **The corpus.** From the Language Bank of Finland, download the narratives of the Corpus of Finnish Sign Language, parts 1 and 2. You get annotation files (`.eaf`) and video files (`.mp4`). Put them in two folders, here `corpus/eaf` and `corpus/video`.
+2. **The sign list.** Signbank has no download of all its signs, so you have to assemble a table yourself, as a CSV file with one row per sign. It needs a column `Signbank ID` (the number of the sign in Signbank) and a column `Gloss` (its label, such as `KOIRA`). Here it is called `signbank.csv`.
+
+### Step 3: import the data
 
 ```bash
-# 1. Import the dictionary (class list) and the corpus (training tokens) into a data root
 finsl import signbank --source signbank.csv --out data
 finsl import cfinsl --eaf corpus/eaf --video corpus/video --out data
+```
 
-# 2. Extract landmarks once per video, then audit the data
+The first command reads the sign list. The second reads the annotation files, matches every marked sign to the sign list and to its video, and assigns each signer to a fold. The result is `data/manifest.jsonl`, a list of every token: which sign, which signer, which video, from when to when.
+
+### Step 4: extract the landmarks
+
+```bash
 finsl landmarks extract --manifest data/manifest.jsonl --cache cache
-finsl audit --manifest data/manifest.jsonl --cache cache --out data/reports/audit.json
+```
 
-# 3. Build the feature store and train one model on a 30-sign vocabulary
+This runs MediaPipe over every video and saves the landmarks in the folder `cache`. It is the slow step, and it is done only once: a video that is already in the cache is skipped, so the command can be stopped and started again.
+
+### Step 5: check the data
+
+```bash
+finsl audit --manifest data/manifest.jsonl --cache cache --out data/reports/audit.json
+```
+
+The audit counts tokens and signers per sign and writes the ranked list of candidate signs that the next steps choose the vocabulary from.
+
+### Step 6: train a model
+
+```bash
 finsl model store corpus --manifest data/manifest.jsonl --cache cache --out work/store-corpus
 finsl model fit --store work/store-corpus --audit data/reports/audit.json \
   --vocabulary-size 30 --train-config configs/m1-cv.yaml --out work/model
+```
 
-# 4. Try it
+The first command turns the landmarks of every token into features and packs them into one folder, so that training does not have to read the cache again. The second trains a classifier for the 30 most frequent candidate signs and saves it as `work/model/model.pt`. Training settings are in [`configs/m1-cv.yaml`](configs/m1-cv.yaml).
+
+### Step 7: try it on the camera
+
+```bash
 finsl demo --model work/model/model.pt
 ```
 
-`finsl demo` opens the camera, draws the landmarks and shows the recognised sign with its probability. A model fitted with `--background 1` (and `--dictionary-store`, a store of dictionary clips) has a "no sign" answer and finds the signs in the stream itself: nothing has to mark where a sign starts or ends. `--background-store` (a corpus store of what is not a sign) gives a quarter of the "no sign" examples, and `--spot-windows` cuts the training windows as the demo cuts the stream. Without it, one sign is one movement of the hands away from where they rest and back, and any sign outside the vocabulary comes out as the most similar one the model knows. Several model files after `--model` (fits of the same model with other seeds) are averaged, which gives fewer wrong answers. The signer is taken as right-handed; a left-handed signer starts the demo with `--hand left` (the status line shows which is in force), and a model fitted with `--both-views` needs neither. 
+A window opens with the camera picture and the landmarks drawn over it. Stand so that your head, shoulders and hands are in the picture. Start with your hands at rest, make one sign, and bring your hands back to rest. The recognised sign and its probability appear in the window, and a line at the bottom says what the demo is doing. Press `q` to quit.
 
-Where the signs are in a stream can also be left to a separate model in front of the classifier. `finsl model store streams` stores whole corpus recordings with their annotated tokens, and `finsl model tagger --streams STORE --out DIR` trains a small network on them that tags every frame as the beginning of a sign, the inside of one, or no sign (`--holdout-fold K` leaves a fold's signers out and scores it on them). `finsl.model.spot.spot_segments` cuts a stream with it and names each cut with the classifier. `finsl demo --model MODEL --tagger DIR/tagger.pt` does the same on the camera, a frame at a time.
+- The model knows only its 30 signs. Any other sign comes out as the most similar one it knows.
+- Left-handed signers add `--hand left`.
+- On macOS the terminal needs camera permission (System Settings > Privacy & Security > Camera).
+- To run on a video file instead of the camera, add `--video FILE`.
 
-`--log DIR` keeps the landmarks of the session, and `--replay DIR/stream-001.npz` reports its signs again without the camera. `--video FILE` runs on a video instead of the camera, and `--guide GLOSS,GLOSS,... --videos DIR` runs a scored test against Signbank reference videos. Quit with `q`. On macOS the terminal needs camera permission (System Settings > Privacy & Security > Camera).
+### Measuring accuracy
 
-Other commands:
+To find out how good a model with these settings is, run the cross-validation described under [Training and evaluation](#training-and-evaluation). It trains five models per seed, so it takes five times as long as step 6.
+
+```bash
+finsl model cv --store work/store-corpus --audit data/reports/audit.json \
+  --vocabulary-size 30 --train-config configs/m1-cv.yaml --seed 0 --out work/cv
+finsl model summarise --store work/store-corpus --audit data/reports/audit.json \
+  --vocabulary-size 30 --train-config configs/m1-cv.yaml --seed 0 --out work/cv
+```
+
+The scores are written to `work/cv/cv-results.json`.
+
+### Signing without pauses
+
+With the model from step 6, the demo needs your hands to return to rest after every sign. To let a frame tagger find the signs instead (see [Finding the signs in a stream](#4-finding-the-signs-in-a-stream)), train one and pass it to the demo:
+
+```bash
+finsl model store streams --manifest data/manifest.jsonl --cache cache --out work/store-streams
+finsl model tagger --streams work/store-streams --out work/tagger
+finsl demo --model work/model/model.pt --tagger work/tagger/tagger.pt
+```
+
+The first command stores whole recordings with the positions of their tokens, which is what the tagger learns from. This path is under development and makes more mistakes than signing one sign at a time.
+
+### Other commands
+
+Every command explains its options with `--help`, for example `finsl model fit --help`.
 
 | Command | Purpose |
 | --- | --- |
-| `finsl model cv`, `finsl model summarise` | Cross-validation by signer and its summary; this is the accuracy estimate for a fitted model |
-| `finsl model store gislr`, `finsl model pretrain` | Optional pretraining on the Google Isolated Sign Language Recognition data |
-| `finsl model store dictionary` | Feature store of dictionary clips |
-| `finsl folds assign` | Reassign cross-validation folds, keeping signers recorded together in one fold |
-| `finsl check NAME` | Feasibility checks on the data, landmarks, hardware speed and cross-validation results |
-| `finsl schema [NAME]` | Print the JSON Schema of a manifest or report |
+| `finsl model store dictionary` | Prepare dictionary videos for training or testing, as `store corpus` does for the corpus |
+| `finsl model store gislr`, `finsl model pretrain` | Pretrain on the American Sign Language dataset |
+| `finsl folds assign` | Divide the signers into folds again |
+| `finsl check NAME` | Pass-or-fail checks on the data, the landmarks, the speed of the machine and the cross-validation scores |
+| `finsl schema [NAME]` | Print the formal description of a file format the tool reads or writes |
 
-`scripts/m1-transfer-experiment.sh DATA_ROOT GISLR_ZIP WORK_DIR` runs the whole cross-validation experiment, with and without pretraining. Every command has `--help`. Apart from the demo, commands print a JSON report and exit with `0` (pass), `1` (check failed), `2` (usage or input error) or `3` (required input missing). Defaults can be overridden with `--config FILE.yaml`; the keys are in [`src/finsl/config.py`](src/finsl/config.py), and training settings are in [`configs/`](configs).
+Apart from the demo, every command prints its result as JSON and ends with exit code `0` (success), `1` (a check failed), `2` (wrong usage or unreadable input) or `3` (a required input is missing).
 
 ## Data
 
@@ -98,13 +222,13 @@ Nothing here is redistributed with the repository. Each source has its own terms
 
 | Source | Used for | Where |
 | --- | --- | --- |
-| Corpus of Finnish Sign Language (CFinSL), narratives, parts 1 and 2 | Training and cross-validation tokens (ELAN annotations and video) | [Language Bank of Finland](https://www.kielipankki.fi/) |
-| Suomen Signbank | Class list (ID-glosses), citation clips | [signbank.csc.fi](https://signbank.csc.fi/) |
-| Suvi, the dictionary of the Finnish Association of the Deaf | Additional dictionary clips, so far only as a test set | [suvi.viittomat.net](https://suvi.viittomat.net/) |
+| Corpus of Finnish Sign Language (CFinSL), narratives, parts 1 and 2 | Training and testing: recordings in which every sign is annotated | [Language Bank of Finland](https://www.kielipankki.fi/) |
+| Suomen Signbank | The list of signs and their labels; dictionary videos | [signbank.csc.fi](https://signbank.csc.fi/) |
+| Suvi, the dictionary of the Finnish Association of the Deaf | Further dictionary videos, so far used only for testing | [suvi.viittomat.net](https://suvi.viittomat.net/) |
 | Google Isolated Sign Language Recognition (ASL landmarks) | Optional pretraining | [Kaggle `asl-signs`](https://www.kaggle.com/competitions/asl-signs) |
 
 - CFinSL video shows identifiable people and is personal data, as are the landmarks derived from it. The corpus terms include obligations for whoever processes it; read them before downloading.
-- Signbank has no public bulk export. `finsl import signbank` reads a CSV or JSON Lines file with one entry per sign; `finsl schema finsl.dictionary-entry/1` prints the format.
+- Signbank has no download of all its signs. `finsl import signbank` reads a CSV or JSON Lines file with one entry per sign; `finsl schema finsl.dictionary-entry/1` prints the full format, which can also name each sign's translations and dictionary videos.
 - Licences of all sources and dependencies are listed in [`licence-inventory.yaml`](licence-inventory.yaml).
 
 ## Repository layout
@@ -112,10 +236,10 @@ Nothing here is redistributed with the repository. Each source has its own terms
 ```
 src/finsl/data/        importers for CFinSL and dictionary exports, manifest, folds
 src/finsl/landmarks/   MediaPipe backend and the landmark cache
-src/finsl/model/       features, feature stores, network, training and cross-validation
+src/finsl/model/       features, feature stores, classifier, sign finding, training and cross-validation
 src/finsl/demo.py      live camera demo
-src/finsl/phase0/      feasibility checks
-src/finsl/schemas/     JSON Schemas of manifests and reports
+src/finsl/phase0/      the checks behind `finsl check`
+src/finsl/schemas/     formal descriptions (JSON Schema) of the files the tool reads and writes
 configs/               training settings
 tests/unit/            unit tests
 tests/acceptance/      acceptance tests against the command-line tool
@@ -124,13 +248,18 @@ tests/acceptance/      acceptance tests against the command-line tool
 ## Development
 
 ```bash
-pip install -e ".[landmarks,compat,train,dev]"
-pip install pre-commit && pre-commit install --hook-type pre-commit --hook-type commit-msg
+pip install -e ".[train,demo,compat,dev]"
+pre-commit install
 pytest
 ruff check src tests && ruff format --check src tests && mypy
 ```
 
-Changes go through pull requests that link an issue, use [Conventional Commits](https://www.conventionalcommits.org/) titles and pass CI (lint, type check, unit tests on Python 3.10 to 3.12 on Linux and on 3.12 on macOS and Windows, acceptance tests, package build).
+`pre-commit install` sets up checks that run on every commit: formatting, lint, a guard against committing data files, and a check of the commit message.
+
+- Every change goes through a pull request that links an issue.
+- Commit messages follow the [Conventional Commits](https://www.conventionalcommits.org/) specification in full: a `type(scope): description` first line, then an optional body and footers.
+- A pull request is merged as a single commit that takes the pull request's title as its first line, so the title follows the same specification. CI checks it.
+- CI also runs lint, type check, the unit tests (Python 3.10, 3.11 and 3.12 on Linux, 3.12 on macOS and Windows), the acceptance tests and a package build.
 
 ## Licence
 
