@@ -526,7 +526,7 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         min_confidence=a.min_confidence,
         prior_correction=not a.no_prior_correction,
     )
-    run(make_backend(cfg["landmarks"]), recogniser, camera=a.camera or 0, video=a.video)
+    run(make_backend(cfg["landmarks"]), recogniser, camera=a.camera or 0, video=a.video, log=a.log)
     return EXIT_OK
 
 
@@ -779,6 +779,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=_probability,
         default=0.5,
         help="show a sign only at this probability or more (default 0.5)",
+    )
+    dm.add_argument(
+        "--log",
+        type=Path,
+        metavar="DIR",
+        help="save the landmarks and answer of every sign, and a picture of the window, here",
     )
     dm.add_argument(
         "--no-prior-correction",
