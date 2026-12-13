@@ -516,7 +516,7 @@ def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
 
 def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    from .demo import Recogniser, Segmenter, run
+    from .demo import Recogniser, run
     from .landmarks.backends import make_backend
     from .model.train import load_model
 
@@ -525,7 +525,6 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         hand=a.hand,
         min_confidence=a.min_confidence,
         prior_correction=not a.no_prior_correction,
-        segmenter=Segmenter(rest_line=a.rest_line),
     )
     run(make_backend(cfg["landmarks"]), recogniser, camera=a.camera or 0, video=a.video)
     return EXIT_OK
@@ -780,13 +779,6 @@ def build_parser() -> argparse.ArgumentParser:
         type=_probability,
         default=0.5,
         help="show a sign only at this probability or more (default 0.5)",
-    )
-    dm.add_argument(
-        "--rest-line",
-        type=_positive_float,
-        default=1.0,
-        help="how far below the shoulders the hands count as lowered, in shoulder widths "
-        "(default 1.0); a sign is the time a hand spends above this line",
     )
     dm.add_argument(
         "--no-prior-correction",
