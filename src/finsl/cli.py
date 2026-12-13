@@ -545,6 +545,8 @@ def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         tc = replace(tc, spot_windows=True)
     if a.other_signs_only:
         tc = replace(tc, background_windows=False)
+    if a.both_views:
+        tc = replace(tc, both_views=True)
     if a.backbone is not None and not a.backbone.is_file():
         raise InputMissingError(f"backbone not found: {a.backbone}")
     audit = read_json(a.audit)
@@ -856,6 +858,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --background: the extra class is trained on whole signs outside the "
         "vocabulary only, for a classifier behind a tagger",
+    )
+    ft.add_argument(
+        "--both-views",
+        action="store_true",
+        help="train on every clip as made and mirrored, so that recognition needs no "
+        "decision about the signer's dominant hand",
     )
     ft.add_argument("--quiet", action="store_true")
     ft.set_defaults(func=cmd_model_fit)

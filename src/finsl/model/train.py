@@ -94,6 +94,11 @@ class TrainConfig:
     # the extra class is "another sign" only: for a classifier that is given cut signs (by
     # the tagger) and has to turn away those outside its vocabulary, not to find signs.
     background_windows: bool = True
+    # A final fit (``fit``): train on every clip in both orientations, as made and
+    # mirrored, half of the time each. Recognition with such a model never mirrors, so it
+    # needs no decision about the signer's dominant hand (which wrist motion gets wrong
+    # for a third of signs, and a fixed right hand gets wrong for a left-handed signer).
+    both_views: bool = False
     net: NetConfig = field(default_factory=NetConfig)
 
     def __post_init__(self) -> None:
@@ -306,6 +311,8 @@ def train_view(
         lo = int(rng.integers(max(0, w0 - j), w0 + j + 1))
         hi = int(rng.integers(max(lo + 1, w1 - j), max(lo + 1, min(len(clip), w1 + j)) + 1))
     clip = _window(clip, lo, hi, F.mirror_for_hands(store.items[i].get("hands")))
+    if cfg.both_views and rng.integers(2):
+        clip = F.mirror(clip)
     speed = rng.uniform(*cfg.speed)
     m = max(1, int(round(len(clip) / speed)))
     clip = clip[np.minimum((np.arange(m) * speed).astype(np.int64), len(clip) - 1)]
@@ -554,6 +561,8 @@ def pretrain(
         raise ConfigError("pretraining trains at lr; lr_candidates is for cross-validation")
     if cfg.background:
         raise ConfigError("background is for a final fit (`finsl model fit`)")
+    if cfg.both_views:
+        raise ConfigError("both_views is for a final fit (`finsl model fit`)")
     labels = sorted({it["label"] for it in store.items})
     lab = {k: i for i, k in enumerate(labels)}
     signers = sorted({it["signer_id"] for it in store.items})
@@ -783,6 +792,7 @@ def fit(
             "class_counts": counts.tolist(),
             # The window lengths the model is to be slid at (those of its training).
             **({"spot_lengths": list(SPOT_LENGTHS)} if kinds else {}),
+            **({"both_views": True} if cfg.both_views else {}),
             "state": model.state_dict(),
         },
         out / "model.pt",
@@ -823,6 +833,7 @@ class SignModel:
     log_prior: np.ndarray  # log share of each sign among the training clips of signs
     background: bool = False  # the network has a last output for "no sign"
     spot_lengths: tuple[int, ...] = SPOT_LENGTHS  # window lengths ``spot`` slides it at
+    both_views: bool = False  # trained on both orientations: recognition never mirrors
     # Further fits of the same model (other seeds); their probabilities are averaged.
     more: tuple[SignNet, ...] = ()
 
@@ -858,10 +869,19 @@ class SignModel:
         signer is taken as right-handed: on held-out corpus tokens that costs 2 points of
         top-1 against the annotated hand, where letting the wrist motion of the segment
         decide (``mirrored`` None) costs 11."""
-        view = live_view(clip, span, mirrored, self.net.cfg.max_len, self.min_window)
+        view = self.view(clip, span, mirrored)
         if view is None:
             return None
         return self.probabilities([view], prior_correction)[0]
+
+    def view(
+        self, clip: np.ndarray, span: tuple[int, int], mirrored: bool | None = False
+    ) -> np.ndarray | None:
+        """A segment as this model is to see it (:func:`live_view`); a model trained on
+        both orientations sees it as it is, whatever ``mirrored`` says."""
+        if self.both_views:
+            mirrored = False
+        return live_view(clip, span, mirrored, self.net.cfg.max_len, self.min_window)
 
 
 def load_model(path: Path) -> SignModel:
@@ -889,6 +909,7 @@ def load_model(path: Path) -> SignModel:
         log_prior=np.log(counts / counts.sum()),
         background=background,
         spot_lengths=tuple(doc.get("spot_lengths") or SPOT_LENGTHS),
+        both_views=bool(doc.get("both_views")),
     )
 
 
@@ -898,13 +919,14 @@ def load_models(paths: list[Path]) -> SignModel:
     first, *others = [load_model(p) for p in paths]
     for path, m in zip(paths[1:], others, strict=True):
         same = (
-            (m.signs, m.fps, m.min_window, m.background, m.spot_lengths, m.net.cfg)
+            (m.signs, m.fps, m.min_window, m.background, m.spot_lengths, m.both_views, m.net.cfg)
             == (
                 first.signs,
                 first.fps,
                 first.min_window,
                 first.background,
                 first.spot_lengths,
+                first.both_views,
                 first.net.cfg,
             )
         ) and np.allclose(m.log_prior, first.log_prior)
@@ -965,6 +987,8 @@ def run_fingerprint(
         del learn["spot_windows"]
     if learn["background_windows"]:
         del learn["background_windows"]
+    if not learn["both_views"]:
+        del learn["both_views"]
     return {
         "vocabulary_sha256": _digest(vocabulary),
         "train_config_sha256": _digest(learn),
@@ -1086,6 +1110,8 @@ def cross_validate(
     if cfg.background:
         # The summary scores sign against sign; a "no sign" class needs a test of its own.
         raise ConfigError("background is for a final fit (`finsl model fit`)")
+    if cfg.both_views:
+        raise ConfigError("both_views is for a final fit (`finsl model fit`)")
     cit_idx: list[int] = []
     cit_ref: dict[str, Any] | None = None
     if citation is not None:

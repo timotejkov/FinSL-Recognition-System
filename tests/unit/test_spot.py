@@ -481,3 +481,39 @@ def test_recognition_takes_the_signer_as_right_handed_unless_told(model: T.SignM
     assert not np.allclose(by_default, model.classify(left, span, None))
     assert Recogniser(model).hand == "right"
     assert build_parser().parse_args(["demo", "--model", "m.pt"]).hand == "right"
+
+
+def test_a_model_trained_on_both_views_is_never_mirrored(
+    stores: tuple[Store, Store], tmp_path: Path
+) -> None:
+    corpus, dictionary = stores
+    cfg = T.TrainConfig.from_dict(
+        {**CFG.to_dict(), "background": 0.0, "epochs": 30, "both_views": True}
+    )
+    report = T.fit(corpus, VOCAB, {}, cfg, tmp_path, dictionary=dictionary)
+    assert report["config"]["both_views"]
+    model = T.load_model(tmp_path / "model.pt")
+    assert model.both_views
+    right = np.stack([p for _, p in _stream([0], sign_frames=SIGN)])
+    left = np.stack([p for _, p in _stream([0], left_dominant=True, sign_frames=SIGN)])
+    span = (15, 15 + SIGN)
+    for clip in (right, left):
+        probs = model.classify(clip, span)
+        assert probs is not None and int(np.argmax(probs)) == 0
+        # No setting changes what the model is shown.
+        np.testing.assert_array_equal(probs, model.classify(clip, span, True))
+        np.testing.assert_array_equal(probs, model.classify(clip, span, None))
+    # Training sees both orientations of a clip.
+    still = T.TrainConfig.from_dict(
+        {"both_views": True, "speed": [1, 1], "scale": [1, 1], "stretch": [1, 1],
+         "rotate_deg": 0, "shift": 0, "frame_drop": 0, "hand_drop": 0, "boundary_jitter": 0,
+         "net": {"max_len": 32}}
+    )  # fmt: skip
+    views = {T.train_view(corpus, 0, still, np.random.default_rng(k)).tobytes() for k in range(12)}
+    assert len(views) == 2
+    for refused in (T.cross_validate, T.pretrain):
+        with pytest.raises(ConfigError, match="both_views is for a final fit"):
+            if refused is T.pretrain:
+                T.pretrain(corpus, cfg, tmp_path / "p")
+            else:
+                T.cross_validate(corpus, VOCAB, cfg, tmp_path / "cv", seeds=[0], arms={"s": None})
