@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
-from ..errors import DataFormatError
+from ..errors import ConfigError, DataFormatError
 from ..io_utils import read_json, sha256_file, utc_now
 from ..schemas_api import validation_errors
 from .base import CHECK_NAMES
@@ -88,6 +88,8 @@ def read_waivers(paths: list[Path] | None, gate: str = "m0") -> dict[str, dict[s
     """Load waiver documents, keyed by the check they waive."""
     out: dict[str, dict[str, Any]] = {}
     for p in paths or []:
+        if not p.is_file():
+            raise ConfigError(f"waiver file not found: {p}")
         doc = read_json(p)
         errs = validation_errors("finsl.waiver/1", doc)
         if errs:
@@ -100,6 +102,22 @@ def read_waivers(paths: list[Path] | None, gate: str = "m0") -> dict[str, dict[s
     return out
 
 
+def _measured_shortfall(doc: dict[str, Any], required: dict[str, float]) -> list[str]:
+    """Measured hardware results in a blocked report that already miss a threshold."""
+    m = doc.get("metrics") or {}
+    out = []
+    fps, p95 = m.get("fps"), m.get("latency_p95_ms")
+    if isinstance(fps, (int, float)) and "min_fps" in required and fps < required["min_fps"]:
+        out.append(f"fps {fps} < {required['min_fps']}")
+    if (
+        isinstance(p95, (int, float))
+        and "max_response_ms_p95" in required
+        and p95 > required["max_response_ms_p95"]
+    ):
+        out.append(f"p95 {p95} ms > {required['max_response_ms_p95']} ms")
+    return out
+
+
 def gate_m0(
     reports_dir: Path,
     min_candidates: int,
@@ -109,12 +127,14 @@ def gate_m0(
     checks: dict[str, str] = {}
     pending: list[str] = []
     candidates: int | None = None
-    waivable: set[str] = set()
     waivers = waivers or {}
+    applied: dict[str, dict[str, Any]] = {}
+    unapplied: list[dict[str, Any]] = []
     for name in CHECK_NAMES:
         gating = name in M0_GATING_CHECKS
         path = reports_dir / f"{name}.json"
         reason: str | None = None
+        waiver_refusal = "the check's report is missing or invalid"
         if not path.is_file():
             checks[name] = "blocked"
             reason = f"{name}: report not produced (run `finsl check {name}`)"
@@ -130,22 +150,34 @@ def gate_m0(
                     f"{name}: report used thresholds weaker than configured {weak}; "
                     f"re-run `finsl check {name}` with the configured thresholds"
                 )
+                waiver_refusal = "the report used weakened thresholds"
             else:
                 checks[name] = doc["status"]
+                waiver_refusal = f"the check's status is {doc['status']!r}, not 'blocked'"
                 if doc["status"] == "blocked":
                     reason = f"{name}: {doc['pending_on']}"
-                    waivable.add(name)
+                    w = waivers.get(name)
+                    short = _measured_shortfall(doc, (required or {}).get(name, {}))
+                    if w is not None and w["pending_on"] != doc["pending_on"]:
+                        waiver_refusal = (
+                            f"the report is blocked on {doc['pending_on']!r}, the waiver "
+                            f"accepts {w['pending_on']!r}"
+                        )
+                    elif w is not None and short:
+                        waiver_refusal = "measured results already miss the thresholds: " + (
+                            "; ".join(short)
+                        )
+                    elif w is not None:
+                        applied[name] = w
+                        reason = None
                 if name == "data-audit":
                     candidates = doc.get("metrics", {}).get("candidate_signs")
-        if reason and gating and not (name in waivers and name in waivable):
+        if name in waivers and name not in applied:
+            unapplied.append(
+                {"check": name, "reason": waiver_refusal, "file": waivers[name]["file"]}
+            )
+        if reason and gating:
             pending.append(reason)
-    unusable = sorted(set(waivers) - waivable)
-    if unusable:
-        raise DataFormatError(
-            f"waivers for {unusable} do not apply: a waiver covers only a deciding check "
-            "whose valid report is blocked for want of an input"
-        )
-    applied = {n: waivers[n] for n in M0_GATING_CHECKS if n in waivers}
     gating_status = ["pass" if n in applied else checks[n] for n in M0_GATING_CHECKS]
     if "fail" in gating_status:
         status = "fail"
@@ -155,7 +187,7 @@ def gate_m0(
         status = "fail"
     else:
         status = "pass"
-    return {
+    doc_out: dict[str, Any] = {
         "schema": "finsl.gate/1",
         "gate": "m0",
         "status": status,
@@ -164,17 +196,21 @@ def gate_m0(
         "candidate_signs": candidates,
         "min_candidate_signs": min_candidates,
         "pending_on": pending,
-        "waived": [
+        "code_version": __version__,
+        "generated_at": utc_now(),
+    }
+    if waivers:
+        doc_out["waived"] = [
             {
                 "check": n,
                 "decided_by": w["decided_by"],
                 "decided_at": w["decided_at"],
                 "reason": w["reason"],
+                "interim_evidence": w.get("interim_evidence"),
                 "follow_up": w["follow_up"],
                 "file": w["file"],
             }
             for n, w in applied.items()
-        ],
-        "code_version": __version__,
-        "generated_at": utc_now(),
-    }
+        ]
+        doc_out["unapplied_waivers"] = unapplied
+    return doc_out

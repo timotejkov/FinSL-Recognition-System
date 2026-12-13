@@ -2,18 +2,59 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/timotejkov/FinSL-Recognition-System/schemas/waiver.schema.json",
   "title": "finsl.waiver/1",
-  "description": "A recorded decision that lets a gate proceed while one of its deciding checks is blocked for want of an input. A waiver never overrides a failed check or a report whose thresholds are weaker than configured.",
+  "description": "A recorded decision that lets the M0 gate proceed while the hardware benchmark is blocked for want of an input (a minimum-class machine or its attestation). It applies only while the report is blocked for the reason it names and no measured result in the report misses a threshold; it never overrides a failed, missing or invalid report or one with weakened thresholds.",
   "type": "object",
-  "required": ["schema", "gate", "check", "decided_by", "decided_at", "reason", "follow_up"],
+  "required": [
+    "schema",
+    "gate",
+    "check",
+    "pending_on",
+    "decided_by",
+    "decided_at",
+    "reason",
+    "follow_up"
+  ],
   "properties": {
-    "schema": {"const": "finsl.waiver/1"},
-    "gate": {"const": "m0"},
-    "check": {"enum": ["data-audit", "landmark-quality", "hardware-benchmark", "landmark-compat"]},
-    "decided_by": {"type": "string", "minLength": 1},
-    "decided_at": {"type": "string", "minLength": 10},
-    "reason": {"type": "string", "minLength": 1},
-    "interim_evidence": {"type": ["object", "string", "null"]},
-    "follow_up": {"type": "string", "minLength": 1, "description": "Where and when the blocked input is still to be supplied"}
+    "schema": {
+      "const": "finsl.waiver/1"
+    },
+    "gate": {
+      "const": "m0"
+    },
+    "check": {
+      "enum": [
+        "hardware-benchmark"
+      ]
+    },
+    "pending_on": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The blocked report's pending_on text this decision accepts, verbatim"
+    },
+    "decided_by": {
+      "type": "string",
+      "minLength": 1
+    },
+    "decided_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "interim_evidence": {
+      "type": [
+        "object",
+        "string",
+        "null"
+      ]
+    },
+    "follow_up": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Where and when the blocked input is still to be supplied"
+    }
   },
   "additionalProperties": true
 }

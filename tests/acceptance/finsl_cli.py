@@ -146,8 +146,11 @@ class Finsl:
             args += [CHECK_INPUT_FLAGS[key], str(value)]
         return self.run(*args)
 
-    def gate(self, reports: Path, out: Path) -> Result:
-        return self.run("gate", "m0", "--reports", reports, "--out", out)
+    def gate(self, reports: Path, out: Path, waivers: list[Path] | None = None) -> Result:
+        extra: list[object] = []
+        for w in waivers or []:
+            extra += ["--waiver", w]
+        return self.run("gate", "m0", "--reports", reports, "--out", out, *extra)
 
 
 def report_path(reports: Path, check: str) -> Path:

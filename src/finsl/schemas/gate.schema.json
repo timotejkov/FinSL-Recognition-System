@@ -3,36 +3,129 @@
   "$id": "https://github.com/timotejkov/FinSL-Recognition-System/schemas/gate.schema.json",
   "title": "finsl.gate/1",
   "type": "object",
-  "required": ["schema", "gate", "status", "checks", "candidate_signs", "code_version", "generated_at"],
+  "required": [
+    "schema",
+    "gate",
+    "status",
+    "checks",
+    "candidate_signs",
+    "code_version",
+    "generated_at"
+  ],
   "properties": {
-    "schema": {"const": "finsl.gate/1"},
-    "gate": {"const": "m0"},
-    "status": {"enum": ["pass", "fail", "blocked"]},
+    "schema": {
+      "const": "finsl.gate/1"
+    },
+    "gate": {
+      "const": "m0"
+    },
+    "status": {
+      "enum": [
+        "pass",
+        "fail",
+        "blocked"
+      ]
+    },
     "checks": {
       "type": "object",
-      "propertyNames": {"enum": ["data-audit", "landmark-quality", "hardware-benchmark", "landmark-compat", "transfer", "test-signers"]},
-      "additionalProperties": {"enum": ["pass", "fail", "blocked"]}
+      "propertyNames": {
+        "enum": [
+          "data-audit",
+          "landmark-quality",
+          "hardware-benchmark",
+          "landmark-compat",
+          "transfer",
+          "test-signers"
+        ]
+      },
+      "additionalProperties": {
+        "enum": [
+          "pass",
+          "fail",
+          "blocked"
+        ]
+      }
     },
-    "candidate_signs": {"type": ["integer", "null"], "minimum": 0},
-    "min_candidate_signs": {"type": "integer"},
-    "pending_on": {"type": "array", "items": {"type": "string"}},
+    "candidate_signs": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "min_candidate_signs": {
+      "type": "integer"
+    },
+    "pending_on": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "waived": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["check", "decided_by", "decided_at", "reason", "follow_up"],
+        "required": [
+          "check",
+          "decided_by",
+          "decided_at",
+          "reason",
+          "follow_up",
+          "file"
+        ],
         "properties": {
-          "check": {"type": "string"},
-          "decided_by": {"type": "string"},
-          "decided_at": {"type": "string"},
-          "reason": {"type": "string"},
-          "follow_up": {"type": "string"},
-          "file": {"type": "object"}
+          "check": {
+            "enum": [
+              "hardware-benchmark"
+            ]
+          },
+          "decided_by": {
+            "type": "string"
+          },
+          "decided_at": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "follow_up": {
+            "type": "string"
+          },
+          "file": {
+            "type": "object"
+          },
+          "interim_evidence": {}
         }
       }
     },
-    "code_version": {"type": "string"},
-    "generated_at": {"type": "string"}
+    "code_version": {
+      "type": "string"
+    },
+    "generated_at": {
+      "type": "string"
+    },
+    "unapplied_waivers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "check",
+          "reason"
+        ],
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "file": {
+            "type": "object"
+          }
+        }
+      }
+    }
   },
   "additionalProperties": true
 }
