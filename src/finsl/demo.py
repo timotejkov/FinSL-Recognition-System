@@ -61,10 +61,11 @@ def frame_points(parts: dict[str, np.ndarray], aspect: float) -> np.ndarray:
     return pts
 
 
-def framing_problem(points: np.ndarray, to_waist: bool = True) -> str | None:
+def framing_problem(points: np.ndarray) -> str | None:
     """What is wrong with where the signer is in the picture, as an instruction to them;
-    None when the head, the shoulders and (with ``to_waist``, which cutting signs by the
-    rest position needs) the space in front of the chest are all in it."""
+    None when the head, the shoulders and the space in front of the chest are all in it.
+    Only a warning: nothing waits for it to be put right. However signs are found, hands
+    that sign below the edge of the picture cannot be read."""
     ls, rs = points[L_SHOULDER], points[R_SHOULDER]
     if not (np.isfinite(ls).all() and np.isfinite(rs).all()):
         return "nobody in the picture: your shoulders must be visible"
@@ -72,8 +73,8 @@ def framing_problem(points: np.ndarray, to_waist: bool = True) -> str | None:
     if not np.isfinite(nose).all() or nose[1] < 0:
         return "your head is out of the picture: move back"
     # Signs reach down to about 1.2 shoulder widths below the shoulders.
-    if to_waist and (ls[1] + rs[1]) / 2 + 1.2 * np.linalg.norm(ls - rs) > 1:
-        return "too close: move back until the picture shows you down to the waist"
+    if (ls[1] + rs[1]) / 2 + 1.2 * np.linalg.norm(ls - rs) > 1:
+        return "too close: your hands leave the picture when you sign, move back"
     return None
 
 
@@ -91,7 +92,6 @@ class Recogniser:
     segmenter: Segmenter = field(default_factory=Segmenter)
     last_segment: Segment | None = field(default=None, init=False, repr=False)
     hint = "make a sign, then bring your hands back to rest"
-    to_waist = True  # the picture must show the signer down to the waist
 
     def __post_init__(self) -> None:
         if self.hand not in HANDS:
@@ -177,7 +177,6 @@ class Spotter:
     _row: dict[str, Any] | None = field(default=None, init=False, repr=False)
     _left: list[Detection] | None = field(default=None, init=False, repr=False)
     hint = "make a sign"
-    to_waist = False
     ignored = ""
     keep_ms = 10000  # frames kept, to save the stretch of a sign once it is reported
 
@@ -531,7 +530,6 @@ class TagRecogniser:
     # The sign last reported with confidence and the frame at which its cut ended.
     _said: tuple[int, int] | None = field(default=None, init=False, repr=False)
     hint = "make a sign"
-    to_waist = False
     ignored = ""
     keep = 500  # frames kept; a longer cut is classified on its last part
 
@@ -825,7 +823,7 @@ def run(
                 status = f"ignored: {recogniser.ignored}"
                 print(status, flush=True)
             ignored = recogniser.ignored
-            problem = framing_problem(points, recogniser.to_waist)
+            problem = framing_problem(points)
             row = recogniser.trace(t, points, problem) if trace is not None else None
             if trace is not None and row is not None:
                 trace.write(json.dumps(row, ensure_ascii=False) + "\n")

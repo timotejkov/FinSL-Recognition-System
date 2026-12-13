@@ -344,7 +344,7 @@ def test_the_demo_finds_signs_itself_with_a_background_model(
 ) -> None:
     stream = _stream([1, 0, 1], sign_frames=36, rest_frames=30)  # at the camera's 30 fps
     spotter = Spotter(model)
-    assert spotter.doing == "watching" and not spotter.signing and not spotter.to_waist
+    assert spotter.doing == "watching" and not spotter.signing
     found, rows, led = [], [], False
     for t, p in stream:
         result = spotter.feed(t, p)
