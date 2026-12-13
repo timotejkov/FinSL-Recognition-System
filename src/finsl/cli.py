@@ -516,17 +516,31 @@ def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
 
 def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    from .demo import Recogniser, run
+    from .demo import Guide, Recogniser, guide_items, run
     from .landmarks.backends import make_backend
     from .model.train import load_model
 
+    model = load_model(a.model)
     recogniser = Recogniser(
-        load_model(a.model),
+        model,
         hand=a.hand,
         min_confidence=a.min_confidence,
         prior_correction=not a.no_prior_correction,
     )
-    run(make_backend(cfg["landmarks"]), recogniser, camera=a.camera or 0, video=a.video, log=a.log)
+    guide = None
+    if a.guide is not None:
+        if a.videos is None:
+            raise ConfigError("--guide needs --videos, the folder of reference videos")
+        glosses = [g.strip() for g in a.guide.split(",") if g.strip()]
+        guide = Guide(guide_items(model, glosses, a.videos, a.rounds))
+    run(
+        make_backend(cfg["landmarks"]),
+        recogniser,
+        camera=a.camera or 0,
+        video=a.video,
+        log=a.log,
+        guide=guide,
+    )
     return EXIT_OK
 
 
@@ -786,6 +800,14 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="save the landmarks and answer of every sign, and a picture of the window, here",
     )
+    dm.add_argument(
+        "--guide",
+        metavar="GLOSS,GLOSS,...",
+        help="guided test: show which sign to make, with its reference video, and score "
+        "the answers",
+    )
+    dm.add_argument("--videos", type=Path, help="folder of Signbank reference videos (--guide)")
+    dm.add_argument("--rounds", type=_positive_int, default=1, help="times through --guide")
     dm.add_argument(
         "--no-prior-correction",
         action="store_true",
