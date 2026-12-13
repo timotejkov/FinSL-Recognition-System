@@ -13,10 +13,13 @@ Every recogniser sees the same per-frame representation, whatever the source:
   both the corpus cache and the pretraining files: each lies at the pose wrist of the same
   name (pose 15 is the left wrist, 16 the right). :func:`hand_side_agreement` measures this
   so that a backend that labels hands from the image side is caught before training.
-* **Dominant hand (FR-CAP-04).** A window whose left hand moves more than its right is
-  mirrored (x -> -x, left and right parts swapped), so the model always sees a
-  right-dominant signer. The rule uses only the landmarks, so it applies unchanged to live
-  input, where no annotation says which hand is dominant.
+* **Dominant hand (FR-CAP-04).** The model always sees a right-dominant signer: a left-handed
+  sign is mirrored (x -> -x, left and right parts swapped). Corpus tokens carry the hand
+  they were annotated on, and only tokens annotated on the left hand alone are mirrored.
+  Without an annotation (dictionary clips, live input) a clip is mirrored when its left hand
+  moves more than its right; that rule suits an isolated sign signed from rest, not a token
+  cut from continuous signing, where the other hand is often still moving from the last
+  sign.
 * **Image aspect.** MediaPipe gives x as a share of the image width and y as a share of
   its height. x is multiplied by width / height when a clip is stored, so both axes are in
   units of image height and a body has the same shape in landscape corpus video and in
@@ -207,18 +210,29 @@ def normalise(
     return ((points - centre) / width).astype(np.float32)
 
 
+def mirror_for_hands(hands: str | None) -> bool | None:
+    """Whether an annotated token is mirrored: ``hands`` is the annotated hand (right, left
+    or both). None when there is no annotation, so the motion rule decides."""
+    return {"left": True, "right": False, "both": False}.get(hands or "")
+
+
 def prepare(
-    points: np.ndarray, reference: tuple[np.ndarray, float] | None = None
+    points: np.ndarray,
+    reference: tuple[np.ndarray, float] | None = None,
+    mirrored: bool | None = None,
 ) -> np.ndarray | None:
     """Model view of a window of stored points: normalise, then mirror to right-dominant.
 
     Uses only the frames of the window (``reference`` is a fallback for windows without
-    shoulders), exactly as a live recogniser sees the frames it is given.
+    shoulders), exactly as a live recogniser sees the frames it is given. ``mirrored`` comes
+    from an annotation (:func:`mirror_for_hands`); None leaves it to :func:`left_dominant`.
     """
     norm = normalise(points, reference)
     if norm is None:
         return None
-    return mirror(norm) if left_dominant(norm) else norm
+    if mirrored is None:
+        mirrored = left_dominant(norm)
+    return mirror(norm) if mirrored else norm
 
 
 def face_shape_ratio(face: np.ndarray) -> float | None:
