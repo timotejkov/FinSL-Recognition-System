@@ -358,14 +358,14 @@ def check_transfer(
 ) -> CheckResult:
     """Read cross-validation results produced by M1 training code.
 
-    Expected document (``finsl.cv-results/1``)::
+    Expected document (``finsl.cv-results/2``)::
 
-        {"schema": "finsl.cv-results/1",
+        {"schema": "finsl.cv-results/2",
          "runs": [{"vocabulary_size": 30, "pretrained": true, "tokens_per_sign_min": 20,
                    "top5_folds": [0.93, 0.91, 0.95, 0.90, 0.92], "seeds": 3,
                    "complete": true}, ...]}
 
-    ``top5_folds`` is the class-balanced top-5 per signer fold: the live test set signs
+    Schema version 2: ``top5_folds`` is the class-balanced top-5 per signer fold: the live test set signs
     every vocabulary sign equally often, so the token-weighted rate of the corpus, where a
     few signs make up most tokens, would overstate it.
 
@@ -380,7 +380,7 @@ def check_transfer(
         "folds": folds,
         "min_seeds": min_seeds,
     }
-    pending = "cross-validation results from the transfer-learning experiment (finsl.cv-results/1)"
+    pending = "cross-validation results from the transfer-learning experiment (finsl.cv-results/2)"
     if results is None or not results.is_file():
         return CheckResult(
             "transfer",
@@ -393,12 +393,12 @@ def check_transfer(
     doc = read_json(results)
     if (
         not isinstance(doc, dict)
-        or doc.get("schema") != "finsl.cv-results/1"
+        or doc.get("schema") != "finsl.cv-results/2"
         or not isinstance(doc.get("runs"), list)
     ):
-        raise DataFormatError(f"{results}: not a finsl.cv-results/1 document")
+        raise DataFormatError(f"{results}: not a finsl.cv-results/2 document")
     if not doc["runs"]:
-        raise DataFormatError(f"{results}: finsl.cv-results/1 lists no runs")
+        raise DataFormatError(f"{results}: finsl.cv-results/2 lists no runs")
     table = []
     incomplete = 0
     for i, run in enumerate(doc["runs"]):
@@ -452,7 +452,12 @@ def check_transfer(
     n_pre, n_scratch = best_n(True), best_n(False)
     # Effect of pretraining: per-fold difference of the two arms at the same N. Folds are
     # the same signers in both arms, so the comparison is paired.
-    by_key = {(r["pretrained"], r["vocabulary_size"]): r["top5_folds"] for r in table}
+    by_key: dict[tuple[bool, int], list[float]] = {}
+    for r in table:
+        key = (r["pretrained"], r["vocabulary_size"])
+        if key in by_key:
+            raise DataFormatError(f"{results}: two complete rows for {key} (pretrained, N)")
+        by_key[key] = r["top5_folds"]
     pretraining_effect = []
     for (pre, size), with_pre in sorted(by_key.items()):
         without = by_key.get((False, size))

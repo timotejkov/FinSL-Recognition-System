@@ -460,7 +460,7 @@ def test_cross_validation_end_to_end(tmp_path: Path) -> None:
     assert all(r["top1"] >= 0.8 for r in runs)
     assert all(r["fingerprint"]["vocabulary_sha256"] for r in runs)
     doc = summarise(st, vocab, tmp_path / "cv", seeds=[0], min_size=2, step=1)
-    assert doc["schema"] == "finsl.cv-results/1"
+    assert doc["schema"] == "finsl.cv-results/2"
     sizes = {(r["arm"], r["vocabulary_size"]) for r in doc["runs"]}
     assert ("scratch", 2) in sizes and ("pretrained", 3) in sizes
     assert all(len(r["top5_folds"]) == 2 for r in doc["runs"])
@@ -558,7 +558,7 @@ def test_transfer_check_reads_cv_results(tmp_path: Path) -> None:
     from finsl.phase0.checks import check_transfer
 
     doc = {
-        "schema": "finsl.cv-results/1",
+        "schema": "finsl.cv-results/2",
         "runs": [
             {
                 "arm": "a",
@@ -625,9 +625,7 @@ def test_summary_is_class_balanced_and_reports_the_frequency_baseline(tmp_path: 
 
     vocab = [f"signbank:{i}" for i in range(6)]
     labels = [0] * 9 + [1, 2, 3, 4, 5]
-    items = [
-        {"label": vocab[c], "signer_id": f"s{f}", "fold": f} for f in range(5) for c in labels
-    ]
+    items = [{"label": vocab[c], "signer_id": f"s{f}", "fold": f} for f in range(5) for c in labels]
     root = tmp_path / "store"
     root.mkdir()
     (root / "store.json").write_text("{}")
@@ -671,7 +669,7 @@ def test_transfer_check_reports_the_paired_effect_of_pretraining(tmp_path: Path)
         }
 
     doc = {
-        "schema": "finsl.cv-results/1",
+        "schema": "finsl.cv-results/2",
         "runs": [row(True, [0.92, 0.95, 0.9, 0.88, 0.97]), row(False, [0.9, 0.9, 0.9, 0.9, 0.9])],
     }
     p = tmp_path / "cv.json"
@@ -681,3 +679,7 @@ def test_transfer_check_reports_the_paired_effect_of_pretraining(tmp_path: Path)
     assert effect["top5_difference_mean"] == pytest.approx(0.024)
     assert effect["top5_difference_min"] == pytest.approx(-0.02)
     assert effect["folds_improved"] == 3
+    doc["runs"].append(row(True, [0.9] * 5))
+    p.write_text(json.dumps(doc))
+    with pytest.raises(DataFormatError, match="two complete rows"):
+        check_transfer(p, 0.9, 30)

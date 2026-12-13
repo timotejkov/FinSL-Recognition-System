@@ -90,7 +90,7 @@ def _cv_row(n: int, pretrained: bool, folds: list[float], **kw: object) -> dict[
 
 def _transfer(tmp_path: Path, runs: list[dict[str, object]]) -> tuple[int, dict]:
     res = tmp_path / "cv.json"
-    res.write_text(json.dumps({"schema": "finsl.cv-results/1", "runs": runs}))
+    res.write_text(json.dumps({"schema": "finsl.cv-results/2", "runs": runs}))
     return _run("check", "transfer", "--results", str(res), "--out", str(tmp_path / "t.json"))
 
 

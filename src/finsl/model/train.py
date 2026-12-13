@@ -5,7 +5,7 @@
   the other folds (plus dictionary clips, which are training-only) and tests on the held-out
   signers, once from random initialisation and once from the pretrained backbone, for each
   seed. No setting is chosen on a test fold: the schedule is fixed in the configuration.
-* :func:`summarise` turns the saved per-run predictions into the ``finsl.cv-results/1``
+* :func:`summarise` turns the saved per-run predictions into the ``finsl.cv-results/2``
   document read by ``finsl check transfer``: top-5 against vocabulary size (the first N
   candidates of the token-count ranking, in steps of 10, decided with the vocabulary
   restriction of FR-ISR-04) and against tokens per sign, with and without pretraining.
@@ -601,7 +601,7 @@ def summarise(
     min_size: int = 30,
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the ``finsl.cv-results/1`` document from the saved runs under ``out/runs``.
+    """Build the ``finsl.cv-results/2`` document from the saved runs under ``out/runs``.
 
     An arm is complete when it has a run for every one of the ``N_FOLDS`` folds and every
     expected seed; the transfer check decides only on complete arms.
@@ -752,7 +752,7 @@ def summarise(
             "calibration_error": round(float(np.mean(eces)), 4) if eces else None,
         }
     doc = {
-        "schema": "finsl.cv-results/1",
+        "schema": "finsl.cv-results/2",
         "protocol": {
             "folds": folds,
             "seeds": seeds,

@@ -228,7 +228,7 @@ def test_benchmark_with_too_few_frames_is_missing_input() -> None:
 )
 def test_malformed_cv_results_are_data_errors(tmp_path: Path, runs: list[Any]) -> None:
     p = tmp_path / "cv.json"
-    p.write_text(json.dumps({"schema": "finsl.cv-results/1", "runs": runs}))
+    p.write_text(json.dumps({"schema": "finsl.cv-results/2", "runs": runs}))
     with pytest.raises(DataFormatError):
         check_transfer(p, 0.9, 30)
 
