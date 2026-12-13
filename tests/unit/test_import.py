@@ -252,6 +252,9 @@ def test_existing_folds_that_split_a_pair_are_refused(corpus: dict[str, Path]) -
         )
     )
     assert _import(corpus) == 2  # data format error: reassign the folds
+    assert _import(corpus, "--reassign-folds") == 0
+    folds = json.loads((corpus["root"] / "folds.json").read_text())["signers"]
+    assert len(set(folds.values())) == 1
 
 
 def test_folds_assign_regroups_and_keeps_links(corpus: dict[str, Path]) -> None:
@@ -277,6 +280,10 @@ def test_folds_assign_regroups_and_keeps_links(corpus: dict[str, Path]) -> None:
     )
     doc = json.loads((root / "folds.json").read_text())
     assert doc["links"] == [["cfinsl-2014_011_1", "cfinsl-2014_011_2"]]
-    # A re-import keeps the folds and the links.
+    # A re-import and a plain reassignment keep the links; --clear-links drops them.
     assert _import(corpus) == 0
     assert json.loads((root / "folds.json").read_text())["links"] == doc["links"]
+    assert main(["folds", "assign", "--root", str(root)]) == 0
+    assert json.loads((root / "folds.json").read_text())["links"] == doc["links"]
+    assert main(["folds", "assign", "--root", str(root), "--clear-links"]) == 0
+    assert json.loads((root / "folds.json").read_text())["links"] == []

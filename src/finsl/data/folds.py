@@ -11,8 +11,9 @@ first, ties by their first signer ID) and each goes to the fold with the fewest 
 (ties to the lowest fold number). Signers already listed in an existing ``folds.json`` keep
 their fold, even while they are absent from the manifest (for example during a re-import of
 one part), so adding data never moves a signer between folds; a new signer joins the fold of
-its group. An existing assignment that splits a group is refused: reassign with
-``finsl folds assign``.
+its group. An existing assignment that splits a group is refused: re-import with
+``--reassign-folds``, or run ``finsl folds assign`` on a complete manifest. A signer kept
+from ``folds.json`` while absent from the manifest keeps its fold if it returns.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ READ_SCHEMAS = ("finsl.folds/1", SCHEMA)
 def _read(path: Path) -> dict[str, Any]:
     doc = read_json(path)
     if not isinstance(doc, dict) or doc.get("schema") not in READ_SCHEMAS:
-        raise DataFormatError(f"{path}: not a {SCHEMA} document")
+        raise DataFormatError(f"{path}: not a {' or '.join(READ_SCHEMAS)} document")
     return doc
 
 
@@ -89,7 +90,9 @@ def signer_groups(
             else:
                 by_recording[key] = s
     for group in links or []:
-        for a, b in itertools.pairwise(group):
+        # Links to signers without corpus rows are ignored rather than adding empty entries.
+        present = [s for s in group if s in parent]
+        for a, b in itertools.pairwise(present):
             union(a, b)
     out: dict[str, list[str]] = {}
     for s in list(parent):
@@ -116,7 +119,8 @@ def assign_folds(
         if len(placed) > 1:
             raise DataFormatError(
                 f"existing folds split signers recorded together or linked: {group} are in "
-                f"folds {sorted(placed)}; reassign with `finsl folds assign`"
+                f"folds {sorted(placed)}; re-import with --reassign-folds (or run "
+                "`finsl folds assign` once the manifest holds every source)"
             )
         new = [s for s in group if s not in folds]
         if not new:
@@ -160,7 +164,10 @@ def write_folds(
         if tokens.get(s):
             per_fold[str(f)]["signers"] += 1
             per_fold[str(f)]["tokens"] += tokens[s]
-    groups = [g for g in signer_groups(rows, links) if len(g) > 1]
+    all_groups = signer_groups(rows, links)
+    groups = [g for g in all_groups if len(g) > 1]
+    total = sum(tokens.values())
+    largest = max(all_groups, key=lambda g: sum(tokens.get(s, 0) for s in g), default=[])
     write_json(
         path,
         {
@@ -171,5 +178,32 @@ def write_folds(
             "groups": groups,
             "signers": folds,
             "summary": per_fold,
+            "largest_group": {
+                "signers": largest,
+                "token_share": round(sum(tokens.get(s, 0) for s in largest) / total, 4)
+                if total
+                else 0.0,
+            },
         },
     )
+
+
+def balance_warning(rows: list[dict[str, Any]], folds: dict[str, int]) -> str | None:
+    """A message when one fold holds more than twice its fair share of corpus tokens."""
+    tokens = Counter(
+        r["signer_id"] for r in rows if r.get("source") in CORPUS_SOURCES and r.get("signer_id")
+    )
+    total = sum(tokens.values())
+    if not total:
+        return None
+    load: Counter[int] = Counter()
+    for s, n in tokens.items():
+        if s in folds:
+            load[folds[s]] += n
+    worst = max(load.values(), default=0) / total
+    if worst > 2.0 / N_FOLDS:
+        return (
+            f"one fold holds {worst:.0%} of the corpus tokens (fair share {1 / N_FOLDS:.0%}); "
+            "large recording groups or links unbalance the folds"
+        )
+    return None

@@ -128,6 +128,24 @@ def test_folds_keep_recording_partners_and_linked_signers_together() -> None:
     assert signer_groups(rows, [["c1", "d1"]]) == [["a1", "a2"], ["b1", "b2"], ["c1", "d1"]]
     # A new partner joins the fold of the signer already assigned.
     assert assign_folds(rows, {"a1": 2}, n_folds=3)["a2"] == 2
+    # Links to signers without rows add no entries.
+    assert "ghost" not in assign_folds(rows, n_folds=3, links=[["c1", "ghost"]])
+    # A recording that joins two groups already in different folds is refused.
+    joined = [*rows, *tok("a1", "z.eaf"), *tok("b1", "z.eaf")]
+    with pytest.raises(DataFormatError, match="reassign"):
+        assign_folds(joined, assign_folds(rows, n_folds=3), n_folds=3)
+    assert len(set(assign_folds(joined, n_folds=3)[s] for s in ("a1", "a2", "b1", "b2"))) == 1
+
+
+def test_fold_balance_warning() -> None:
+    from finsl.data.folds import balance_warning
+
+    rows = [{"source": "cfinsl-p1", "signer_id": "a"}] * 60 + [
+        {"source": "cfinsl-p1", "signer_id": "b"}
+    ] * 40
+    assert balance_warning(rows, {"a": 0, "b": 1}) is not None
+    even = [{"source": "cfinsl-p1", "signer_id": x} for x in "abcde"]
+    assert balance_warning(even, {x: i for i, x in enumerate("abcde")}) is None
 
 
 # Finding 4: clip_id collisions are errors, not silent overwrites.

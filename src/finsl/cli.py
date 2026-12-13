@@ -68,10 +68,14 @@ def cmd_import_cfinsl(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     existing = read_manifest(manifest_path) if manifest_path.is_file() else []
     merged = merge_source(existing, rows, {importer.source})
     links = F.load_links(root / FOLDS_NAME)
-    folds = F.assign_folds(merged, F.load_folds(root / FOLDS_NAME), links=links)
+    existing_folds = None if a.reassign_folds else F.load_folds(root / FOLDS_NAME)
+    folds = F.assign_folds(merged, existing_folds, links=links)
     F.apply_folds(merged, folds)
     write_manifest(manifest_path, merged)
     F.write_folds(root / FOLDS_NAME, folds, merged, links)
+    warning = F.balance_warning(merged, folds)
+    if warning:
+        _err(f"finsl: warning: {warning}")
     record_source(
         root,
         importer.source,
@@ -98,7 +102,8 @@ def cmd_folds_assign(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         raise InputMissingError(f"no manifest at {manifest_path}")
     rows = read_manifest(manifest_path)
     known = {r.get("signer_id") for r in rows if r.get("source") in F.CORPUS_SOURCES}
-    links = [sorted({x.strip() for x in spec.split(",") if x.strip()}) for spec in a.link or []]
+    links = [] if a.clear_links else F.load_links(root / FOLDS_NAME)
+    links += [sorted({x.strip() for x in spec.split(",") if x.strip()}) for spec in a.link or []]
     for group in links:
         if len(group) < 2:
             raise ConfigError(f"a link needs at least two signer IDs: {group}")
@@ -109,6 +114,9 @@ def cmd_folds_assign(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     F.apply_folds(rows, folds)
     write_manifest(manifest_path, rows)
     F.write_folds(root / FOLDS_NAME, folds, rows, links)
+    warning = F.balance_warning(rows, folds)
+    if warning:
+        _err(f"finsl: warning: {warning}")
     _emit(read_json(root / FOLDS_NAME))
     return EXIT_OK
 
@@ -539,6 +547,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--privacy-notice", help="URL of the project's published privacy notice (NFR-PRIV-03)"
     )
     c.add_argument("--signer-map", help="CSV eaf_stem,participant,signer_id")
+    c.add_argument(
+        "--reassign-folds",
+        action="store_true",
+        help="assign every fold afresh instead of keeping folds.json (keeps its links)",
+    )
     c.set_defaults(func=cmd_import_cfinsl)
     s = isub.add_parser(
         "signbank", help="dictionary export in finsl.dictionary-entry/1 JSON Lines (FR-DAT-02)"
@@ -710,8 +723,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--link",
         action="append",
         metavar="ID,ID[,ID...]",
-        help="signer IDs that may be the same person; kept in one fold (repeatable)",
+        help="signer IDs that may be the same person; kept in one fold (repeatable; added "
+        "to the links already recorded in folds.json)",
     )
+    fa.add_argument("--clear-links", action="store_true", help="drop the recorded links first")
     fa.set_defaults(func=cmd_folds_assign)
 
     sc = sub.add_parser("schema", help="print a packaged JSON Schema, or list them")
