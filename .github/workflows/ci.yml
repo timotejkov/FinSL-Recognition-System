@@ -23,7 +23,9 @@ jobs:
         with:
           python-version: "3.12"
           activate-environment: true
-      - run: uv pip install -e ".[dev,compat]"
+      - name: Install CPU-only PyTorch
+        run: uv pip install "torch>=2.4" --index-url https://download.pytorch.org/whl/cpu
+      - run: uv pip install -e ".[dev,compat,train]"
       - run: ruff check src tests
       - run: ruff format --check src tests
       - run: mypy
@@ -55,7 +57,9 @@ jobs:
       - name: Install MediaPipe runtime libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgles2 libgl1
-      - run: uv pip install -e ".[landmarks,compat,dev]"
+      - name: Install CPU-only PyTorch
+        run: uv pip install "torch>=2.4" --index-url https://download.pytorch.org/whl/cpu
+      - run: uv pip install -e ".[landmarks,compat,dev,train]"
       - name: Fetch the pinned Holistic Landmarker model
         run: python -m finsl landmarks fetch-model
       - run: pytest --cov=finsl --cov-report=term --cov-report=xml
