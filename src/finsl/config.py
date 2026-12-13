@@ -108,6 +108,10 @@ DEFAULTS: dict[str, Any] = {
         "max_response_ms_p95": 1000.0,
         "benchmark_frames": 300,
         "transfer_min_top5": 0.90,
+        # The transfer check decides only on complete experiments: every signer fold, and
+        # at least this many training seeds per fold.
+        "transfer_folds": 5,
+        "transfer_min_seeds": 3,
         "min_test_signers": 3,
     },
 }

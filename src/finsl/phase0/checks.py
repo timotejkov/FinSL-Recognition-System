@@ -348,16 +348,34 @@ def check_landmark_compat(reference: Path | None) -> CheckResult:
 # ---------------------------------------------------------------------------- transfer
 
 
-def check_transfer(results: Path | None, min_top5: float, min_candidates: int) -> CheckResult:
+def check_transfer(
+    results: Path | None,
+    min_top5: float,
+    min_candidates: int,
+    *,
+    folds: int = 5,
+    min_seeds: int = 3,
+) -> CheckResult:
     """Read cross-validation results produced by M1 training code.
 
     Expected document (``finsl.cv-results/1``)::
 
         {"schema": "finsl.cv-results/1",
          "runs": [{"vocabulary_size": 30, "pretrained": true, "tokens_per_sign_min": 20,
-                   "top5_folds": [0.93, 0.91, 0.95, 0.90, 0.92]}, ...]}
+                   "top5_folds": [0.93, 0.91, 0.95, 0.90, 0.92], "seeds": 3,
+                   "complete": true}, ...]}
+
+    Only complete rows decide: ``complete`` true, one value per signer fold and at least
+    ``min_seeds`` seeds. The estimated N of an arm is the largest vocabulary size up to
+    which every tested size reaches ``min_top5``, so a lucky large N after failing smaller
+    ones does not count.
     """
-    thresholds = {"min_cv_top5": min_top5, "min_vocabulary": min_candidates}
+    thresholds = {
+        "min_cv_top5": min_top5,
+        "min_vocabulary": min_candidates,
+        "folds": folds,
+        "min_seeds": min_seeds,
+    }
     pending = "cross-validation results from the transfer-learning experiment (finsl.cv-results/1)"
     if results is None or not results.is_file():
         return CheckResult(
@@ -378,41 +396,68 @@ def check_transfer(results: Path | None, min_top5: float, min_candidates: int) -
     if not doc["runs"]:
         raise DataFormatError(f"{results}: finsl.cv-results/1 lists no runs")
     table = []
+    incomplete = 0
     for i, run in enumerate(doc["runs"]):
         _check_run(run, f"{results}: runs[{i}]")
-        folds = [float(x) for x in run["top5_folds"]]
+        fold_values = [float(x) for x in run["top5_folds"]]
+        seeds = run.get("seeds")
+        if (
+            run.get("complete") is not True
+            or len(fold_values) != folds
+            or not isinstance(seeds, int)
+            or seeds < min_seeds
+        ):
+            incomplete += 1
+            continue
         table.append(
             {
                 "vocabulary_size": int(run["vocabulary_size"]),
                 "pretrained": bool(run["pretrained"]),
-                "top5_mean": round(sum(folds) / len(folds), 4),
-                "top5_min": round(min(folds), 4),
+                "top5_mean": round(sum(fold_values) / len(fold_values), 4),
+                "top5_min": round(min(fold_values), 4),
+                "top5_sd": round(float(_sd(fold_values)), 4),
                 "tokens_per_sign_min": run.get("tokens_per_sign_min"),
             }
         )
+    inputs = {"results": file_ref(results)}
+    if not table:
+        return CheckResult(
+            "transfer",
+            "blocked",
+            f"The results hold no complete experiment ({folds} signer folds, >= {min_seeds} "
+            f"seeds); {incomplete} incomplete rows were not used.",
+            {"incomplete_rows": incomplete},
+            thresholds,
+            inputs,
+            pending_on=pending,
+        )
 
     def best_n(pretrained: bool) -> int | None:
-        ok = [
-            r["vocabulary_size"]
-            for r in table
-            if r["pretrained"] == pretrained and r["top5_mean"] >= min_top5
-        ]
-        return max(ok) if ok else None
+        rows = sorted(
+            (r for r in table if r["pretrained"] == pretrained),
+            key=lambda r: r["vocabulary_size"],
+        )
+        n = None
+        for r in rows:
+            if r["top5_mean"] < min_top5:
+                break
+            n = r["vocabulary_size"]
+        return n
 
     n_pre, n_scratch = best_n(True), best_n(False)
     metrics = {
         "runs": sorted(table, key=lambda r: (not r["pretrained"], r["vocabulary_size"])),
         "estimated_n_pretrained": n_pre,
         "estimated_n_without_pretraining": n_scratch,
+        "incomplete_rows": incomplete,
     }
-    inputs = {"results": file_ref(results)}
     n = max(x for x in (n_pre, n_scratch, 0) if x is not None)
     if n >= min_candidates:
         return CheckResult(
             "transfer",
             "pass",
-            f"Cross-validated top-5 >= {min_top5:.0%} up to N = {n}; start the vocabulary rule "
-            "(PRD 7.1) from this N.",
+            f"Cross-validated top-5 >= {min_top5:.0%} at every N up to {n}; start the "
+            "vocabulary rule (PRD 7.1) from this N.",
             metrics,
             thresholds,
             inputs,
@@ -426,6 +471,11 @@ def check_transfer(results: Path | None, min_top5: float, min_candidates: int) -
         thresholds,
         inputs,
     )
+
+
+def _sd(values: list[float]) -> float:
+    m = sum(values) / len(values)
+    return (sum((v - m) ** 2 for v in values) / len(values)) ** 0.5
 
 
 def _check_run(run: Any, where: str) -> None:

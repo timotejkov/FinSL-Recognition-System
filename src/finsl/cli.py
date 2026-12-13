@@ -233,7 +233,11 @@ def cmd_check(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         res = C.check_landmark_compat(a.reference)
     elif name == "transfer":
         res = C.check_transfer(
-            a.results, float(k["transfer_min_top5"]), int(k["min_candidate_signs"])
+            a.results,
+            float(k["transfer_min_top5"]),
+            int(k["min_candidate_signs"]),
+            folds=int(k["transfer_folds"]),
+            min_seeds=int(k["transfer_min_seeds"]),
         )
     elif name == "test-signers":
         res = C.check_test_signers(a.roster, int(k["min_test_signers"]))
@@ -321,11 +325,32 @@ def _progress(a: argparse.Namespace) -> Any:
     return None if getattr(a, "quiet", False) else _err
 
 
+def _positive_int(text: str) -> int:
+    v = int(text)
+    if v < 1:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, not {text}")
+    return v
+
+
+def _non_negative_int(text: str) -> int:
+    v = int(text)
+    if v < 0:
+        raise argparse.ArgumentTypeError(f"must not be negative: {text}")
+    return v
+
+
+def _positive_float(text: str) -> float:
+    v = float(text)
+    if not v > 0:
+        raise argparse.ArgumentTypeError(f"must be positive, not {text}")
+    return v
+
+
 def cmd_model_store_corpus(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     from .data.manifest import read_manifest
     from .io_utils import sha256_file
     from .landmarks.cache import find_backend_meta
-    from .model.store import build_corpus_store
+    from .model.store import build_cache_store
 
     m = cfg["model"]
     rows = read_manifest(a.manifest)
@@ -335,10 +360,11 @@ def cmd_model_store_corpus(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         raise DataFormatError(
             f"{a.cache}: expected landmarks of one {backend} configuration, found {len(metas)}"
         )
-    doc = build_corpus_store(
+    doc = build_cache_store(
         rows,
         a.cache,
         a.out,
+        kind=a.store_kind,
         fps=float(m["fps"]),
         context_ms=int(m["context_ms"]),
         backend_meta=metas[0],
@@ -350,14 +376,24 @@ def cmd_model_store_corpus(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
 
 def cmd_model_store_gislr(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    from .model.store import build_gislr_store
+    from .model.store import build_gislr_store, estimate_gislr_aspect, open_store
 
     m = cfg["model"]
+    if a.aspect is not None:
+        aspect: dict[str, Any] = {"aspect": a.aspect, "method": "given"}
+    else:
+        ref = open_store(a.reference_store)
+        ratio = (ref.meta.get("report") or {}).get("face_ratio_median")
+        if ref.meta.get("source_kind") != "corpus" or not ratio:
+            raise DataFormatError(f"{a.reference_store}: corpus store without a face ratio")
+        aspect = estimate_gislr_aspect(a.source, float(ratio))
+        _err(f"GISLR image aspect (width/height) estimated as {aspect['aspect']}")
     doc = build_gislr_store(
         a.source,
         a.out,
         fps=float(m["fps"]),
         source_fps=float(m["gislr_source_fps"]),
+        aspect=aspect,
         limit=a.limit,
         progress=_progress(a),
     )
@@ -386,7 +422,7 @@ def _vocabulary(a: argparse.Namespace) -> list[str]:
 
 def cmd_model_cv(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     from .model.store import open_store
-    from .model.train import cross_validate, load_train_config, summarise
+    from .model.train import cross_validate, load_train_config
 
     tc = load_train_config(a.train_config)
     corpus = open_store(a.store)
@@ -402,7 +438,7 @@ def cmd_model_cv(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         raise DataFormatError("nothing to run: --skip-scratch without --backbone")
     dictionary = open_store(a.dictionary_store) if a.dictionary_store else None
     a.out.mkdir(parents=True, exist_ok=True)
-    cross_validate(
+    runs = cross_validate(
         corpus,
         vocab,
         tc,
@@ -413,26 +449,24 @@ def cmd_model_cv(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         folds=a.fold,
         log=_progress(a),
     )
-    doc = summarise(
-        corpus,
-        vocab,
-        a.out,
-        min_size=int(cfg["checks"]["min_candidate_signs"]),
-        config={"train": tc.to_dict(), "model": cfg["model"]},
-    )
-    _emit(doc)
+    _emit({"schema": "finsl.cv-runs/1", "runs": runs})
     return EXIT_OK
 
 
 def cmd_model_summarise(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     from .model.store import open_store
-    from .model.train import summarise
+    from .model.train import load_train_config, summarise
 
+    config: dict[str, Any] = {"model": cfg["model"]}
+    if a.train_config is not None:
+        config["train"] = load_train_config(a.train_config).to_dict()
     doc = summarise(
         open_store(a.store),
         _vocabulary(a),
         a.out,
+        seeds=a.seed or [0, 1, 2],
         min_size=int(cfg["checks"]["min_candidate_signs"]),
+        config=config,
     )
     _emit(doc)
     return EXIT_OK
@@ -583,22 +617,33 @@ def build_parser() -> argparse.ArgumentParser:
     msub = md.add_subparsers(dest="model_command", required=True)
     st = msub.add_parser("store", help="featurise clips into a feature store")
     ssub = st.add_subparsers(dest="store_kind", required=True)
-    sc_ = ssub.add_parser("corpus", help="corpus tokens with a Signbank ID, from the cache")
-    sc_.add_argument("--manifest", type=Path, required=True)
-    sc_.add_argument("--cache", type=Path, required=True)
-    sc_.add_argument("--out", type=Path, required=True, help="store directory")
-    sc_.add_argument("--quiet", action="store_true")
-    sc_.set_defaults(func=cmd_model_store_corpus)
+    for kind, helptext in (
+        ("corpus", "corpus tokens with a Signbank ID, from the cache"),
+        ("dictionary", "dictionary citation clips (training only), from the cache"),
+    ):
+        sc_ = ssub.add_parser(kind, help=helptext)
+        sc_.add_argument("--manifest", type=Path, required=True)
+        sc_.add_argument("--cache", type=Path, required=True)
+        sc_.add_argument("--out", type=Path, required=True, help="store directory")
+        sc_.add_argument("--quiet", action="store_true")
+        sc_.set_defaults(func=cmd_model_store_corpus)
     sg = ssub.add_parser("gislr", help="Google Isolated Sign Language Recognition files")
     sg.add_argument("--source", type=Path, required=True, help="competition zip or directory")
     sg.add_argument("--out", type=Path, required=True, help="store directory")
-    sg.add_argument("--limit", type=int, help="first N sequences only")
+    asp = sg.add_mutually_exclusive_group(required=True)
+    asp.add_argument("--aspect", type=_positive_float, help="video width / height, if known")
+    asp.add_argument(
+        "--reference-store",
+        type=Path,
+        help="corpus store whose face shape ratio is used to estimate the aspect",
+    )
+    sg.add_argument("--limit", type=_positive_int, help="first N sequences only")
     sg.add_argument("--quiet", action="store_true")
     sg.set_defaults(func=cmd_model_store_gislr)
     pt = msub.add_parser("pretrain", help="pretrain the backbone on a pretraining store")
     pt.add_argument("--store", type=Path, required=True)
     pt.add_argument("--train-config", type=Path, help="YAML training settings")
-    pt.add_argument("--seed", type=int, default=0)
+    pt.add_argument("--seed", type=_non_negative_int, default=0)
     pt.add_argument("--out", type=Path, required=True)
     pt.add_argument("--quiet", action="store_true")
     pt.set_defaults(func=cmd_model_pretrain)
@@ -609,14 +654,21 @@ def build_parser() -> argparse.ArgumentParser:
         cv = msub.add_parser(name, help=helptext)
         cv.add_argument("--store", type=Path, required=True, help="corpus feature store")
         cv.add_argument("--audit", type=Path, required=True, help="finsl.audit/1 (candidates)")
-        cv.add_argument("--vocabulary-size", type=int, help="first N candidates (default all)")
+        cv.add_argument(
+            "--vocabulary-size", type=_positive_int, help="first N candidates (default all)"
+        )
         cv.add_argument("--out", type=Path, required=True)
+        cv.add_argument("--train-config", type=Path)
+        cv.add_argument(
+            "--seed",
+            type=_non_negative_int,
+            action="append",
+            help="repeatable; cv default 0, summarise default 0 1 2 (the expected seeds)",
+        )
         if name == "cv":
-            cv.add_argument("--train-config", type=Path)
             cv.add_argument("--backbone", type=Path, help="pretrained backbone.pt")
             cv.add_argument("--skip-scratch", action="store_true")
             cv.add_argument("--dictionary-store", type=Path, help="training-only citation clips")
-            cv.add_argument("--seed", type=int, action="append")
             cv.add_argument("--fold", type=int, action="append", choices=range(5))
             cv.add_argument("--quiet", action="store_true")
         cv.set_defaults(func=func)

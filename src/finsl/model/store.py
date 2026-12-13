@@ -1,17 +1,19 @@
 """Feature stores: preprocessed clips ready for training (FR-TRN-01).
 
-A store is a directory holding every clip of one source after :func:`features.featurise`:
+A store is a directory holding every clip of one source after :func:`features.featurise`
+(point subset, x in units of image height, resampled; not yet normalised or mirrored):
 
 =================  =========================================================================
 ``store.json``     schema, feature layout, frame rate, item count, inputs and their hashes
 ``frames.f16``     all frames back to back, float16, shape (frames, N_POINTS, 2), NaN = missing
 ``items.jsonl``    one object per clip: offset and length in ``frames.f16``, label, signer,
-                   fold, source, licence and, for corpus tokens, the annotated span
+                   fold, source, licence and the annotated span
 =================  =========================================================================
 
 Corpus clips are cut with a margin of context around the annotation (``context_ms``) so
 that training can jitter the boundaries; ``span`` gives the annotated frames inside the
-clip, which is what evaluation uses.
+clip, which is what evaluation uses. Normalisation and mirroring happen when a window is
+taken from a clip (``features.prepare``), from that window's frames only.
 
 Stores hold landmarks of identifiable recordings and inherit the licence of their source:
 they stay on the controller's own machines like the cache they are built from.
@@ -36,15 +38,19 @@ from . import features as F
 
 SCHEMA = "finsl.feature-store/1"
 LAYOUT = {
-    "version": 1,
+    "version": 2,
     "points": F.N_POINTS,
     "coords": ["x", "y"],
+    "units": "image-height (x scaled by width/height)",
     "slices": {k: [v.start, v.stop] for k, v in F.SLICES.items()},
     "pose_points": F.POSE_POINTS,
     "lip_points": F.LIP_POINTS,
-    "normalisation": "shoulder-midpoint-centre/shoulder-width-scale",
-    "dominant_hand": "mirrored-to-right-by-wrist-motion",
+    "normalisation": "per-window shoulder-midpoint-centre/shoulder-width-scale",
+    "dominant_hand": "per-window mirrored-to-right-by-wrist-motion",
 }
+# Below this share of frames whose hands sit at their own pose wrist, a source labels hands
+# from the image side and its store would teach the model swapped hands.
+MIN_HAND_SIDE_AGREEMENT = 0.9
 
 
 @dataclass
@@ -86,6 +92,9 @@ class StoreWriter:
     def __init__(self, root: Path, fps: float) -> None:
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
+        # A store is valid only once store.json is written last; an interrupted rebuild
+        # must not leave new frames under the old metadata.
+        (root / "store.json").unlink(missing_ok=True)
         self.fps = fps
         self._frames = open(root / "frames.f16.tmp", "wb")  # noqa: SIM115
         self._items: list[dict[str, Any]] = []
@@ -96,6 +105,10 @@ class StoreWriter:
         self._frames.write(arr.tobytes())
         self._items.append({**item, "offset": self._offset, "length": int(len(arr))})
         self._offset += len(arr)
+
+    def abort(self) -> None:
+        self._frames.close()
+        (self.root / "frames.f16.tmp").unlink(missing_ok=True)
 
     def close(self, extra: dict[str, Any]) -> dict[str, Any]:
         self._frames.close()
@@ -117,27 +130,57 @@ class StoreWriter:
         return meta
 
 
-# ------------------------------------------------------------------------ corpus clips
+# ------------------------------------------------------------- corpus and dictionary
 
 
-def _cache_raw(npz: Path) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    """Load one cache entry, keeping only the face points the features use."""
+def _cache_raw(npz: Path) -> tuple[np.ndarray, dict[str, np.ndarray], float]:
+    """Load one cache entry (only the face points used) and the image aspect of its unit."""
+    meta = json.loads(npz.with_suffix(".json").read_text(encoding="utf-8"))
+    video = meta.get("video") or {}
+    w, h = video.get("width"), video.get("height")
+    if not w or not h:
+        raise DataFormatError(f"{npz.with_suffix('.json')}: no video width and height")
+    x0, y0, x1, y1 = meta.get("crop") or (0.0, 0.0, 1.0, 1.0)
+    aspect = (float(w) * (x1 - x0)) / (float(h) * (y1 - y0))
     with np.load(npz, allow_pickle=False) as z:
         t = z["t_ms"]
+        face = z["face"]
         parts = {
             "pose": z["pose"][:, :, :2],
             "left_hand": z["left_hand"][:, :, :2],
             "right_hand": z["right_hand"][:, :, :2],
-            "lips": z["face"][:, F.LIP_POINTS, :2],
+            "lips": face[:, F.LIP_POINTS, :2],
+            "face_ratio": face[:, list(F.FACE_RATIO_POINTS), :2],
         }
-    return t, parts
+    return t, parts, aspect
 
 
-def build_corpus_store(
+def _face_ratio_of(points4: np.ndarray, aspect: float) -> float | None:
+    """Face shape ratio from the four ratio points (T, 4, 2), x scaled by the aspect."""
+    full = np.full((len(points4), 468, 2), np.nan, np.float32)
+    full[:, list(F.FACE_RATIO_POINTS)] = points4
+    full[..., 0] *= aspect
+    return F.face_shape_ratio(full)
+
+
+def _check_hand_sides(agreement: list[float], what: str) -> float | None:
+    if not agreement:
+        return None
+    mean = float(np.mean(agreement))
+    if mean < MIN_HAND_SIDE_AGREEMENT:
+        raise DataFormatError(
+            f"{what}: hands sit at their own pose wrist in only {mean:.0%} of frames "
+            f"(< {MIN_HAND_SIDE_AGREEMENT:.0%}); the source labels hands from the image side"
+        )
+    return round(mean, 4)
+
+
+def build_cache_store(
     rows: list[dict[str, Any]],
     cache_dir: Path,
     out: Path,
     *,
+    kind: str,
     fps: float,
     context_ms: int,
     backend_meta: dict[str, Any],
@@ -145,16 +188,26 @@ def build_corpus_store(
     categories: Iterable[str] = ("lexical",),
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Featurise corpus tokens with a Signbank ID from the landmark cache."""
-    from ..data.manifest import CORPUS_SOURCES
+    """Featurise manifest rows with a Signbank ID from the landmark cache.
+
+    ``kind`` "corpus" takes corpus tokens of the given categories, cut with ``context_ms``
+    of context; "dictionary" takes dictionary citation clips (training only, no fold).
+    """
+    from ..data.manifest import CORPUS_SOURCES, DICTIONARY_SOURCES
     from ..landmarks.cache import row_entry_path
 
-    cats = set(categories)
-    todo = [
-        r
-        for r in rows
-        if r.get("source") in CORPUS_SOURCES and r.get("category") in cats and r.get("sign_id")
-    ]
+    if kind == "corpus":
+        cats = set(categories)
+        todo = [
+            r
+            for r in rows
+            if r.get("source") in CORPUS_SOURCES and r.get("category") in cats and r.get("sign_id")
+        ]
+    elif kind == "dictionary":
+        todo = [r for r in rows if r.get("source") in DICTIONARY_SOURCES and r.get("sign_id")]
+        context_ms = 0
+    else:
+        raise ValueError(f"unknown store kind {kind!r}")
     by_unit: dict[Path, list[dict[str, Any]]] = {}
     missing = 0
     for r in todo:
@@ -166,71 +219,96 @@ def build_corpus_store(
     w = StoreWriter(out, fps)
     skipped = 0
     agreement: list[float] = []
-    mirrored = 0
-    for k, (path, unit_rows) in enumerate(sorted(by_unit.items())):
-        t_ms, parts = _cache_raw(path)
-        for r in sorted(unit_rows, key=lambda r: r["clip_id"]):
-            lo = int(np.searchsorted(t_ms, r["start_ms"] - context_ms, side="left"))
-            hi = int(np.searchsorted(t_ms, r["end_ms"] + context_ms, side="left"))
-            raw = F.RawFrames(
-                t_ms=t_ms[lo:hi],
-                pose=parts["pose"][lo:hi],
-                face=parts["lips"][lo:hi],
-                left_hand=parts["left_hand"][lo:hi],
-                right_hand=parts["right_hand"][lo:hi],
-                face_is_lips=True,
-            )
-            res = F.featurise(raw, fps)
-            if res is None:
-                skipped += 1
-                continue
-            feats, was_mirrored = res
-            t0 = int(t_ms[lo]) if hi > lo else 0
-            s0 = int(np.floor((r["start_ms"] - t0) * fps / 1000.0 + 1e-9))
-            s1 = int(np.ceil((r["end_ms"] - t0) * fps / 1000.0 - 1e-9))
-            s0, s1 = max(0, s0), min(len(feats), max(s1, s0 + 1))
-            if s1 <= s0:
-                skipped += 1
-                continue
-            agr = F.hand_side_agreement(raw)
-            if agr is not None:
-                agreement.append(agr)
-            mirrored += int(was_mirrored)
-            w.add(
-                feats,
-                {
-                    "clip_id": r["clip_id"],
-                    "label": r["sign_id"],
-                    "gloss": r.get("gloss"),
-                    "signer_id": r.get("signer_id"),
-                    "fold": r.get("fold"),
-                    "source": r["source"],
-                    "licence": r.get("licence"),
-                    "camera_view": r.get("camera_view"),
-                    "hands": r.get("hands"),
-                    "category": r.get("category"),
-                    "span": [s0, s1],
-                    "mirrored": bool(was_mirrored),
-                },
-            )
-        if progress and (k + 1) % 10 == 0:
-            progress(f"[{k + 1}/{len(by_unit)}] units featurised")
+    ratios: list[float] = []
+    left_spans = 0
+    try:
+        for k, (path, unit_rows) in enumerate(sorted(by_unit.items())):
+            t_ms, parts, aspect = _cache_raw(path)
+            end_of_unit = int(t_ms[-1]) + 1 if len(t_ms) else 0
+            for r in sorted(unit_rows, key=lambda r: r["clip_id"]):
+                start = int(r.get("start_ms") or 0)
+                end = int(r["end_ms"]) if r.get("end_ms") is not None else end_of_unit
+                lo = int(np.searchsorted(t_ms, start - context_ms, side="left"))
+                hi = int(np.searchsorted(t_ms, end + context_ms, side="left"))
+                raw = F.RawFrames(
+                    t_ms=t_ms[lo:hi],
+                    pose=parts["pose"][lo:hi],
+                    face=parts["lips"][lo:hi],
+                    left_hand=parts["left_hand"][lo:hi],
+                    right_hand=parts["right_hand"][lo:hi],
+                    face_is_lips=True,
+                )
+                feats = F.featurise(raw, fps, aspect)
+                if feats is None:
+                    skipped += 1
+                    continue
+                t0 = int(t_ms[lo])
+                s0 = int(np.floor((start - t0) * fps / 1000.0 + 1e-9))
+                s1 = int(np.ceil((end - t0) * fps / 1000.0 - 1e-9))
+                s0, s1 = max(0, s0), min(len(feats), max(s1, s0 + 1))
+                view = F.normalise(feats[s0:s1], F.shoulder_frame(feats)) if s1 > s0 else None
+                if view is None:
+                    skipped += 1
+                    continue
+                agr = F.hand_side_agreement(raw)
+                if agr is not None:
+                    agreement.append(agr)
+                ratio = _face_ratio_of(parts["face_ratio"][lo:hi], aspect)
+                if ratio is not None:
+                    ratios.append(ratio)
+                left_spans += int(F.left_dominant(view))
+                w.add(
+                    feats,
+                    {
+                        "clip_id": r["clip_id"],
+                        "label": r["sign_id"],
+                        "gloss": r.get("gloss"),
+                        "signer_id": r.get("signer_id"),
+                        "fold": r.get("fold") if kind == "corpus" else None,
+                        "source": r["source"],
+                        "licence": r.get("licence"),
+                        "camera_view": r.get("camera_view"),
+                        "hands": r.get("hands"),
+                        "category": r.get("category"),
+                        "span": [s0, s1],
+                    },
+                )
+            if progress and (k + 1) % 10 == 0:
+                progress(f"[{k + 1}/{len(by_unit)}] units featurised")
+        hand_sides = _check_hand_sides(agreement, f"{kind} store {out}")
+    except BaseException:
+        w.abort()
+        raise
     return w.close(
         {
-            "source_kind": "corpus",
+            "source_kind": kind,
             "context_ms": context_ms,
             "inputs": {"manifest_sha256": manifest_sha256, "backend": backend_meta},
             "report": {
                 "rows_selected": len(todo),
                 "rows_without_landmarks": missing,
                 "rows_unusable": skipped,
-                "mirrored_items": mirrored,
-                "hand_side_agreement_mean": round(float(np.mean(agreement)), 4)
-                if agreement
-                else None,
+                "left_dominant_spans": left_spans,
+                "hand_side_agreement_mean": hand_sides,
+                "face_ratio_median": round(float(np.median(ratios)), 4) if ratios else None,
             },
         }
     )
+
+
+def build_corpus_store(
+    rows: list[dict[str, Any]], cache_dir: Path, out: Path, **kw: Any
+) -> dict[str, Any]:
+    """Corpus tokens with a Signbank ID (see :func:`build_cache_store`)."""
+    return build_cache_store(rows, cache_dir, out, kind="corpus", **kw)
+
+
+def build_dictionary_store(
+    rows: list[dict[str, Any]], cache_dir: Path, out: Path, **kw: Any
+) -> dict[str, Any]:
+    """Dictionary citation clips with a Signbank ID (see :func:`build_cache_store`)."""
+    kw.setdefault("context_ms", 0)
+    return build_cache_store(rows, cache_dir, out, kind="dictionary", **kw)
 
 
 # ---------------------------------------------------------------- pretraining (GISLR)
@@ -296,63 +374,109 @@ class _GislrSource:
         yield from csv.DictReader(io.StringIO(text))
 
 
+def estimate_gislr_aspect(
+    src: Path, reference_face_ratio: float, sample: int = 2000
+) -> dict[str, Any]:
+    """Width / height of the GISLR videos, which the files do not record.
+
+    The face shape ratio (:func:`features.face_shape_ratio`) of the corpus, in units of image
+    height, is a property of faces; on GISLR's raw coordinates it is that times the unknown
+    width / height. The median over an evenly spaced sample of files gives the aspect.
+    """
+    s = _GislrSource(src)
+    rows = list(s.rows())
+    if not rows:
+        raise DataFormatError(f"{src}: train.csv lists no sequences")
+    step = max(1, len(rows) // sample)
+    ratios = []
+    for row in rows[::step][:sample]:
+        frames, parts = gislr_frames(s.read(row["path"]))
+        if len(frames):
+            r = F.face_shape_ratio(parts["face"])
+            if r is not None:
+                ratios.append(r)
+    if not ratios:
+        raise DataFormatError(f"{src}: no face in the sampled files; give the aspect explicitly")
+    raw = float(np.median(ratios))
+    return {
+        "aspect": round(raw / reference_face_ratio, 4),
+        "method": "median raw face shape ratio / corpus face shape ratio",
+        "raw_face_ratio_median": round(raw, 4),
+        "reference_face_ratio": reference_face_ratio,
+        "files_sampled": len(ratios),
+    }
+
+
 def build_gislr_store(
     src: Path,
     out: Path,
     *,
     fps: float,
     source_fps: float,
+    aspect: dict[str, Any],
     limit: int | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
-    """Featurise the Google Isolated Sign Language Recognition training files."""
+    """Featurise the Google Isolated Sign Language Recognition training files.
+
+    ``aspect`` is the image width / height of the videos under ``"aspect"``, with how it was
+    found (:func:`estimate_gislr_aspect`, or given), recorded in the store.
+    """
     s = _GislrSource(src)
     labels = json.loads(s.read("sign_to_prediction_index_map.json").decode("utf-8"))
     w = StoreWriter(out, fps)
     skipped = n = 0
     agreement: list[float] = []
-    mirrored = 0
-    for n, row in enumerate(s.rows(), 1):
-        if limit is not None and n > limit:
-            n -= 1
-            break
-        frames, parts = gislr_frames(s.read(row["path"]))
-        t_ms = np.round((frames - frames[0]) * 1000.0 / source_fps).astype(np.int64)
-        raw = F.RawFrames(
-            t_ms=t_ms,
-            pose=parts["pose"],
-            face=parts["face"],
-            left_hand=parts["left_hand"],
-            right_hand=parts["right_hand"],
-        )
-        res = F.featurise(raw, fps)
-        if res is None:
-            skipped += 1
-            continue
-        feats, was_mirrored = res
-        agr = F.hand_side_agreement(raw)
-        if agr is not None:
-            agreement.append(agr)
-        mirrored += int(was_mirrored)
-        w.add(
-            feats,
-            {
-                "clip_id": f"gislr:{row['participant_id']}:{row['sequence_id']}",
-                "label": f"gislr:{row['sign']}",
-                "signer_id": f"gislr-{row['participant_id']}",
-                "fold": None,
-                "source": "gislr",
-                "licence": "CC-BY-4.0",
-                "span": [0, int(len(feats))],
-                "mirrored": bool(was_mirrored),
-            },
-        )
-        if progress and n % 2000 == 0:
-            progress(f"[{n}] GISLR sequences featurised")
+    left_spans = 0
+    try:
+        for n, row in enumerate(s.rows(), 1):
+            if limit is not None and n > limit:
+                n -= 1
+                break
+            frames, parts = gislr_frames(s.read(row["path"]))
+            if len(frames) == 0:
+                skipped += 1
+                continue
+            t_ms = np.round((frames - frames[0]) * 1000.0 / source_fps).astype(np.int64)
+            raw = F.RawFrames(
+                t_ms=t_ms,
+                pose=parts["pose"],
+                face=parts["face"],
+                left_hand=parts["left_hand"],
+                right_hand=parts["right_hand"],
+            )
+            feats = F.featurise(raw, fps, float(aspect["aspect"]))
+            if feats is None:
+                skipped += 1
+                continue
+            agr = F.hand_side_agreement(raw)
+            if agr is not None:
+                agreement.append(agr)
+            view = F.normalise(feats)
+            left_spans += int(view is not None and F.left_dominant(view))
+            w.add(
+                feats,
+                {
+                    "clip_id": f"gislr:{row['participant_id']}:{row['sequence_id']}",
+                    "label": f"gislr:{row['sign']}",
+                    "signer_id": f"gislr-{row['participant_id']}",
+                    "fold": None,
+                    "source": "gislr",
+                    "licence": "CC-BY-4.0",
+                    "span": [0, int(len(feats))],
+                },
+            )
+            if progress and n % 2000 == 0:
+                progress(f"[{n}] GISLR sequences featurised")
+        hand_sides = _check_hand_sides(agreement, f"GISLR store {out}")
+    except BaseException:
+        w.abort()
+        raise
     return w.close(
         {
             "source_kind": "pretraining",
             "source_fps": source_fps,
+            "aspect": aspect,
             "labels": sorted(f"gislr:{k}" for k in labels),
             "inputs": {
                 "source": str(src),
@@ -361,10 +485,8 @@ def build_gislr_store(
             "report": {
                 "rows_read": n,
                 "rows_unusable": skipped,
-                "mirrored_items": mirrored,
-                "hand_side_agreement_mean": round(float(np.mean(agreement)), 4)
-                if agreement
-                else None,
+                "left_dominant_spans": left_spans,
+                "hand_side_agreement_mean": hand_sides,
             },
         }
     )

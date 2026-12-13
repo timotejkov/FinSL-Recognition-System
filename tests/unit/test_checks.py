@@ -77,35 +77,60 @@ def test_gate_rejects_too_few_candidates(tmp_path: Path) -> None:
     assert gate["status"] == "fail" and rc == 1
 
 
-def test_transfer(tmp_path: Path) -> None:
+def _cv_row(n: int, pretrained: bool, folds: list[float], **kw: object) -> dict[str, object]:
+    return {
+        "vocabulary_size": n,
+        "pretrained": pretrained,
+        "top5_folds": folds,
+        "seeds": 3,
+        "complete": True,
+        **kw,
+    }
+
+
+def _transfer(tmp_path: Path, runs: list[dict[str, object]]) -> tuple[int, dict]:
     res = tmp_path / "cv.json"
-    res.write_text(
-        json.dumps(
-            {
-                "schema": "finsl.cv-results/1",
-                "runs": [
-                    {
-                        "vocabulary_size": 30,
-                        "pretrained": True,
-                        "top5_folds": [0.95, 0.92, 0.93, 0.91, 0.94],
-                    },
-                    {
-                        "vocabulary_size": 40,
-                        "pretrained": True,
-                        "top5_folds": [0.9, 0.88, 0.9, 0.89, 0.9],
-                    },
-                    {
-                        "vocabulary_size": 30,
-                        "pretrained": False,
-                        "top5_folds": [0.7, 0.6, 0.65, 0.7, 0.6],
-                    },
-                ],
-            }
-        )
+    res.write_text(json.dumps({"schema": "finsl.cv-results/1", "runs": runs}))
+    return _run("check", "transfer", "--results", str(res), "--out", str(tmp_path / "t.json"))
+
+
+def test_transfer(tmp_path: Path) -> None:
+    rc, doc = _transfer(
+        tmp_path,
+        [
+            _cv_row(30, True, [0.95, 0.92, 0.93, 0.91, 0.94]),
+            _cv_row(40, True, [0.9, 0.88, 0.9, 0.89, 0.9]),
+            _cv_row(30, False, [0.7, 0.6, 0.65, 0.7, 0.6]),
+        ],
     )
-    rc, doc = _run("check", "transfer", "--results", str(res), "--out", str(tmp_path / "t.json"))
     assert rc == 0 and doc["metrics"]["estimated_n_pretrained"] == 30
     assert doc["metrics"]["estimated_n_without_pretraining"] is None
+
+
+def test_transfer_n_is_the_largest_size_with_every_smaller_size_passing(tmp_path: Path) -> None:
+    good, bad = [0.95] * 5, [0.8] * 5
+    rc, doc = _transfer(
+        tmp_path,
+        [_cv_row(30, True, good), _cv_row(40, True, bad), _cv_row(50, True, good)],
+    )
+    assert rc == 0 and doc["metrics"]["estimated_n_pretrained"] == 30
+    rc, doc = _transfer(tmp_path, [_cv_row(30, True, bad), _cv_row(40, True, good)])
+    assert rc == 1 and doc["metrics"]["estimated_n_pretrained"] is None
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        _cv_row(30, True, [0.95]),  # one fold only
+        _cv_row(30, True, [0.95] * 5, seeds=1),
+        _cv_row(30, True, [0.95] * 5, complete=False),
+        {"vocabulary_size": 30, "pretrained": True, "top5_folds": [0.95] * 5},
+    ],
+)
+def test_transfer_is_blocked_on_incomplete_experiments(tmp_path: Path, row: dict) -> None:
+    rc, doc = _transfer(tmp_path, [row])
+    assert rc == 3 and doc["status"] == "blocked"
+    assert doc["metrics"]["incomplete_rows"] == 1
 
 
 def test_test_signers(tmp_path: Path) -> None:

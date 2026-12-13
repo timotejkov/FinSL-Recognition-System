@@ -10,12 +10,18 @@ Every recogniser sees the same per-frame representation, whatever the source:
   both the corpus cache and the pretraining files: each lies at the pose wrist of the same
   name (pose 15 is the left wrist, 16 the right). :func:`hand_side_agreement` measures this
   so that a backend that labels hands from the image side is caught before training.
-* **Dominant hand (FR-CAP-04).** A sequence whose left hand moves more than its right is
+* **Dominant hand (FR-CAP-04).** A window whose left hand moves more than its right is
   mirrored (x -> -x, left and right parts swapped), so the model always sees a
   right-dominant signer. The rule uses only the landmarks, so it applies unchanged to live
   input, where no annotation says which hand is dominant.
+* **Image aspect.** MediaPipe gives x as a share of the image width and y as a share of
+  its height. x is multiplied by width / height when a clip is stored, so both axes are in
+  units of image height and a body has the same shape in landscape corpus video and in
+  portrait phone video.
 * **Normalisation (FR-PRE-01).** Coordinates are centred on the shoulder midpoint and
-  divided by the shoulder width, both taken as the median over the sequence's frames.
+  divided by the shoulder width, both taken as the median over the frames the model sees.
+  Stores keep un-normalised points; normalisation and mirroring are applied to the window
+  a model is given (:func:`prepare`), so a test clip is never shaped by frames outside it.
 * **Missing points (FR-PRE-02).** Points that were not detected stay NaN here; the model
   input layer replaces them with zero *and* receives a presence flag per part, so a missing
   hand is never mistaken for a hand at the shoulder midpoint.
@@ -81,6 +87,10 @@ N_POINTS = SLICES["lips"].stop
 PRESENCE_PARTS = ("right_hand", "left_hand", "pose", "lips")
 L_SHOULDER, R_SHOULDER = 11, 12
 L_WRIST, R_WRIST = 15, 16
+# Face-mesh points for the face shape ratio: outer eye corners, nose bridge, chin.
+FACE_EYE_OUTER = (33, 263)
+FACE_BRIDGE, FACE_CHIN = 168, 152
+FACE_RATIO_POINTS = (*FACE_EYE_OUTER, FACE_BRIDGE, FACE_CHIN)
 
 
 def _mirror_index() -> np.ndarray:
@@ -168,11 +178,8 @@ def mirror(points: np.ndarray) -> np.ndarray:
     return out
 
 
-def normalise(points: np.ndarray) -> np.ndarray | None:
-    """Centre on the shoulder midpoint and scale by the shoulder width (FR-PRE-01).
-
-    Returns None when no frame has both shoulders, since the clip then has no reference.
-    """
+def shoulder_frame(points: np.ndarray) -> tuple[np.ndarray, float] | None:
+    """Median shoulder midpoint and shoulder width, or None when no frame has both shoulders."""
     sl = SLICES["pose"]
     li = sl.start + POSE_POINTS.index(L_SHOULDER)
     ri = sl.start + POSE_POINTS.index(R_SHOULDER)
@@ -184,7 +191,54 @@ def normalise(points: np.ndarray) -> np.ndarray | None:
     width = float(np.median(np.linalg.norm(ls[ok] - rs[ok], axis=1)))
     if not np.isfinite(width) or width < 1e-4:
         return None
+    return centre.astype(np.float32), width
+
+
+def normalise(
+    points: np.ndarray, reference: tuple[np.ndarray, float] | None = None
+) -> np.ndarray | None:
+    """Centre on the shoulder midpoint and scale by the shoulder width (FR-PRE-01).
+
+    The reference is taken from ``points`` themselves; ``reference`` is used only when they
+    have no frame with both shoulders. Returns None when neither gives a reference.
+    """
+    ref = shoulder_frame(points) or reference
+    if ref is None:
+        return None
+    centre, width = ref
     return ((points - centre) / width).astype(np.float32)
+
+
+def prepare(
+    points: np.ndarray, reference: tuple[np.ndarray, float] | None = None
+) -> np.ndarray | None:
+    """Model view of a window of stored points: normalise, then mirror to right-dominant.
+
+    Uses only the frames of the window (``reference`` is a fallback for windows without
+    shoulders), exactly as a live recogniser sees the frames it is given.
+    """
+    norm = normalise(points, reference)
+    if norm is None:
+        return None
+    return mirror(norm) if left_dominant(norm) else norm
+
+
+def face_shape_ratio(face: np.ndarray) -> float | None:
+    """Median over frames of (nose bridge to chin) / (outer eye corner distance).
+
+    ``face`` is (T, >=468, >=2) in the units of the input. In units of image height the ratio
+    is a property of faces; on raw MediaPipe coordinates it is that times width / height,
+    which is how the aspect of a dataset with unknown image size is estimated.
+    """
+    if face.shape[1] < 468 or len(face) == 0:
+        return None
+    a, b = face[:, FACE_EYE_OUTER[0], :2], face[:, FACE_EYE_OUTER[1], :2]
+    horiz = np.abs(a[:, 0] - b[:, 0])
+    vert = np.abs(face[:, FACE_CHIN, 1] - face[:, FACE_BRIDGE, 1])
+    ok = np.isfinite(horiz) & np.isfinite(vert) & (horiz > 1e-4)
+    if not ok.any():
+        return None
+    return float(np.median(vert[ok] / horiz[ok]))
 
 
 def resample(points: np.ndarray, t_ms: np.ndarray, fps: float) -> np.ndarray:
@@ -198,23 +252,22 @@ def resample(points: np.ndarray, t_ms: np.ndarray, fps: float) -> np.ndarray:
     return points[np.clip(idx, 0, len(t_ms) - 1)]
 
 
-def featurise(raw: RawFrames, fps: float) -> tuple[np.ndarray, bool] | None:
-    """Full preprocessing: subset, resample, normalise, mirror to right-dominant.
+def featurise(raw: RawFrames, fps: float, aspect: float) -> np.ndarray | None:
+    """Stored form of a clip: subset, aspect-corrected, resampled; not normalised.
 
-    Returns ``(features, mirrored)`` with features (T', N_POINTS, 2) float32, NaN = missing,
-    or None when the clip has no usable frames.
+    ``aspect`` is the image width / height. Returns (T', N_POINTS, 2) float32, NaN = missing,
+    or None when the clip has no frame with both shoulders (no normalisation reference).
     """
     if len(raw.t_ms) == 0:
         return None
+    if not (np.isfinite(aspect) and aspect > 0):
+        raise ValueError(f"invalid image aspect {aspect}")
     pts = select_points(raw)
+    pts[..., 0] *= np.float32(aspect)
     pts = resample(pts, np.asarray(raw.t_ms, dtype=np.int64), fps)
-    norm = normalise(pts)
-    if norm is None:
+    if shoulder_frame(pts) is None:
         return None
-    mirrored = left_dominant(norm)
-    if mirrored:
-        norm = mirror(norm)
-    return norm, mirrored
+    return pts
 
 
 def presence(points: np.ndarray) -> np.ndarray:

@@ -10,15 +10,20 @@
   candidates of the token-count ranking, in steps of 10, decided with the vocabulary
   restriction of FR-ISR-04) and against tokens per sign, with and without pretraining.
 
-Everything that decides a result (configuration, store hashes, code version, seeds) is
-written next to it, so a run can be repeated from a tagged commit (FR-TRN-01).
+Everything that decides a result (configuration, store, vocabulary and backbone hashes,
+code and torch versions, device, seeds) is written next to it, so a run can be repeated from
+a tagged commit (FR-TRN-01); on a GPU, results agree up to floating-point non-determinism.
+A saved run is reused only when all of these match, and is written so that an interrupted
+job never leaves a half-written run behind.
 """
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import math
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -92,10 +97,20 @@ def _fit_length(clip: np.ndarray, max_len: int) -> np.ndarray:
     return clip[idx]
 
 
+def _window(clip: np.ndarray, lo: int, hi: int) -> np.ndarray:
+    """Normalised, right-dominant view of ``clip[lo:hi]`` from that window's frames only."""
+    view = F.prepare(clip[lo:hi])
+    if view is None:  # no frame of the window has both shoulders: use the whole clip's
+        view = F.prepare(clip[lo:hi], F.shoulder_frame(clip))
+    if view is None:
+        raise DataFormatError("clip without a shoulder reference in a feature store")
+    return view
+
+
 def eval_view(store: Store, i: int, max_len: int) -> np.ndarray:
     """The annotated span of a clip, as seen at test time."""
     s0, s1 = store.items[i]["span"]
-    return _fit_length(store.clip(i)[s0:s1], max_len)
+    return _fit_length(_window(store.clip(i), s0, s1), max_len)
 
 
 def train_view(store: Store, i: int, cfg: TrainConfig, rng: np.random.Generator) -> np.ndarray:
@@ -111,7 +126,7 @@ def train_view(store: Store, i: int, cfg: TrainConfig, rng: np.random.Generator)
     hi_lo = max(lo + 1, s1 - j)
     hi_hi = max(hi_lo, min(len(clip), s1 + ctx))
     hi = int(rng.integers(hi_lo, hi_hi + 1))
-    clip = clip[lo:hi]
+    clip = _window(clip, lo, hi)
     speed = rng.uniform(*cfg.speed)
     m = max(1, int(round(len(clip) / speed)))
     clip = clip[np.minimum((np.arange(m) * speed).astype(np.int64), len(clip) - 1)]
@@ -313,6 +328,10 @@ def pretrain(
     labels = sorted({it["label"] for it in store.items})
     lab = {k: i for i, k in enumerate(labels)}
     signers = sorted({it["signer_id"] for it in store.items})
+    if not 0 < holdout_signers < len(signers):
+        raise ConfigError(
+            f"cannot hold out {holdout_signers} of {len(signers)} pretraining signers"
+        )
     held = set(np.random.default_rng(seed).choice(signers, holdout_signers, replace=False))
     train_ex = [
         Example(store, i, lab[it["label"]])
@@ -346,6 +365,8 @@ def pretrain(
         "holdout_top5": round(float(top[5].mean()), 4) if len(y) else None,
         "seed": seed,
         "config": cfg.to_dict(),
+        "device": resolve_device(cfg.device).type,
+        "torch_version": torch.__version__,
         "backbone_sha256": sha256_file(out / "backbone.pt"),
         "code_version": __version__,
         "generated_at": utc_now(),
@@ -385,6 +406,65 @@ def vocabulary_from_audit(audit: dict[str, Any]) -> list[str]:
     return ids
 
 
+def _digest(doc: Any) -> str:
+    return hashlib.sha256(json_dump(doc).encode("utf-8")).hexdigest()
+
+
+# Settings that change how fast a run goes but not what it learns.
+_RUNTIME_SETTINGS = ("device", "workers", "threads")
+
+
+def run_fingerprint(
+    corpus: Store,
+    vocabulary: list[str],
+    cfg: TrainConfig,
+    dictionary: Store | None,
+    backbone: Path | None,
+) -> dict[str, Any]:
+    """Everything a saved run's result depends on; a run is reused only if it matches."""
+    learn = {k: v for k, v in cfg.to_dict().items() if k not in _RUNTIME_SETTINGS}
+    return {
+        "vocabulary_sha256": _digest(vocabulary),
+        "train_config_sha256": _digest(learn),
+        "corpus_store_sha256": sha256_file(corpus.root / "store.json"),
+        "dictionary_store_sha256": sha256_file(dictionary.root / "store.json")
+        if dictionary is not None
+        else None,
+        "backbone_sha256": sha256_file(backbone) if backbone is not None else None,
+    }
+
+
+def _check_fingerprint(run: dict[str, Any], want: dict[str, Any], where: Path) -> None:
+    got = run.get("fingerprint")
+    if got != want:
+        diff = sorted(k for k in want if (got or {}).get(k) != want[k])
+        raise ConfigError(
+            f"{where}: saved run was made with different inputs ({', '.join(diff) or 'none recorded'}); "
+            "use a new output directory or remove the stale runs"
+        )
+
+
+def dictionary_examples(
+    dictionary: Store | None, lab: dict[str, int], exclude_signers: set[str]
+) -> list[Example]:
+    """Training-only dictionary clips: dictionary sources, no fold, and no clip of a signer
+    who is being tested (a dictionary model may also appear in the corpus)."""
+    if dictionary is None:
+        return []
+    from ..data.manifest import DICTIONARY_SOURCES
+
+    if dictionary.meta.get("source_kind") != "dictionary":
+        raise DataFormatError(f"{dictionary.root}: not a dictionary store")
+    return [
+        Example(dictionary, i, lab[it["label"]])
+        for i, it in enumerate(dictionary.items)
+        if it["label"] in lab
+        and it.get("fold") is None
+        and it.get("source") in DICTIONARY_SOURCES
+        and it.get("signer_id") not in exclude_signers
+    ]
+
+
 def cross_validate(
     corpus: Store,
     vocabulary: list[str],
@@ -400,37 +480,41 @@ def cross_validate(
     """Train and test one model per (arm, seed, fold); save probabilities per run.
 
     ``arms`` maps an arm name to a backbone file, or None for random initialisation.
-    Finished runs (``probs.npz`` present) are skipped, so an interrupted job can resume.
+    Finished runs (``probs.npz`` present) made with the same inputs are reused, so an
+    interrupted job can resume; runs made with other inputs are refused.
     """
+    if corpus.meta.get("source_kind") != "corpus":
+        raise DataFormatError(f"{corpus.root}: not a corpus store")
     lab = {s: i for i, s in enumerate(vocabulary)}
     items = corpus.items
     in_vocab = [
         i for i, it in enumerate(items) if it["label"] in lab and it.get("fold") is not None
     ]
-    dict_ex = (
-        [
-            Example(dictionary, i, lab[it["label"]])
-            for i, it in enumerate(dictionary.items)
-            if it["label"] in lab
-        ]
-        if dictionary is not None
-        else []
-    )
     backbones = {a: (load_backbone(p, cfg, corpus) if p else None) for a, p in arms.items()}
+    prints = {a: run_fingerprint(corpus, vocabulary, cfg, dictionary, p) for a, p in arms.items()}
     done = []
     for seed in seeds:
         for fold in folds if folds is not None else range(N_FOLDS):
             test_idx = [i for i in in_vocab if items[i]["fold"] == fold]
+            test_signers = {items[i]["signer_id"] for i in test_idx}
             train_ex = [
                 Example(corpus, i, lab[items[i]["label"]])
                 for i in in_vocab
                 if items[i]["fold"] != fold
             ]
+            overlap = test_signers & {items[e.index]["signer_id"] for e in train_ex}
+            if overlap:
+                raise DataFormatError(
+                    f"fold {fold}: signers in both training and test data: {sorted(overlap)}"
+                )
+            dict_ex = dictionary_examples(dictionary, lab, test_signers)
             train_ex += dict_ex
             for arm, backbone in backbones.items():
                 run_dir = out / "runs" / f"{arm}-seed{seed}-fold{fold}"
                 if (run_dir / "probs.npz").is_file():
-                    done.append(read_json(run_dir / "run.json"))
+                    run = read_json(run_dir / "run.json")
+                    _check_fingerprint(run, prints[arm], run_dir)
+                    done.append(run)
                     continue
                 if log:
                     log(
@@ -441,14 +525,7 @@ def cross_validate(
                     train_ex, len(vocabulary), cfg, seed * 1000 + fold, backbone, log
                 )
                 probs = predict(model, corpus, test_idx, device=cfg.device)
-                run_dir.mkdir(parents=True, exist_ok=True)
-                np.savez_compressed(
-                    run_dir / "probs.npz",
-                    probs=probs.astype(np.float32),
-                    labels=np.array([lab[items[i]["label"]] for i in test_idx], np.int64),
-                    items=np.array(test_idx, np.int64),
-                )
-                y = np.array([lab[items[i]["label"]] for i in test_idx])
+                y = np.array([lab[items[i]["label"]] for i in test_idx], np.int64)
                 hits = topk_hits(probs, y)
                 run = {
                     "schema": "finsl.cv-run/1",
@@ -462,12 +539,28 @@ def cross_validate(
                     "top1": round(float(hits[1].mean()), 4),
                     "top5": round(float(hits[5].mean()), 4),
                     "seconds": round(time.perf_counter() - t0, 1),
+                    "fingerprint": prints[arm],
+                    "device": resolve_device(cfg.device).type,
+                    "torch_version": torch.__version__,
+                    "code_version": __version__,
                 }
-                write_json(run_dir / "run.json", run)
+                _save_run(run_dir, run, probs, y, np.array(test_idx, np.int64))
                 done.append(run)
                 if log:
                     log(f"run {run_dir.name}: top-1 {run['top1']:.3f}, top-5 {run['top5']:.3f}")
     return done
+
+
+def _save_run(
+    run_dir: Path, run: dict[str, Any], probs: np.ndarray, y: np.ndarray, idx: np.ndarray
+) -> None:
+    """``probs.npz`` marks a finished run, so it is renamed into place last."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    tmp_probs = run_dir / "probs.tmp.npz"
+    np.savez_compressed(tmp_probs, probs=probs.astype(np.float32), labels=y, items=idx)
+    write_json(run_dir / "run.json.tmp", run)
+    os.replace(run_dir / "run.json.tmp", run_dir / "run.json")
+    os.replace(tmp_probs, run_dir / "probs.npz")
 
 
 def _store_ref(store: Store) -> dict[str, Any]:
@@ -498,48 +591,68 @@ def summarise(
     vocabulary: list[str],
     out: Path,
     *,
+    seeds: list[int],
     step: int = 10,
     min_size: int = 30,
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the ``finsl.cv-results/1`` document from the saved runs under ``out/runs``."""
+    """Build the ``finsl.cv-results/1`` document from the saved runs under ``out/runs``.
+
+    An arm is complete when it has a run for every one of the ``N_FOLDS`` folds and every
+    expected seed; the transfer check decides only on complete arms.
+    """
     runs_dir = out / "runs"
     if not runs_dir.is_dir():
         raise InputMissingError(f"no runs under {runs_dir}")
     items = corpus.items
+    n_vocab = len(vocabulary)
+    vocab_sha = _digest(vocabulary)
+    corpus_sha = sha256_file(corpus.root / "store.json")
     loaded: dict[tuple[str, int, int], dict[str, Any]] = {}
     for d in sorted(runs_dir.iterdir()):
-        if (d / "probs.npz").is_file():
-            run = read_json(d / "run.json")
-            with np.load(d / "probs.npz") as z:
-                loaded[(run["arm"], run["seed"], run["fold"])] = {
-                    "run": run,
-                    "probs": z["probs"],
-                    "labels": z["labels"],
-                    "items": z["items"],
-                }
+        if not (d / "probs.npz").is_file():
+            continue
+        run = read_json(d / "run.json")
+        fp = run.get("fingerprint") or {}
+        if fp.get("vocabulary_sha256") != vocab_sha:
+            raise ConfigError(f"{d}: run was trained on another vocabulary")
+        if fp.get("corpus_store_sha256") != corpus_sha:
+            raise ConfigError(f"{d}: run was trained on another corpus store")
+        with np.load(d / "probs.npz") as z:
+            probs, labels, idx = z["probs"], z["labels"], z["items"]
+        if probs.ndim != 2 or probs.shape[1] != n_vocab or len(probs) != len(labels):
+            raise DataFormatError(
+                f"{d}: probabilities of shape {probs.shape} do not match {n_vocab} signs"
+            )
+        loaded[(run["arm"], run["seed"], run["fold"])] = {
+            "run": run,
+            "probs": probs,
+            "labels": labels,
+            "items": idx,
+        }
     if not loaded:
         raise InputMissingError(f"no finished runs under {runs_dir}")
     arms = sorted({k[0] for k in loaded})
-    seeds = sorted({k[1] for k in loaded})
-    folds = sorted({k[2] for k in loaded})
-    n_vocab = len(vocabulary)
+    folds = list(range(N_FOLDS))
     sizes = list(range(min_size, n_vocab + 1, step))
     if not sizes or sizes[-1] != n_vocab:
         sizes.append(n_vocab)
     # Training tokens per sign: corpus tokens of the sign outside the test fold, averaged
-    # over folds; the bins describe how much data a sign had.
-    tokens_total = np.zeros(n_vocab, np.int64)
+    # over the folds; the bins describe how much data a sign had.
     lab = {s: i for i, s in enumerate(vocabulary)}
+    per_fold = np.zeros((N_FOLDS, n_vocab), np.int64)
     for it in items:
         if it["label"] in lab and it.get("fold") is not None:
-            tokens_total[lab[it["label"]]] += 1
+            per_fold[int(it["fold"]), lab[it["label"]]] += 1
+    tokens_train = (per_fold.sum(0)[None, :] - per_fold).mean(0)
 
     runs_out: list[dict[str, Any]] = []
     detail: dict[str, Any] = {}
     for arm in arms:
         pretrained = bool(next(v["run"]["pretrained"] for k, v in loaded.items() if k[0] == arm))
-        complete = all((arm, s, f) in loaded for s in seeds for f in folds)
+        missing = [f"seed{s}-fold{f}" for s in seeds for f in folds if (arm, s, f) not in loaded]
+        ignored = sorted({k[1] for k in loaded if k[0] == arm} - set(seeds))
+        complete = not missing
         per_size: dict[int, list[float]] = {n: [] for n in sizes}
         top1_size: dict[int, list[float]] = {n: [] for n in sizes}
         per_signer: dict[str, list[float]] = {}
@@ -572,24 +685,24 @@ def summarise(
                     per_size[n].append(float(np.mean(fold_top5[n])))
                     top1_size[n].append(float(np.mean(fold_top1[n])))
         for n in sizes:
-            if len(per_size[n]) == len(folds):
+            if per_size[n]:
                 runs_out.append(
                     {
                         "arm": arm,
                         "vocabulary_size": n,
                         "pretrained": pretrained,
-                        "tokens_per_sign_min": int(np.min(tokens_total[:n])),
+                        "tokens_per_sign_min": round(float(np.min(tokens_train[:n])), 1),
                         "top5_folds": [round(v, 4) for v in per_size[n]],
                         "top1_folds": [round(v, 4) for v in top1_size[n]],
                         "seeds": len(seeds),
-                        "complete": complete,
+                        "complete": complete and len(per_size[n]) == N_FOLDS,
                     }
                 )
         by_tokens = []
         for lo, hi in TOKEN_BINS:
             m = (
-                (tokens_total >= lo)
-                & ((tokens_total <= hi) if hi is not None else True)
+                (tokens_train >= lo)
+                & ((tokens_train < hi + 1) if hi is not None else True)
                 & (sign_count > 0)
             )
             if m.any():
@@ -606,6 +719,8 @@ def summarise(
         detail[arm] = {
             "pretrained": pretrained,
             "complete": complete,
+            "missing_runs": missing,
+            "ignored_seeds": ignored,
             "per_signer_top5": {
                 k: round(float(np.mean(v)), 4) for k, v in sorted(per_signer.items())
             },
@@ -622,6 +737,7 @@ def summarise(
             f"{step}; tested with the vocabulary restriction of FR-ISR-04",
             "evaluation_span": "annotated token span",
             "fold_value": "mean over seeds of the share of test tokens with the true sign in the top 5",
+            "tokens_per_sign": "corpus tokens of the sign outside the test fold, mean over folds",
         },
         "vocabulary": vocabulary,
         "corpus_store": _store_ref(corpus),

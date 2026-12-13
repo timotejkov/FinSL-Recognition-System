@@ -62,15 +62,17 @@ class ConvBlock(nn.Module):
         self.norm = nn.LayerNorm(dim)
         self.expand = nn.Linear(dim, dim * 2)
         self.dw = nn.Conv1d(dim * 2, dim * 2, kernel, padding=kernel // 2, groups=dim * 2)
-        self.bn = nn.BatchNorm1d(dim * 2)
+        # Per-frame normalisation: batch statistics would mix in padded frames and differ
+        # between batched training and single-clip inference.
+        self.post_norm = nn.LayerNorm(dim * 2)
         self.act = nn.SiLU()
         self.project = nn.Linear(dim * 2, dim)
         self.drop = nn.Dropout(dropout)
 
     def forward(self, h: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         y = self.expand(self.norm(h)) * mask.unsqueeze(-1)
-        y = self.dw(y.transpose(1, 2))
-        y = self.act(self.bn(y)).transpose(1, 2)
+        y = self.dw(y.transpose(1, 2)).transpose(1, 2)
+        y = self.act(self.post_norm(y))
         return h + self.drop(self.project(y))
 
 
