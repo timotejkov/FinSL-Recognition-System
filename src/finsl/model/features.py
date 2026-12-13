@@ -2,10 +2,13 @@
 
 Every recogniser sees the same per-frame representation, whatever the source:
 
-* **Landmark subset (FR-PRE-03).** Both hands (21 points each), the upper-body pose points
-  0-24 and the 40 lip points of the face mesh: the subset shared by the Holistic Landmarker
-  and the legacy Holistic files of the pretraining data (``phase0.compat``). Only x and y
-  are used; MediaPipe's z is not trained for depth and differs between the two backends.
+* **Landmark subset (FR-PRE-03).** Both hands (21 points each), pose points 0-16 (face,
+  shoulders, elbows, wrists) and the 40 lip points of the face mesh, all within the subset
+  shared by the Holistic Landmarker and the legacy Holistic files of the pretraining data
+  (``phase0.compat``). Pose 17-22 repeat the hand landmarks at lower precision, and the hips
+  (23, 24) are usually outside a webcam or phone frame, where MediaPipe still outputs
+  guessed positions. Only x and y are used; MediaPipe's z is not trained for depth and
+  differs between the two backends.
 * **Hand labels.** ``left_hand`` and ``right_hand`` are the signer's anatomical hands, in
   both the corpus cache and the pretraining files: each lies at the pose wrist of the same
   name (pose 15 is the left wrist, 16 the right). :func:`hand_side_agreement` measures this
@@ -35,7 +38,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..phase0.compat import LIPS, UPPER_BODY_POSE
+from ..phase0.compat import LIPS
 
 N_HAND = 21
 # Pairs of mirror-image points, used to swap sides when a sequence is mirrored.
@@ -48,10 +51,6 @@ POSE_MIRROR_PAIRS = [
     (11, 12),
     (13, 14),
     (15, 16),
-    (17, 18),
-    (19, 20),
-    (21, 22),
-    (23, 24),
 ]
 LIP_MIRROR_PAIRS = [
     (61, 291),
@@ -74,7 +73,7 @@ LIP_MIRROR_PAIRS = [
     (82, 312),
 ]
 
-POSE_POINTS = list(UPPER_BODY_POSE)
+POSE_POINTS = list(range(17))
 LIP_POINTS = list(LIPS)
 # Feature layout: right hand, left hand, pose subset, lips.
 SLICES = {
@@ -105,8 +104,7 @@ def _mirror_index() -> np.ndarray:
     ):
         pos = {p: sl.start + i for i, p in enumerate(points)}
         for a, b in pairs:
-            if a in pos and b in pos:
-                perm[pos[a]], perm[pos[b]] = pos[b], pos[a]
+            perm[pos[a]], perm[pos[b]] = pos[b], pos[a]
     return perm
 
 

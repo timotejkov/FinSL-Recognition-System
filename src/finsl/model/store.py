@@ -38,7 +38,7 @@ from . import features as F
 
 SCHEMA = "finsl.feature-store/1"
 LAYOUT = {
-    "version": 2,
+    "version": 3,
     "points": F.N_POINTS,
     "coords": ["x", "y"],
     "units": "image-height (x scaled by width/height)",

@@ -1,7 +1,11 @@
 # Cross-validation by signer on CFinSL tokens (PRD 11.2 step 2), read by
 # `finsl model cv --train-config`. Both arms (random initialisation and the pretrained
-# backbone) use the same schedule; nothing here is tuned on a test fold.
+# backbone) use the same schedule, and each run tests the weights of the epoch that scores
+# best on two recording pairs held out of its training folds; the test fold is never used
+# to choose anything.
 epochs: 60
+val_groups: 2
+val_every: 5
 batch_size: 64
 lr: 0.001
 weight_decay: 0.05

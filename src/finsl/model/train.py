@@ -57,6 +57,8 @@ class TrainConfig:
     boundary_jitter: float = 0.15  # share of the span the start and end may move inwards
     speed: tuple[float, float] = (0.8, 1.25)
     scale: tuple[float, float] = (0.9, 1.1)
+    # x scaled against y: camera aspect, lens and the error of the GISLR aspect estimate.
+    stretch: tuple[float, float] = (0.9, 1.1)
     rotate_deg: float = 10.0
     shift: float = 0.1
     frame_drop: float = 0.1
@@ -64,6 +66,12 @@ class TrainConfig:
     threads: int = 0  # 0: leave torch's default
     device: str = "auto"  # auto: CUDA, then Apple MPS, then CPU
     workers: int = 0  # processes preparing batches; 0: in the training process
+    # Cross-validation: the signers of this many recording groups (see signer_group) are
+    # taken out of the training folds as validation, and the weights of the epoch (checked
+    # every val_every epochs) that recognises them best are the ones tested. The test fold
+    # is never looked at. 0: no validation; the last epoch is tested.
+    val_groups: int = 0
+    val_every: int = 5
     net: NetConfig = field(default_factory=NetConfig)
 
     @classmethod
@@ -74,7 +82,7 @@ class TrainConfig:
         unknown = set(d) - known
         if unknown:
             raise ConfigError(f"unknown training settings: {sorted(unknown)}")
-        for k in ("speed", "scale"):
+        for k in ("speed", "scale", "stretch"):
             if k in d:
                 d[k] = tuple(d[k])
         return cls(net=net, **d)
@@ -82,6 +90,7 @@ class TrainConfig:
     def to_dict(self) -> dict[str, Any]:
         out = {k: getattr(self, k) for k in self.__dataclass_fields__ if k != "net"}
         out["speed"], out["scale"] = list(self.speed), list(self.scale)
+        out["stretch"] = list(self.stretch)
         out["net"] = self.net.to_dict()
         return out
 
@@ -138,6 +147,7 @@ def train_view(store: Store, i: int, cfg: TrainConfig, rng: np.random.Generator)
     a = math.radians(rng.uniform(-cfg.rotate_deg, cfg.rotate_deg))
     s = rng.uniform(*cfg.scale)
     rot = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]], np.float32) * s
+    rot[0] *= rng.uniform(*cfg.stretch)
     clip = clip @ rot.T + rng.uniform(-cfg.shift, cfg.shift, size=2).astype(np.float32)
     if cfg.hand_drop > 0:
         for part in ("right_hand", "left_hand"):
@@ -239,7 +249,14 @@ def train_model(
     seed: int,
     init_backbone: dict[str, torch.Tensor] | None = None,
     log: Callable[[str], None] | None = None,
-) -> SignNet:
+    select: Callable[[SignNet], float] | None = None,
+) -> tuple[SignNet, int]:
+    """Train and return the model and the epoch whose weights it holds.
+
+    With ``select`` (a score on validation data, higher is better), the model is scored
+    every ``cfg.val_every`` epochs and after the last, and the best-scoring weights are
+    returned; otherwise the weights of the last epoch.
+    """
     if not examples:
         raise DataFormatError("no training examples")
     torch.manual_seed(seed)
@@ -277,6 +294,7 @@ def train_model(
     model.train()
     t0 = time.perf_counter()
     losses: list[torch.Tensor] = []
+    best: tuple[float, int, dict[str, torch.Tensor]] | None = None
     for k, (x, mask, y) in enumerate(loader):
         for g in opt.param_groups:
             g["lr"] = _lr_at(k, total, warmup, cfg.lr)
@@ -294,7 +312,20 @@ def train_model(
                     f"({time.perf_counter() - t0:.0f} s, {device.type})"
                 )
             losses, t0 = [], time.perf_counter()
-    return model.cpu()
+            epoch = (k + 1) // data.per_epoch
+            if select is not None and (epoch % cfg.val_every == 0 or epoch == cfg.epochs):
+                score = select(model)
+                model.train()
+                if log:
+                    log(f"epoch {epoch}: validation score {score:.4f}")
+                if best is None or score > best[0]:
+                    state = {n: t.detach().cpu().clone() for n, t in model.state_dict().items()}
+                    best = (score, epoch, state)
+    model = model.cpu()
+    if best is None:
+        return model, cfg.epochs
+    model.load_state_dict(best[2])
+    return model, best[1]
 
 
 @torch.no_grad()
@@ -303,12 +334,13 @@ def predict(
 ) -> np.ndarray:
     """Class probabilities (n, classes) for clips evaluated on their annotated span."""
     dev = resolve_device(device)
+    was = next(model.parameters()).device
     model.eval().to(dev)
     out = []
     for b in range(0, len(indices), batch):
         x, mask = collate([eval_view(store, i, model.cfg.max_len) for i in indices[b : b + batch]])
         out.append(torch.softmax(model(x.to(dev), mask.to(dev)), dim=-1).float().cpu().numpy())
-    model.cpu()
+    model.to(was)
     return np.concatenate(out) if out else np.zeros((0, model.head.out_features), np.float32)
 
 
@@ -339,7 +371,7 @@ def pretrain(
         if it["signer_id"] not in held
     ]
     test_idx = [i for i, it in enumerate(store.items) if it["signer_id"] in held]
-    model = train_model(train_ex, len(labels), cfg, seed, log=log)
+    model, _ = train_model(train_ex, len(labels), cfg, seed, log=log)
     probs = predict(model, store, test_idx, device=cfg.device)
     y = np.array([lab[store.items[i]["label"]] for i in test_idx])
     top = topk_hits(probs, y)
@@ -444,6 +476,23 @@ def _check_fingerprint(run: dict[str, Any], want: dict[str, Any], where: Path) -
         )
 
 
+def signer_group(signer_id: str) -> str:
+    """Recording group of a corpus signer: the ID up to its last underscore, which for
+    CFinSL (``cfinsl-<year>_<pair>_<n>``) is the pair that was recorded together."""
+    return signer_id.rsplit("_", 1)[0]
+
+
+def _validation_split(
+    items: list[dict[str, Any]], train_idx: list[int], n_groups: int, rng: np.random.Generator
+) -> set[str]:
+    """Signers of ``n_groups`` recording groups drawn from the training items."""
+    groups = sorted({signer_group(items[i]["signer_id"]) for i in train_idx})
+    if n_groups >= len(groups):
+        raise ConfigError(f"cannot hold out {n_groups} of {len(groups)} training groups")
+    held = set(rng.choice(groups, n_groups, replace=False).tolist())
+    return {items[i]["signer_id"] for i in train_idx if signer_group(items[i]["signer_id"]) in held}
+
+
 def dictionary_examples(
     dictionary: Store | None, lab: dict[str, int], exclude_signers: set[str]
 ) -> list[Example]:
@@ -497,17 +546,32 @@ def cross_validate(
         for fold in folds if folds is not None else range(N_FOLDS):
             test_idx = [i for i in in_vocab if items[i]["fold"] == fold]
             test_signers = {items[i]["signer_id"] for i in test_idx}
+            train_idx = [i for i in in_vocab if items[i]["fold"] != fold]
+            val_signers: set[str] = set()
+            if cfg.val_groups:
+                rng = np.random.default_rng([seed, fold])
+                val_signers = _validation_split(items, train_idx, cfg.val_groups, rng)
+            val_idx = [i for i in train_idx if items[i]["signer_id"] in val_signers]
             train_ex = [
                 Example(corpus, i, lab[items[i]["label"]])
-                for i in in_vocab
-                if items[i]["fold"] != fold
+                for i in train_idx
+                if items[i]["signer_id"] not in val_signers
             ]
             overlap = test_signers & {items[e.index]["signer_id"] for e in train_ex}
             if overlap:
                 raise DataFormatError(
                     f"fold {fold}: signers in both training and test data: {sorted(overlap)}"
                 )
-            dict_ex = dictionary_examples(dictionary, lab, test_signers)
+            dict_ex = dictionary_examples(dictionary, lab, test_signers | val_signers)
+            y_val = np.array([lab[items[i]["label"]] for i in val_idx], np.int64)
+
+            def select(
+                model: SignNet, val_idx: list[int] = val_idx, y_val: np.ndarray = y_val
+            ) -> float:
+                """Class-balanced top-5 on the validation signers."""
+                hits = topk_hits(predict(model, corpus, val_idx, device=cfg.device), y_val)
+                return _class_mean(hits[5], y_val)
+
             train_ex += dict_ex
             for arm, backbone in backbones.items():
                 run_dir = out / "runs" / f"{arm}-seed{seed}-fold{fold}"
@@ -521,8 +585,14 @@ def cross_validate(
                         f"run {run_dir.name}: {len(train_ex)} training clips, {len(test_idx)} test clips"
                     )
                 t0 = time.perf_counter()
-                model = train_model(
-                    train_ex, len(vocabulary), cfg, seed * 1000 + fold, backbone, log
+                model, epoch = train_model(
+                    train_ex,
+                    len(vocabulary),
+                    cfg,
+                    seed * 1000 + fold,
+                    backbone,
+                    log,
+                    select if val_idx else None,
                 )
                 probs = predict(model, corpus, test_idx, device=cfg.device)
                 y = np.array([lab[items[i]["label"]] for i in test_idx], np.int64)
@@ -535,6 +605,9 @@ def cross_validate(
                     "fold": fold,
                     "train_clips": len(train_ex),
                     "dictionary_clips": len(dict_ex),
+                    "validation_signers": sorted(val_signers),
+                    "validation_clips": len(val_idx),
+                    "epoch": epoch,
                     "test_clips": len(test_idx),
                     "top1": round(float(hits[1].mean()), 4),
                     "top5": round(float(hits[5].mean()), 4),
@@ -790,7 +863,8 @@ def summarise(
             "training signs for every token",
             "top5_folds": "class-balanced top-5 within each fold (mean over seeds), for spread",
             "by_tokens_per_sign": "top-5 over the whole trained vocabulary, not restricted to N",
-            "tokens_per_sign": "corpus tokens of the sign outside the test fold, mean over folds",
+            "tokens_per_sign": "corpus tokens of the sign outside the test fold, mean over "
+            "folds (validation signers included)",
         },
         "vocabulary": vocabulary,
         "corpus_store": _store_ref(corpus),
