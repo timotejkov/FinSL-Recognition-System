@@ -1,6 +1,11 @@
 """Live demo: camera, landmarks drawn over the video, recognised sign as an overlay.
 
-``finsl demo --model model.pt`` opens a window. One sign is one excursion of the hands from
+``finsl demo --model model.pt`` opens a window. A model trained with a "no sign" class
+finds the signs itself (:class:`Spotter`): it is slid over the last two seconds of the
+stream several times a second, and nothing has to mark where a sign starts or ends.
+
+A model without that class needs the signs cut for it (:class:`Recogniser`), which only
+works when the hands rest outside the signing space between signs: one sign is one excursion of the hands from
 where they rest: make the sign and bring the hands back, or out of the picture (a green dot
 shows while a sign is being followed; see :class:`Segmenter`). The segment then goes through
 the same steps as a test clip in training (aspect, resampling to the model frame rate, token
@@ -17,7 +22,8 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterator
+from collections import deque
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -25,9 +31,10 @@ from typing import Any
 
 import numpy as np
 
-from .errors import BackendError, ConfigError, InputMissingError
+from .errors import BackendError, ConfigError, DataFormatError, InputMissingError
 from .model import features as F
 from .model.segment import L_SHOULDER, POSE, R_SHOULDER, WRISTS, Segment, Segmenter
+from .model.spot import LENGTHS, Decoder, Detection, window_scores
 from .model.train import SignModel
 
 HANDS = ("auto", "right", "left")
@@ -47,10 +54,10 @@ def frame_points(parts: dict[str, np.ndarray], aspect: float) -> np.ndarray:
     return pts
 
 
-def framing_problem(points: np.ndarray) -> str | None:
+def framing_problem(points: np.ndarray, to_waist: bool = True) -> str | None:
     """What is wrong with where the signer is in the picture, as an instruction to them;
-    None when the head, the shoulders and the space in front of the chest are all in it.
-    A wrist that leaves the picture ends the sign it was making, so this comes first."""
+    None when the head, the shoulders and (with ``to_waist``, which cutting signs by the
+    rest position needs) the space in front of the chest are all in it."""
     ls, rs = points[L_SHOULDER], points[R_SHOULDER]
     if not (np.isfinite(ls).all() and np.isfinite(rs).all()):
         return "nobody in the picture: your shoulders must be visible"
@@ -58,7 +65,7 @@ def framing_problem(points: np.ndarray) -> str | None:
     if not np.isfinite(nose).all() or nose[1] < 0:
         return "your head is out of the picture: move back"
     # Signs reach down to about 1.2 shoulder widths below the shoulders.
-    if (ls[1] + rs[1]) / 2 + 1.2 * np.linalg.norm(ls - rs) > 1:
+    if to_waist and (ls[1] + rs[1]) / 2 + 1.2 * np.linalg.norm(ls - rs) > 1:
         return "too close: move back until the picture shows you down to the waist"
     return None
 
@@ -76,10 +83,30 @@ class Recogniser:
     top: int = 3
     segmenter: Segmenter = field(default_factory=Segmenter)
     last_segment: Segment | None = field(default=None, init=False, repr=False)
+    hint = "make a sign, then bring your hands back to rest"
+    to_waist = True  # the picture must show the signer down to the waist
 
     def __post_init__(self) -> None:
         if self.hand not in HANDS:
             raise ConfigError(f"hand must be one of {HANDS}, not {self.hand!r}")
+
+    @property
+    def signing(self) -> bool:
+        return self.segmenter.signing
+
+    @property
+    def ignored(self) -> str:
+        return self.segmenter.ignored
+
+    @property
+    def doing(self) -> str:
+        return "following your sign" if self.signing else "ready"
+
+    def frame_size(self, aspect: float) -> None:
+        self.segmenter.aspect = aspect
+
+    def trace(self, t_ms: int, points: np.ndarray, problem: str | None) -> dict[str, Any]:
+        return trace_row(t_ms, points, self.segmenter, problem)
 
     def feed(self, t_ms: int, points: np.ndarray) -> list[tuple[str, float]] | None:
         """Add a frame. When it completes a sign, returns (gloss, probability) of the best
@@ -120,6 +147,101 @@ class Recogniser:
     def confident(self, result: list[tuple[str, float]]) -> bool:
         """Whether a result is sure enough to show."""
         return bool(result) and result[0][1] >= self.min_confidence
+
+
+@dataclass
+class Spotter:
+    """Finds the signs in the stream itself, with a model that has a "no sign" class: every
+    ``step_ms`` the stretches that end at the newest frame are classified
+    (:func:`finsl.model.spot.window_scores`), and a sign is reported when it has led with
+    at least ``min_confidence`` for a few steps and then stops leading."""
+
+    model: SignModel
+    hand: str = "auto"
+    min_confidence: float = 0.5
+    prior_correction: bool = True
+    top: int = 3
+    step_ms: int = 120
+    last_segment: Segment | None = field(default=None, init=False, repr=False)
+    doing: str = field(default="watching", init=False)  # what the newest stretch looks like
+    _decoder: Decoder = field(init=False, repr=False)
+    _frames: deque[tuple[int, np.ndarray]] = field(default_factory=deque, init=False, repr=False)
+    _stepped: int | None = field(default=None, init=False, repr=False)
+    _row: dict[str, Any] | None = field(default=None, init=False, repr=False)
+    hint = "make a sign"
+    to_waist = False
+    ignored = ""
+    keep_ms = 10000  # frames kept, to save the stretch of a sign once it is reported
+
+    def __post_init__(self) -> None:
+        if self.hand not in HANDS:
+            raise ConfigError(f"hand must be one of {HANDS}, not {self.hand!r}")
+        if not self.model.background:
+            raise ConfigError('this model has no "no sign" class: it cannot find signs itself')
+        self._decoder = Decoder(self.min_confidence, frame=1000.0 / self.model.fps)
+
+    @property
+    def signing(self) -> bool:
+        return self._decoder.leading is not None
+
+    def frame_size(self, aspect: float) -> None:
+        pass
+
+    def feed(self, t_ms: int, points: np.ndarray) -> list[tuple[str, float]] | None:
+        """Add a frame. Returns (gloss, probability) of the best signs when a sign has just
+        ended, as :meth:`Recogniser.feed` does."""
+        self._row = None
+        self._frames.append((t_ms, points))
+        while self._frames[0][0] < t_ms - self.keep_ms:
+            self._frames.popleft()
+        if self._stepped is not None and t_ms - self._stepped < self.step_ms:
+            return None
+        self._stepped = t_ms
+        fps = self.model.fps
+        since = t_ms - (max(LENGTHS) + 1) * 1000.0 / fps
+        recent = [(t, p) for t, p in self._frames if t >= since]
+        clip = F.resample(
+            np.stack([p for _, p in recent]), np.array([t for t, _ in recent], np.int64), fps
+        )
+        scores, lengths = window_scores(
+            self.model,
+            clip,
+            [len(clip)],
+            mirrored={"auto": None, "right": False, "left": True}[self.hand],
+            prior_correction=self.prior_correction,
+        )
+        best = int(np.argmax(scores[0]))
+        p, gloss = float(scores[0][best]), self.model.glosses[best]
+        # Below a fifth, the name of the likeliest sign would only be noise on the screen.
+        self.doing = f"{gloss}? {p:.0%}" if p >= 0.2 else "no sign"
+        self._row = {"t": t_ms, "top": gloss, "p": round(p, 3)}
+        return self._result(self._decoder.step(t_ms, scores[0], lengths[0]))
+
+    def end(self) -> list[tuple[str, float]] | None:
+        """The input ended: the last sign not yet reported, if any."""
+        left = self._decoder.end()
+        return self._result(left[-1]) if left else None
+
+    def _result(self, found: Detection | None) -> list[tuple[str, float]] | None:
+        if found is None:
+            return None
+        frames = [(t, p) for t, p in self._frames if found.start <= t <= found.at]
+        if frames:
+            self.last_segment = Segment(
+                np.array([t for t, _ in frames], np.int64),
+                np.stack([p for _, p in frames]),
+                frames[0][0],
+                frames[-1][0],
+            )
+        order = np.argsort(-found.scores)[: self.top]
+        return [(self.model.glosses[i], float(found.scores[i])) for i in order]
+
+    def confident(self, result: list[tuple[str, float]]) -> bool:
+        return bool(result)  # only signs with min_confidence are reported at all
+
+    def trace(self, t_ms: int, points: np.ndarray, problem: str | None) -> dict[str, Any] | None:
+        """For ``trace.jsonl``: what the model made of the stream at each step."""
+        return None if self._row is None else {**self._row, "problem": problem}
 
 
 # ----------------------------------------------------------------------- guided test
@@ -336,6 +458,38 @@ def save_sign(
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def save_stream(log: Path, t_ms: list[int], points: list[np.ndarray], aspect: float) -> Path:
+    """Keep the landmarks of every frame of a session as ``stream-NNN.npz``, so that it can
+    be played again without the camera (:func:`replay`). Personal data, as the signs are."""
+    log.mkdir(parents=True, exist_ok=True)
+    path = log / f"stream-{len(list(log.glob('stream-*.npz'))) + 1:03d}.npz"
+    np.savez_compressed(path, t_ms=np.array(t_ms, np.int64), points=np.stack(points), aspect=aspect)
+    return path
+
+
+def replay(
+    recogniser: Recogniser | Spotter, stream: Path, say: Callable[[str], None] = print
+) -> list[tuple[int, list[tuple[str, float]]]]:
+    """Feed a saved session (:func:`save_stream`) to the recogniser as the camera did and
+    report each sign with the time it was reported at; returns (t_ms, result) of each."""
+    if not stream.is_file():
+        raise InputMissingError(f"stream not found: {stream}")
+    with np.load(stream) as doc:
+        if not {"t_ms", "points", "aspect"} <= set(doc.files):
+            raise DataFormatError(f"{stream}: not a stream saved by `finsl demo --log`")
+        t_ms, points, aspect = doc["t_ms"], doc["points"], float(doc["aspect"])
+    recogniser.frame_size(aspect)
+    found = []
+    results = [(int(t), recogniser.feed(int(t), p)) for t, p in zip(t_ms, points, strict=True)]
+    if len(t_ms):
+        results.append((int(t_ms[-1]), recogniser.end()))
+    for t, result in results:
+        if result is not None:
+            found.append((t, result))
+            say(f"{t / 1000:7.1f} s  {describe(result, recogniser.confident(result))}")
+    return found
+
+
 def trace_row(
     t_ms: int, points: np.ndarray, segmenter: Segmenter, problem: str | None
 ) -> dict[str, Any]:
@@ -361,15 +515,16 @@ def trace_row(
 
 def run(
     backend: Any,
-    recogniser: Recogniser,
+    recogniser: Recogniser | Spotter,
     camera: int = 0,
     video: Path | None = None,
     log: Path | None = None,
     guide: Guide | None = None,
 ) -> None:  # pragma: no cover - needs a camera or video, a display and MediaPipe
     """Show the camera (or a video file) with landmarks and recognised signs until q or Esc.
-    With ``log``, every sign that is cut is saved there (:func:`save_sign`) with a picture
-    of the window at that moment. With ``guide``, the right half of the window shows which
+    With ``log``, every sign that is found is saved there (:func:`save_sign`) with a picture
+    of the window at that moment, and the landmarks of the whole session
+    (:func:`save_stream`). With ``guide``, the right half of the window shows which
     sign to make, with its reference video, and each classified sign is scored against it
     (``guide.jsonl`` in ``log``)."""
     import cv2
@@ -400,7 +555,10 @@ def run(
 
     result: list[tuple[str, float]] | None = None
     result_at = 0
-    status = "make a sign, then bring your hands back to rest"
+    status = recogniser.hint
+    stream_t: list[int] = []
+    stream_points: list[np.ndarray] = []
+    aspect = 0.0
     # Numbering goes on after the signs a folder already holds from earlier runs.
     signs = len(list(log.glob("sign-*.npz"))) if log is not None else 0
     ignored = ""
@@ -415,8 +573,12 @@ def run(
         for t, parts in backend.stream(rgb_frames()):
             bgr = shown[0]
             h, w = bgr.shape[:2]
-            recogniser.segmenter.aspect = w / h
-            points = frame_points(parts, w / h)
+            aspect = w / h
+            recogniser.frame_size(aspect)
+            points = frame_points(parts, aspect)
+            if log is not None:
+                stream_t.append(t)
+                stream_points.append(points)
             new = recogniser.feed(t, points)
             if new is not None:
                 # Every sign that was cut is reported; only a confident one is shown large.
@@ -435,22 +597,23 @@ def run(
                             f.write(json.dumps(attempt, ensure_ascii=False) + "\n")
                     if guide.current is None:
                         print(guide.summary(), flush=True)
-            elif recogniser.segmenter.signing or t - result_at > RESULT_SHOWN_MS:
+            elif t - result_at > RESULT_SHOWN_MS:
                 result = None
-            if recogniser.segmenter.ignored and recogniser.segmenter.ignored != ignored:
-                status = f"ignored: {recogniser.segmenter.ignored}"
+            if recogniser.ignored and recogniser.ignored != ignored:
+                status = f"ignored: {recogniser.ignored}"
                 print(status, flush=True)
-            ignored = recogniser.segmenter.ignored
-            problem = framing_problem(points)
-            if trace is not None:
-                trace.write(json.dumps(trace_row(t, points, recogniser.segmenter, problem)) + "\n")
+            ignored = recogniser.ignored
+            problem = framing_problem(points, recogniser.to_waist)
+            row = recogniser.trace(t, points, problem) if trace is not None else None
+            if trace is not None and row is not None:
+                trace.write(json.dumps(row, ensure_ascii=False) + "\n")
             draw_landmarks(cv2, bgr, points, w / h)
             if video is None:
                 bgr = cv2.flip(bgr, 1)  # a camera is shown like a mirror
-            if recogniser.segmenter.signing:  # green dot: these frames belong to a sign
+            if recogniser.signing:  # green dot: a sign is being followed
                 cv2.circle(bgr, (w - 40, h - 80), 16, (80, 220, 80), -1, cv2.LINE_AA)
             # What the demo is doing now, before what it made of the last sign.
-            now = problem or ("following your sign" if recogniser.segmenter.signing else "ready")
+            now = problem or recogniser.doing
             bgr = draw_text(bgr, result, f"{now}   |   {status}", warn=problem is not None)
             if new is not None and log is not None and recogniser.last_segment is not None:
                 signs += 1
@@ -499,4 +662,6 @@ def run(
             reference.release()
         if trace is not None:
             trace.close()
+        if log is not None and stream_t:
+            save_stream(log, stream_t, stream_points, aspect)
         cv2.destroyAllWindows()
