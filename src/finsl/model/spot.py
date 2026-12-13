@@ -18,7 +18,7 @@ import numpy as np
 
 from . import features as F
 from .tagger import Tagger
-from .train import SPOT_STRIDE, SignModel, live_view
+from .train import SPOT_STRIDE, SignModel
 
 STRIDE = SPOT_STRIDE  # frames between steps
 NEAR = 0.1  # probabilities this close to the best count as equally good
@@ -52,7 +52,7 @@ def window_scores(
             window = clip[end - n : end]
             if np.isfinite(window[:, _WRISTS, 0]).any(axis=1).mean() < min_hand_share:
                 continue
-            view = live_view(window, (0, n), mirrored, model.net.cfg.max_len, model.min_window)
+            view = model.view(window, (0, n), mirrored)
             if view is not None:
                 views.append(view)
                 where.append((k, n))
