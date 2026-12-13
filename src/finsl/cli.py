@@ -521,9 +521,9 @@ def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
 def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     from .demo import Guide, Recogniser, Spotter, guide_items, replay, run
     from .landmarks.backends import make_backend
-    from .model.train import load_model
+    from .model.train import load_models
 
-    model = load_model(a.model)
+    model = load_models(a.model)
     # A model with a "no sign" class finds the signs itself; another needs them cut.
     recogniser = (Spotter if model.background else Recogniser)(
         model,
@@ -798,7 +798,14 @@ def build_parser() -> argparse.ArgumentParser:
     dm = sub.add_parser(
         "demo", help="live recognition: camera, landmarks and the recognised sign in a window"
     )
-    dm.add_argument("--model", type=Path, required=True, help="model.pt from `finsl model fit`")
+    dm.add_argument(
+        "--model",
+        type=Path,
+        required=True,
+        nargs="+",
+        help="model.pt from `finsl model fit`; several fits of one model (other seeds) are "
+        "averaged, which gives fewer wrong answers",
+    )
     src = dm.add_mutually_exclusive_group()
     src.add_argument("--camera", type=_non_negative_int, help="camera number (default 0)")
     src.add_argument("--video", type=Path, help="a video file instead of the camera")

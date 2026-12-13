@@ -327,6 +327,32 @@ def test_cli_fits_a_background_model_and_replays_a_stream(
     assert main([*replayed, "--log", str(tmp_path / "log")]) == 2
 
 
+def test_several_fits_of_a_model_are_averaged(
+    model: T.SignModel, stores: tuple[Store, Store], tmp_path: Path
+) -> None:
+    from dataclasses import replace
+
+    from finsl.cli import main
+
+    short = replace(CFG, epochs=2)
+    T.fit(stores[0], VOCAB, {}, short, tmp_path / "a", dictionary=stores[1], seed=1)
+    T.fit(stores[0], VOCAB, {}, short, tmp_path / "b", dictionary=stores[1], seed=2)
+    T.fit(stores[0], VOCAB, {}, replace(short, background=0.0), tmp_path / "plain")
+    T.fit(stores[0], VOCAB[::-1], {}, short, tmp_path / "other", dictionary=stores[1])
+    a, b = tmp_path / "a" / "model.pt", tmp_path / "b" / "model.pt"
+    both = T.load_models([a, b])
+    assert both.background and len(both.more) == 1
+    views = [T.eval_view(stores[0], i, 32, 12) for i in range(4)]
+    single = [T.load_model(p).probabilities(views) for p in (a, b)]
+    np.testing.assert_allclose(both.probabilities(views), (single[0] + single[1]) / 2)
+    np.testing.assert_allclose(T.load_models([a]).probabilities(views), single[0])
+    assert len(spot(both, np.stack([p for _, p in _stream([1])]))) <= 2  # it runs as one model
+    for wrong in ("plain", "other"):
+        with pytest.raises(ConfigError, match="not another fit"):
+            T.load_models([a, tmp_path / wrong / "model.pt"])
+    assert main(["demo", "--model", str(a), str(tmp_path / "plain" / "model.pt")]) == 2
+
+
 def test_replay_and_spotter_refuse_what_they_cannot_use(model: T.SignModel, tmp_path: Path) -> None:
     from finsl.cli import main
 
