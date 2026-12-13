@@ -47,7 +47,19 @@ scripts/m1-transfer-experiment.sh data gislr.zip work   # stores, ASL pretrainin
 
 The script builds the feature stores (`finsl model store corpus|gislr`), pretrains on the Google Isolated Sign Language Recognition data (`finsl model pretrain`), runs 5-fold cross-validation by signer with and without pretraining (`finsl model cv`), summarises it (`finsl model summarise`) and runs `finsl check transfer`. The deciding metric is class-balanced top-5 accuracy; token-weighted accuracy and a most-frequent-signs baseline are reported beside it. Training settings are in `configs/m1-*.yaml`.
 
-Every command prints a JSON report. Exit codes: `0` pass, `1` check failed, `2` usage or input format error, `3` required input missing (check blocked). Settings can be given in a YAML file with `--config`; see `src/finsl/config.py` for the keys and defaults.
+## Live demo
+
+```bash
+pip install -e ".[demo]"
+finsl landmarks fetch-model
+finsl model fit --store work/store-corpus --audit data/reports/audit.json --vocabulary-size 30 \
+  --train-config configs/m1-cv.yaml --backbone work/pretrain/backbone.pt --out work/model
+finsl demo --model work/model/model.pt
+```
+
+`finsl model fit` trains one model on every fold and saves it with its sign list (`model.pt`, CC BY-NC-SA 4.0, never committed); cross-validation with the same settings is its accuracy estimate. `finsl demo` opens the camera, draws the landmarks the model sees and shows the recognised sign with its probability and the two runners-up. One sign is the time the hands spend above the line drawn across the picture: raise the hands, sign, lower them. Nothing is shown for a sign the model is not confident about (`--min-confidence`, default 0.5). The model knows only its own vocabulary, so another sign can come out as the most similar one it knows. `--hand left` is for left-handed signers (the default takes the hand that moves more), `--rest-line` moves the line, and `--video FILE` runs on a video instead of the camera. On macOS the terminal needs camera permission (System Settings > Privacy & Security > Camera). Quit with `q`.
+
+Every other command prints a JSON report. Exit codes: `0` pass, `1` check failed, `2` usage or input format error, `3` required input missing (check blocked). Settings can be given in a YAML file with `--config`; see `src/finsl/config.py` for the keys and defaults.
 
 ## Data formats
 

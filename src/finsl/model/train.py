@@ -128,9 +128,9 @@ def _fit_length(clip: np.ndarray, max_len: int) -> np.ndarray:
     return clip[idx]
 
 
-def _window(clip: np.ndarray, lo: int, hi: int, item: dict[str, Any]) -> np.ndarray:
-    """Normalised, right-dominant view of ``clip[lo:hi]`` from that window's frames only."""
-    mirrored = F.mirror_for_hands(item.get("hands"))
+def _window(clip: np.ndarray, lo: int, hi: int, mirrored: bool | None) -> np.ndarray:
+    """Normalised, right-dominant view of ``clip[lo:hi]`` from that window's frames only.
+    ``mirrored`` is as for :func:`features.prepare`."""
     view = F.prepare(clip[lo:hi], mirrored=mirrored)
     if view is None:  # no frame of the window has both shoulders: use the whole clip's
         view = F.prepare(clip[lo:hi], F.shoulder_frame(clip), mirrored)
@@ -154,7 +154,20 @@ def eval_view(store: Store, i: int, max_len: int, min_window: int) -> np.ndarray
     """A clip as seen at test time: its token window."""
     clip = store.clip(i)
     lo, hi = token_window(store.items[i]["span"], len(clip), min_window)
-    return _fit_length(_window(clip, lo, hi, store.items[i]), max_len)
+    mirrored = F.mirror_for_hands(store.items[i].get("hands"))
+    return _fit_length(_window(clip, lo, hi, mirrored), max_len)
+
+
+def live_view(
+    clip: np.ndarray, span: tuple[int, int], mirrored: bool | None, max_len: int, min_window: int
+) -> np.ndarray | None:
+    """A segment of live input as the model sees test clips (:func:`eval_view`): ``clip``
+    is in stored form (:func:`features.featurise`), ``span`` the frames of the sign in it
+    and ``mirrored`` as for :func:`features.prepare`. None without a shoulder reference."""
+    if F.shoulder_frame(clip) is None:
+        return None
+    lo, hi = token_window(span, len(clip), min_window)
+    return _fit_length(_window(clip, lo, hi, mirrored), max_len)
 
 
 def train_view(store: Store, i: int, cfg: TrainConfig, rng: np.random.Generator) -> np.ndarray:
@@ -166,7 +179,7 @@ def train_view(store: Store, i: int, cfg: TrainConfig, rng: np.random.Generator)
     j = int(math.floor(cfg.boundary_jitter * (w1 - w0)))
     lo = int(rng.integers(max(0, w0 - j), w0 + j + 1))
     hi = int(rng.integers(max(lo + 1, w1 - j), max(lo + 1, min(len(clip), w1 + j)) + 1))
-    clip = _window(clip, lo, hi, store.items[i])
+    clip = _window(clip, lo, hi, F.mirror_for_hands(store.items[i].get("hands")))
     speed = rng.uniform(*cfg.speed)
     m = max(1, int(round(len(clip) / speed)))
     clip = clip[np.minimum((np.arange(m) * speed).astype(np.int64), len(clip) - 1)]
@@ -471,6 +484,146 @@ def load_backbone(path: Path, cfg: TrainConfig, store: Store) -> dict[str, torch
         raise DataFormatError(f"{path}: feature layout or frame rate differs from the store's")
     state: dict[str, torch.Tensor] = doc["state"]
     return state
+
+
+# -------------------------------------------------------------------- deployable model
+
+MODEL_SCHEMA = "finsl.sign-model/1"
+
+
+def fit(
+    corpus: Store,
+    vocabulary: list[str],
+    glosses: dict[str, str],
+    cfg: TrainConfig,
+    out: Path,
+    *,
+    seed: int = 0,
+    backbone: Path | None = None,
+    dictionary: Store | None = None,
+    log: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Train one model on the corpus tokens of every fold (plus dictionary clips) and save
+    it as ``model.pt`` for recognition (``finsl demo``).
+
+    Nothing is held out, so the model has no accuracy figure of its own: cross-validation
+    with the same settings is its estimate. Training runs for ``cfg.epochs`` at ``cfg.lr``
+    and keeps the last epoch; give the rate and epoch count that cross-validation chose.
+    The file holds everything recognition needs: network settings, feature layout, frame
+    rate, ``min_window``, the signs in output order and how often each was trained on.
+    """
+    if corpus.meta.get("source_kind") != "corpus":
+        raise DataFormatError(f"{corpus.root}: not a corpus store")
+    if cfg.lr_candidates:
+        raise ConfigError(
+            "a final fit trains at one rate: give the one cross-validation chose as lr "
+            "(--lr) instead of lr_candidates"
+        )
+    lab = {s: i for i, s in enumerate(vocabulary)}
+    examples = [
+        Example(corpus, i, lab[it["label"]])
+        for i, it in enumerate(corpus.items)
+        if it["label"] in lab and it.get("fold") is not None
+    ]
+    dict_ex = dictionary_examples(dictionary, lab, set())
+    examples += dict_ex
+    counts = np.bincount([e.label for e in examples], minlength=len(vocabulary))
+    if (counts == 0).any():
+        missing = [s for s, c in zip(vocabulary, counts, strict=True) if c == 0]
+        raise DataFormatError(f"no training clips for signs {missing}")
+    init = load_backbone(backbone, cfg, corpus) if backbone is not None else None
+    model, _, _ = train_model(examples, len(vocabulary), cfg, seed, init, log)
+    out.mkdir(parents=True, exist_ok=True)
+    torch.save(
+        {
+            "schema": MODEL_SCHEMA,
+            "net": cfg.net.to_dict(),
+            "layout": corpus.meta["layout"],
+            "fps": corpus.meta["fps"],
+            "min_window": cfg.min_window,
+            "signs": list(vocabulary),
+            "glosses": [glosses.get(s, s) for s in vocabulary],
+            "class_counts": counts.tolist(),
+            "state": model.state_dict(),
+        },
+        out / "model.pt",
+    )
+    report = {
+        "schema": "finsl.fit/1",
+        "model_sha256": sha256_file(out / "model.pt"),
+        "signs": len(vocabulary),
+        "train_clips": len(examples),
+        "dictionary_clips": len(dict_ex),
+        "pretrained": backbone is not None,
+        "seed": seed,
+        "config": cfg.to_dict(),
+        "fingerprint": run_fingerprint(corpus, vocabulary, cfg, dictionary, backbone),
+        "device": resolve_device(cfg.device).type,
+        "torch_version": torch.__version__,
+        "code_version": __version__,
+        "generated_at": utc_now(),
+        "licence": "CC-BY-NC-SA-4.0",
+    }
+    write_json(out / "fit.json", report)
+    return report
+
+
+@dataclass
+class SignModel:
+    """A saved model with what recognition needs to use it."""
+
+    net: SignNet
+    fps: float
+    min_window: int
+    signs: list[str]
+    glosses: list[str]
+    log_prior: np.ndarray  # log share of each sign among the training clips
+
+    def classify(
+        self,
+        clip: np.ndarray,
+        span: tuple[int, int],
+        mirrored: bool | None = None,
+        prior_correction: bool = True,
+    ) -> np.ndarray | None:
+        """Probabilities of the signs for one segment (see :func:`live_view`), or None when
+        it has no shoulder reference. ``prior_correction`` divides out how often each sign
+        was trained on (as ``top1_adjusted`` in the cross-validation summary), which suits
+        input where no sign is expected more than another."""
+        view = live_view(clip, span, mirrored, self.net.cfg.max_len, self.min_window)
+        if view is None:
+            return None
+        x, mask = collate([view])
+        with torch.no_grad():
+            logits = self.net(x, mask)[0].double().numpy()
+        if prior_correction:
+            logits = logits - self.log_prior
+        p = np.exp(logits - logits.max())
+        return np.asarray(p / p.sum())
+
+
+def load_model(path: Path) -> SignModel:
+    if not path.is_file():
+        raise InputMissingError(f"model not found: {path}")
+    doc = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(doc, dict) or doc.get("schema") != MODEL_SCHEMA:
+        raise DataFormatError(f"{path}: not a {MODEL_SCHEMA} file (made by `finsl model fit`)")
+    from .store import LAYOUT
+
+    if doc["layout"] != LAYOUT:
+        raise DataFormatError(f"{path}: feature layout differs from this code version")
+    net = SignNet(len(doc["signs"]), NetConfig(**doc["net"]))
+    net.load_state_dict(doc["state"])
+    net.eval()
+    counts = np.asarray(doc["class_counts"], np.float64)
+    return SignModel(
+        net=net,
+        fps=float(doc["fps"]),
+        min_window=int(doc["min_window"]),
+        signs=list(doc["signs"]),
+        glosses=list(doc["glosses"]),
+        log_prior=np.log(counts / counts.sum()),
+    )
 
 
 # ------------------------------------------------------------------ cross-validation

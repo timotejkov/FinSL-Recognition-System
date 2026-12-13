@@ -2,7 +2,8 @@
 
 Every command prints one JSON document to standard output (its report) and writes the same
 document to ``--out`` where it has one, so scripts and agents can consume results without
-parsing prose. Diagnostics go to standard error.
+parsing prose. Diagnostics go to standard error. ``finsl demo`` is the exception: it opens a
+window and prints each recognised sign as a line of text.
 
 Exit codes: 0 success or check passed, 1 check failed, 2 usage or input format error,
 3 required input missing (check blocked).
@@ -367,6 +368,13 @@ def _positive_float(text: str) -> float:
     return v
 
 
+def _probability(text: str) -> float:
+    v = float(text)
+    if not 0 <= v <= 1:
+        raise argparse.ArgumentTypeError(f"must be between 0 and 1, not {text}")
+    return v
+
+
 def cmd_model_store_corpus(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     from .data.manifest import read_manifest
     from .io_utils import sha256_file
@@ -474,6 +482,52 @@ def cmd_model_cv(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         log=_progress(a),
     )
     _emit({"schema": "finsl.cv-runs/1", "runs": runs})
+    return EXIT_OK
+
+
+def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from dataclasses import replace
+
+    from .model.store import open_store
+    from .model.train import fit, load_train_config
+
+    tc = load_train_config(a.train_config)
+    if a.lr is not None:
+        tc = replace(tc, lr=a.lr, lr_candidates=())
+    if a.epochs is not None:
+        tc = replace(tc, epochs=a.epochs)
+    if a.backbone is not None and not a.backbone.is_file():
+        raise InputMissingError(f"backbone not found: {a.backbone}")
+    audit = read_json(a.audit)
+    glosses = {c["sign_id"]: c["gloss"] for c in audit.get("candidates") or []}
+    doc = fit(
+        open_store(a.store),
+        _vocabulary(a),
+        glosses,
+        tc,
+        a.out,
+        seed=a.seed,
+        backbone=a.backbone,
+        dictionary=open_store(a.dictionary_store) if a.dictionary_store else None,
+        log=_progress(a),
+    )
+    _emit(doc)
+    return EXIT_OK
+
+
+def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from .demo import Recogniser, Segmenter, run
+    from .landmarks.backends import make_backend
+    from .model.train import load_model
+
+    recogniser = Recogniser(
+        load_model(a.model),
+        hand=a.hand,
+        min_confidence=a.min_confidence,
+        prior_correction=not a.no_prior_correction,
+        segmenter=Segmenter(rest_line=a.rest_line),
+    )
+    run(make_backend(cfg["landmarks"]), recogniser, camera=a.camera or 0, video=a.video)
     return EXIT_OK
 
 
@@ -689,6 +743,57 @@ def build_parser() -> argparse.ArgumentParser:
             cv.add_argument("--fold", type=int, action="append", choices=range(5))
             cv.add_argument("--quiet", action="store_true")
         cv.set_defaults(func=func)
+
+    ft = msub.add_parser(
+        "fit", help="train one model on every fold and save it for recognition (finsl demo)"
+    )
+    ft.add_argument("--store", type=Path, required=True, help="corpus feature store")
+    ft.add_argument("--audit", type=Path, required=True, help="finsl.audit/1 (candidates)")
+    ft.add_argument(
+        "--vocabulary-size", type=_positive_int, help="first N candidates (default all)"
+    )
+    ft.add_argument("--out", type=Path, required=True, help="directory for model.pt and fit.json")
+    ft.add_argument("--train-config", type=Path)
+    ft.add_argument("--lr", type=_positive_float, help="the rate cross-validation chose")
+    ft.add_argument("--epochs", type=_positive_int)
+    ft.add_argument("--seed", type=_non_negative_int, default=0)
+    ft.add_argument("--backbone", type=Path, help="pretrained backbone.pt")
+    ft.add_argument("--dictionary-store", type=Path, help="citation clips to train on as well")
+    ft.add_argument("--quiet", action="store_true")
+    ft.set_defaults(func=cmd_model_fit)
+
+    dm = sub.add_parser(
+        "demo", help="live recognition: camera, landmarks and the recognised sign in a window"
+    )
+    dm.add_argument("--model", type=Path, required=True, help="model.pt from `finsl model fit`")
+    src = dm.add_mutually_exclusive_group()
+    src.add_argument("--camera", type=_non_negative_int, help="camera number (default 0)")
+    src.add_argument("--video", type=Path, help="a video file instead of the camera")
+    dm.add_argument(
+        "--hand",
+        choices=("auto", "right", "left"),
+        default="auto",
+        help="the signer's dominant hand; auto takes the hand that moves more in each sign",
+    )
+    dm.add_argument(
+        "--min-confidence",
+        type=_probability,
+        default=0.5,
+        help="show a sign only at this probability or more (default 0.5)",
+    )
+    dm.add_argument(
+        "--rest-line",
+        type=_positive_float,
+        default=1.0,
+        help="how far below the shoulders the hands count as lowered, in shoulder widths "
+        "(default 1.0); a sign is the time a hand spends above this line",
+    )
+    dm.add_argument(
+        "--no-prior-correction",
+        action="store_true",
+        help="keep the model's bias towards signs that were frequent in training",
+    )
+    dm.set_defaults(func=cmd_demo)
 
     fo = sub.add_parser("folds", help="cross-validation folds")
     fosub = fo.add_subparsers(dest="folds_command", required=True)
