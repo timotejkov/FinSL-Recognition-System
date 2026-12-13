@@ -51,6 +51,8 @@ def test_stream_store_holds_each_recording_with_all_its_tokens(streams: Store) -
 def test_tags_mark_where_tokens_begin_and_last() -> None:
     got = G.tags([[2, 5, "a", "lexical", None], [5, 7, None, "pointing", None], [9, 30, "b"]], 12)
     assert got.tolist() == [2, 2, 0, 1, 1, 0, 1, 2, 2, 0, 1, 1]
+    # A wider begin tag is centred on the first frame and stays inside the stream and sign.
+    assert G.tags([[0, 4], [6, 9]], 10, 3).tolist() == [0, 0, 1, 1, 2, 0, 0, 0, 1, 2]
     # The other hand of a sign, annotated inside it, begins nothing; a sign that only
     # overlaps the one before does.
     assert G.tags([[0, 6], [2, 5], [4, 8]], 9).tolist() == [0, 1, 1, 1, 0, 1, 1, 1, 2]
@@ -77,12 +79,12 @@ def test_decode_cuts_at_no_sign_and_at_begin_peaks() -> None:
         rows = {"B": (0.9, 0.1, 0.0), "I": (0.1, 0.9, 0.0), "O": (0.0, 0.1, 0.9)}
         return np.array([rows[c] for c in text])
 
-    assert G.decode(probs("OOBIIIOOO")) == [(2, 6)]
-    assert G.decode(probs("OBIIIBIIIO")) == [(1, 5), (5, 9)]  # two signs without a pause
-    assert G.decode(probs("OIIOOBIII")) == [(5, 9)]  # two frames are no sign; the end closes
-    assert G.decode(probs("BIBIII")) == [(0, 6)]  # a begin too soon after the start
+    assert G.decode(probs("OOBIIIOOO"), 0.5) == [(2, 6)]
+    assert G.decode(probs("OBIIIBIIIO"), 0.5) == [(1, 5), (5, 9)]  # two signs without a pause
+    assert G.decode(probs("OIIOOBIII"), 0.5) == [(5, 9)]  # two frames are no sign
+    assert G.decode(probs("BIBIII"), 0.5) == [(0, 6)]  # a begin too soon after the start
     assert G.decode(probs("OBIIIBIIIO"), begin=0.95) == [(1, 9)]
-    assert G.decode(np.zeros((0, 3))) == []
+    assert G.decode(np.zeros((0, 3)), 0.5) == []
 
 
 def test_match_pairs_each_sign_once_by_overlap() -> None:
@@ -99,8 +101,9 @@ def test_tagger_learns_to_cut_the_signs_of_an_unseen_signer(streams: Store, tmp_
     held = report["held_out"]
     assert held["streams"] == 1 and held["tokens"] == 18
     assert held["frame_accuracy"] > 0.9
-    assert held["segments_by_begin_threshold"]["0.5"]["recall"] > 0.8
+    assert held["segments_by_begin_threshold"]["0.3"]["recall"] > 0.8
     tagger = G.load_tagger(tmp_path / "tagger.pt")
+    assert tagger.begin == 0.3
     clip = streams.clip(0)
     assert tagger.probabilities(clip).shape == (len(clip), 3)
     # A stream is tagged the same whether it comes whole or goes on afterwards.

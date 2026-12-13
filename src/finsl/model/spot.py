@@ -182,7 +182,7 @@ def spot_segments(
     clip: np.ndarray,
     *,
     threshold: float = 0.5,
-    begin: float = 0.5,
+    begin: float | None = None,
     mirrored: bool | None = None,
     prior_correction: bool = True,
     min_hand_share: float = 0.5,

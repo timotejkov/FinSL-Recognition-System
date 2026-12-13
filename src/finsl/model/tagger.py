@@ -45,6 +45,12 @@ class TaggerConfig:
     layers: int = 2
     # Frames between a frame and its tag: what the network sees of the future.
     delay: int = 6
+    # The begin tag covers this many frames around the first frame of a token: one frame in
+    # a sign of ten is too rare and too exactly placed to learn (measured: its probability
+    # never passed 0.35).
+    begin_frames: int = 3
+    # A sign is split where the begin probability peaks above this; saved with the tagger.
+    begin: float = 0.3
     # Shoulder position and width are averaged over this many frames up to the present.
     reference_frames: int = 75
     chunk: int = 250  # frames of a training example
@@ -65,6 +71,8 @@ class TaggerConfig:
     def __post_init__(self) -> None:
         if min(self.dim, self.layers, self.reference_frames, self.chunk, self.epochs) < 1:
             raise ConfigError("tagger settings must be positive")
+        if self.begin_frames < 1 or not 0 < self.begin < 1:
+            raise ConfigError("begin_frames must be 1 or more and begin between 0 and 1")
         if self.delay < 0 or self.delay >= self.chunk:
             raise ConfigError("delay must be 0 or more and shorter than a chunk")
 
@@ -110,10 +118,11 @@ def inputs(points: np.ndarray, frames: int) -> np.ndarray:
     return np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
 
 
-def tags(tokens: list[list[Any]], length: int) -> np.ndarray:
+def tags(tokens: list[list[Any]], length: int, begin_frames: int = 1) -> np.ndarray:
     """The tag of every frame of a stream with these tokens ([first frame, end frame, ...]):
-    BEGIN on the first frame of each token, INSIDE on its others, OUTSIDE elsewhere. A
-    token that starts after another and ends no later than it is part of that one."""
+    BEGIN on the ``begin_frames`` frames centred on the first frame of each token, INSIDE
+    on its others, OUTSIDE elsewhere. A token that starts after another and ends no later
+    than it is part of that one."""
     out = np.full(length, OUTSIDE, np.int64)
     for s0, s1, *_ in tokens:
         out[s0:s1] = INSIDE
@@ -123,7 +132,8 @@ def tags(tokens: list[list[Any]], length: int) -> np.ndarray:
         # nothing.
         within = any(a < s0 and s1 <= b for a, b in spans)
         if s0 < length and not within:
-            out[s0] = BEGIN
+            before = (begin_frames - 1) // 2
+            out[max(0, s0 - before) : min(s1, s0 - before + begin_frames)] = BEGIN
     return out
 
 
@@ -141,7 +151,7 @@ class TaggerNet(nn.Module):
         return self.out(h), state
 
 
-def decode(probs: np.ndarray, begin: float = 0.5, min_frames: int = 3) -> list[tuple[int, int]]:
+def decode(probs: np.ndarray, begin: float, min_frames: int = 3) -> list[tuple[int, int]]:
     """The signs in a stream of tag probabilities (T, 3), as [first frame, end frame): a
     sign runs while "no sign" is not the likelier half, and is split where the begin tag
     peaks above ``begin``. Signs shorter than ``min_frames`` are dropped."""
@@ -191,6 +201,7 @@ class Tagger:
     fps: float
     delay: int
     reference_frames: int
+    begin: float  # where :func:`decode` splits signs, as chosen for this tagger
 
     def probabilities(self, clip: np.ndarray) -> np.ndarray:
         """Tag probabilities (T, 3) for stored points (T, N_POINTS, 2) at the tagger's
@@ -205,10 +216,10 @@ class Tagger:
         return np.asarray(p[self.delay :])
 
     def segments(
-        self, clip: np.ndarray, begin: float = 0.5, min_frames: int = 3
+        self, clip: np.ndarray, begin: float | None = None, min_frames: int = 3
     ) -> list[tuple[int, int]]:
         """The signs in ``clip`` as [first frame, end frame)."""
-        return decode(self.probabilities(clip), begin, min_frames)
+        return decode(self.probabilities(clip), begin or self.begin, min_frames)
 
 
 def load_tagger(path: Path) -> Tagger:
@@ -222,7 +233,13 @@ def load_tagger(path: Path) -> Tagger:
     net = TaggerNet(int(doc["dim"]), int(doc["layers"]))
     net.load_state_dict(doc["state"])
     net.eval()
-    return Tagger(net, float(doc["fps"]), int(doc["delay"]), int(doc["reference_frames"]))
+    return Tagger(
+        net,
+        float(doc["fps"]),
+        int(doc["delay"]),
+        int(doc["reference_frames"]),
+        float(doc["begin"]),
+    )
 
 
 def _spans(tokens: list[list[Any]]) -> list[tuple[int, int]]:
@@ -230,7 +247,7 @@ def _spans(tokens: list[list[Any]]) -> list[tuple[int, int]]:
     return sorted({(int(t[0]), int(t[1])) for t in tokens})
 
 
-BEGIN_THRESHOLDS = (0.3, 0.5, 0.7)
+BEGIN_THRESHOLDS = (0.05, 0.1, 0.2, 0.3, 0.5)
 
 
 def evaluate(tagger: Tagger, store: Store, items: list[int]) -> dict[str, Any]:
@@ -318,9 +335,13 @@ def fit_tagger(
     net = TaggerNet(cfg.dim, cfg.layers).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     # What is trained on: (store, item, tags of its frames).
-    sources = [(store, i, tags(store.items[i]["tokens"], store.items[i]["length"])) for i in train]
-    for i, it in enumerate(dictionary.items if dictionary is not None else []):
-        sources.append((dictionary, i, tags([it["span"]], it["length"])))  # type: ignore[arg-type]
+    sources = [
+        (store, i, tags(store.items[i]["tokens"], store.items[i]["length"], cfg.begin_frames))
+        for i in train
+    ]
+    if dictionary is not None:
+        for i, it in enumerate(dictionary.items):
+            sources.append((dictionary, i, tags([it["span"]], it["length"], cfg.begin_frames)))
     lengths = np.array([len(y) for _, _, y in sources], np.float64)
     steps = max(1, int(lengths.sum() / (cfg.chunk * cfg.batch_size)))
     total = steps * cfg.epochs
@@ -389,6 +410,7 @@ def fit_tagger(
             "layers": cfg.layers,
             "delay": cfg.delay,
             "reference_frames": cfg.reference_frames,
+            "begin": cfg.begin,
             "state": net.state_dict(),
         },
         out / "tagger.pt",

@@ -513,6 +513,8 @@ def cmd_model_tagger(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     tc = TaggerConfig()
     if a.epochs is not None:
         tc = replace(tc, epochs=a.epochs)
+    if a.begin is not None:
+        tc = replace(tc, begin=a.begin)
     doc = fit_tagger(
         open_store(a.streams),
         tc,
@@ -859,6 +861,11 @@ def build_parser() -> argparse.ArgumentParser:
     tg.add_argument("--out", type=Path, required=True)
     tg.add_argument("--epochs", type=_positive_int)
     tg.add_argument("--seed", type=_non_negative_int, default=0)
+    tg.add_argument(
+        "--begin",
+        type=_positive_float,
+        help="begin probability above which a sign is split, saved with the tagger",
+    )
     tg.add_argument(
         "--holdout-fold",
         type=_non_negative_int,
