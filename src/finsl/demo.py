@@ -402,7 +402,14 @@ def draw_text(
     if status:
         draw.rectangle((0, h - h // 16, img.width, h), fill=(0, 0, 0, 150))
         colour = (255, 190, 60, 255) if warn else (200, 200, 200, 255)
-        draw.text((h // 30, h - h // 18), status, font=small, fill=colour)
+        # A line too long for the picture is set smaller, not cut off at the edge.
+        room = img.width - 2 * (h // 30)
+        fits = (
+            small
+            if small.getlength(status) <= room
+            else _font(int(h // 24 * room / small.getlength(status)))
+        )
+        draw.text((h // 30, h - h // 18), status, font=fits, fill=colour)
     out = np.asarray(Image.alpha_composite(img, layer).convert("RGB"))
     return np.ascontiguousarray(out[:, :, ::-1])
 
@@ -426,6 +433,14 @@ def guide_panel(
         draw.text((height // 30, y), text, font=_font(size), fill=(255, 255, 255))
         y += size * 3 // 2
     return np.ascontiguousarray(np.asarray(img)[:, :, ::-1])
+
+
+def hand_note(model: SignModel, hand: str) -> str:
+    """The dominant hand the demo takes the signer to have, for the status line: a wrong
+    one is a common reason for wrong answers, and nothing else on the screen shows it."""
+    if model.both_views:
+        return "either hand"
+    return {"right": "right-handed", "left": "left-handed", "auto": "hand: auto"}[hand]
 
 
 def describe(result: list[tuple[str, float]], sure: bool) -> str:
@@ -690,6 +705,7 @@ def run(
     result: list[tuple[str, float]] | None = None
     result_at = 0
     status = recogniser.hint
+    hand = hand_note(recogniser.model, recogniser.hand)
     stream_t: list[int] = []
     stream_points: list[np.ndarray] = []
     aspect = 0.0
@@ -748,7 +764,9 @@ def run(
                 cv2.circle(bgr, (w - 40, h - 80), 16, (80, 220, 80), -1, cv2.LINE_AA)
             # What the demo is doing now, before what it made of the last sign.
             now = problem or recogniser.doing
-            bgr = draw_text(bgr, result, f"{now}   |   {status}", warn=problem is not None)
+            bgr = draw_text(
+                bgr, result, f"{now}   |   {hand}   |   {status}", warn=problem is not None
+            )
             if new is not None and log is not None and recogniser.last_segment is not None:
                 signs += 1
                 save_sign(log, signs, recogniser.last_segment, new, w / h)
