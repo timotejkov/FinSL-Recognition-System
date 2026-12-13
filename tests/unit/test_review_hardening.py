@@ -497,3 +497,144 @@ def test_one_signer_one_id_with_and_without_imdi(tmp_path: Path) -> None:
     rows = read_manifest(tmp_path / "out" / "manifest.jsonl")
     assert {r["signer_id"] for r in rows} == {"cfinsl-2014_011_1"}
     assert {r["signer_id_source"] for r in rows} == {"imdi", "filename"}
+
+
+# Gate waivers: a recorded decision may stand in for a check blocked for want of an input.
+PENDING = "attestation of a minimum-class machine"
+
+
+def _waiver(tmp_path: Path, check: str = "hardware-benchmark", **extra: Any) -> Path:
+    p = tmp_path / f"waiver-{check}.json"
+    doc = {
+        "schema": "finsl.waiver/1",
+        "gate": "m0",
+        "check": check,
+        "pending_on": PENDING,
+        "decided_by": "maintainer",
+        "decided_at": "2026-12-13",
+        "reason": "interim benchmark above the minimum class",
+        "follow_up": "benchmark on a minimum-class machine during M1",
+        **extra,
+    }
+    p.write_text(json.dumps(doc), encoding="utf-8")
+    return p
+
+
+def _set_hardware(reports: Path, **fields: Any) -> None:
+    p = reports / "hardware-benchmark.json"
+    body = json.loads(p.read_text(encoding="utf-8"))
+    body.update(fields)
+    p.write_text(json.dumps(body), encoding="utf-8")
+
+
+def _blocked_hardware(reports: Path, **metrics: Any) -> None:
+    _all_pass(reports)
+    _set_hardware(reports, status="blocked", pending_on=PENDING, metrics=metrics)
+
+
+def _waived_gate(reports: Path, *waivers: Path) -> dict[str, Any]:
+    from finsl.phase0.gate import read_waivers, required_thresholds
+
+    return gate_m0(reports, 30, required_thresholds(CFG), read_waivers(list(waivers)))
+
+
+def test_waiver_lets_the_gate_pass_while_the_check_stays_blocked(tmp_path: Path) -> None:
+    reports = tmp_path / "r"
+    _blocked_hardware(reports, fps=108.0, latency_p95_ms=12.0)
+    assert _gate(reports)["status"] == "blocked"
+    assert "waived" not in _gate(reports)  # unchanged output without waivers
+    g = _waived_gate(reports, _waiver(tmp_path))
+    assert g["status"] == "pass"
+    assert g["checks"]["hardware-benchmark"] == "blocked"
+    assert g["waived"][0]["check"] == "hardware-benchmark" and not g["pending_on"]
+    assert len(g["waived"][0]["file"]["sha256"]) == 64 and g["unapplied_waivers"] == []
+
+
+def test_waiver_with_real_blocked_hardware_reports(tmp_path: Path) -> None:
+    """Blocked reports from the real producer: missing evidence, or unattested measurements."""
+    reports = tmp_path / "r"
+    _all_pass(reports)
+    spec = {"meets_minimum": True}
+    for bench, expect in (
+        ({"fps_sustained": 108.0, "frame_ms_p95": 12.0}, "pass"),
+        ({"fps_sustained": 3.0, "frame_ms_p95": 4000.0}, "blocked"),
+    ):
+        res = check_hardware(spec, bench, False, 20.0, 1000.0).to_dict()
+        (reports / "hardware-benchmark.json").write_text(json.dumps(res), encoding="utf-8")
+        w = _waiver(tmp_path, pending_on=res["pending_on"])
+        g = _waived_gate(reports, w)
+        assert g["status"] == expect, g
+        if expect == "blocked":
+            assert "miss the thresholds" in g["unapplied_waivers"][0]["reason"]
+
+
+def test_waiver_is_bound_to_the_blocking_reason(tmp_path: Path) -> None:
+    reports = tmp_path / "r"
+    _blocked_hardware(reports)
+    _set_hardware(reports, pending_on="something else")
+    g = _waived_gate(reports, _waiver(tmp_path))
+    assert g["status"] == "blocked" and g["unapplied_waivers"][0]["check"] == "hardware-benchmark"
+
+
+@pytest.mark.parametrize("status", ["fail", "pass"])
+def test_waiver_never_changes_a_decided_check(tmp_path: Path, status: str) -> None:
+    reports = tmp_path / "r"
+    _all_pass(reports)
+    _set_hardware(reports, status=status)
+    g = _waived_gate(reports, _waiver(tmp_path))
+    assert g["status"] == status and g["waived"] == []
+    assert "not 'blocked'" in g["unapplied_waivers"][0]["reason"]
+
+
+def test_waiver_cannot_cover_weakened_thresholds_or_a_missing_report(tmp_path: Path) -> None:
+    reports = tmp_path / "r"
+    _blocked_hardware(reports)
+    _set_hardware(reports, thresholds={"min_fps": 5, "max_response_ms_p95": 1000})
+    w = _waiver(tmp_path)
+    assert _waived_gate(reports, w)["status"] == "blocked"
+    (reports / "hardware-benchmark.json").unlink()
+    g = _waived_gate(reports, w)
+    assert g["status"] == "blocked" and g["unapplied_waivers"]
+
+
+def test_waiver_does_not_hide_another_blocked_or_failed_check(tmp_path: Path) -> None:
+    reports = tmp_path / "r"
+    _blocked_hardware(reports)
+    body = json.loads((reports / "landmark-compat.json").read_text(encoding="utf-8"))
+    body.update(status="blocked", pending_on="x")
+    (reports / "landmark-compat.json").write_text(json.dumps(body), encoding="utf-8")
+    assert _waived_gate(reports, _waiver(tmp_path))["status"] == "blocked"
+    body["status"] = "fail"
+    (reports / "landmark-compat.json").write_text(json.dumps(body), encoding="utf-8")
+    assert _waived_gate(reports, _waiver(tmp_path))["status"] == "fail"
+
+
+def test_invalid_or_duplicate_waivers_are_rejected(tmp_path: Path) -> None:
+    from finsl.errors import ConfigError
+    from finsl.phase0.gate import read_waivers
+
+    with pytest.raises(DataFormatError):
+        read_waivers([_waiver(tmp_path, reason="")])
+    with pytest.raises(DataFormatError):
+        read_waivers([_waiver(tmp_path, decided_at="yesterday!!")])
+    (tmp_path / "a").mkdir()
+    with pytest.raises(DataFormatError, match="second waiver"):
+        read_waivers([_waiver(tmp_path / "a"), _waiver(tmp_path)])
+    for check in ("transfer", "data-audit", "landmark-quality"):
+        with pytest.raises(DataFormatError):
+            read_waivers([_waiver(tmp_path, check=check)])
+    with pytest.raises(ConfigError):
+        read_waivers([tmp_path / "nope.json"])
+
+
+def test_gate_cli_accepts_waivers(tmp_path: Path) -> None:
+    reports = tmp_path / "r"
+    _blocked_hardware(reports)
+    w = _waiver(tmp_path)
+    out = tmp_path / "gate.json"
+    assert (
+        main(["gate", "m0", "--reports", str(reports), "--out", str(out), "--waiver", str(w)]) == 0
+    )
+    assert json.loads(out.read_text(encoding="utf-8"))["status"] == "pass"
+    missing = ["gate", "m0", "--reports", str(reports), "--out", str(out), "--waiver", "nope"]
+    assert main(missing) == 2

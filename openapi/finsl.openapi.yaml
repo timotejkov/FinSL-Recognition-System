@@ -28,3 +28,5 @@ components:
       $ref: ../src/finsl/schemas/check.schema.json
     GateReport:
       $ref: ../src/finsl/schemas/gate.schema.json
+    GateWaiver:
+      $ref: ../src/finsl/schemas/waiver.schema.json

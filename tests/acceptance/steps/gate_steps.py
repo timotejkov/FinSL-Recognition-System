@@ -73,10 +73,31 @@ def report_missing(ctx: dict, check: str) -> None:
     report_path(ctx["reports"], check).unlink()
 
 
+@given(parsers.parse('a recorded waiver for the "{check}" check while it is blocked'))
+def waiver_for(ctx: dict, check: str) -> None:
+    path = ctx["tmp"] / f"waiver-{check}.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "finsl.waiver/1",
+                "gate": "m0",
+                "check": check,
+                "pending_on": "synthetic pending input",
+                "decided_by": "maintainer",
+                "decided_at": "2026-01-01",
+                "reason": "synthetic interim evidence",
+                "follow_up": "synthetic follow-up",
+            }
+        ),
+        encoding="utf-8",
+    )
+    ctx.setdefault("waivers", []).append(path)
+
+
 @when("I evaluate the M0 gate")
 def evaluate_gate(ctx: dict, finsl) -> None:
     ctx["gate_path"] = ctx["tmp"] / "gate.json"
-    result = finsl.gate(ctx["reports"], ctx["gate_path"])
+    result = finsl.gate(ctx["reports"], ctx["gate_path"], ctx.get("waivers"))
     ctx["results"].append(result)
     assert ctx["gate_path"].exists(), result.describe()
 
@@ -101,6 +122,16 @@ def gate_status_not(ctx: dict) -> None:
 @then(parsers.parse('the gate reports the "{check}" check as "{status}"'))
 def gate_reports_check(ctx: dict, check: str, status: str) -> None:
     assert gate(ctx)["checks"].get(check) == status, gate(ctx)
+
+
+@then(parsers.parse('the gate lists the waiver for the "{check}" check'))
+def gate_lists_waiver(ctx: dict, check: str) -> None:
+    assert [w["check"] for w in gate(ctx).get("waived", [])] == [check], gate(ctx)
+
+
+@then(parsers.parse('the gate lists the waiver for the "{check}" check as not applied'))
+def gate_lists_unapplied(ctx: dict, check: str) -> None:
+    assert [w["check"] for w in gate(ctx).get("unapplied_waivers", [])] == [check], gate(ctx)
 
 
 @then(parsers.parse("the gate reports {n:d} candidate signs"))

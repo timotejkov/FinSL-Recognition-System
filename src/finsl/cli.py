@@ -302,9 +302,14 @@ def _benchmark_frames(a: argparse.Namespace, n: int) -> list[tuple[int, Any]]:
 
 def cmd_gate(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     from .phase0.base import STATUS_EXIT
-    from .phase0.gate import gate_m0, required_thresholds
+    from .phase0.gate import gate_m0, read_waivers, required_thresholds
 
-    doc = gate_m0(a.reports, int(cfg["checks"]["min_candidate_signs"]), required_thresholds(cfg))
+    doc = gate_m0(
+        a.reports,
+        int(cfg["checks"]["min_candidate_signs"]),
+        required_thresholds(cfg),
+        read_waivers(a.waiver),
+    )
     _emit(doc, a.out)
     return STATUS_EXIT[doc["status"]]
 
@@ -442,6 +447,12 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("gate_name", choices=["m0"])
     g.add_argument("--reports", type=Path, required=True)
     g.add_argument("--out", type=Path, required=True)
+    g.add_argument(
+        "--waiver",
+        type=Path,
+        action="append",
+        help="finsl.waiver/1 decision for a deciding check blocked for want of an input",
+    )
     g.set_defaults(func=cmd_gate)
 
     sc = sub.add_parser("schema", help="print a packaged JSON Schema, or list them")
