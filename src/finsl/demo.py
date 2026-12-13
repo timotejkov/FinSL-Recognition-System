@@ -5,13 +5,15 @@ finds the signs itself (:class:`Spotter`): it is slid over the last two seconds 
 stream several times a second, and nothing has to mark where a sign starts or ends.
 
 A model without that class needs the signs cut for it (:class:`Recogniser`), which only
-works when the hands rest outside the signing space between signs: one sign is one excursion of the hands from
-where they rest: make the sign and bring the hands back, or out of the picture (a green dot
-shows while a sign is being followed; see :class:`Segmenter`). The segment then goes through
-the same steps as a test clip in training (aspect, resampling to the model frame rate, token
-window, shoulder normalisation, mirroring; see :func:`finsl.model.train.live_view`). The
-sign is shown when the model is confident enough; a status line at the bottom (and the
-terminal) reports every sign that was cut, also the ones too unsure to show.
+works when the hands rest outside the signing space between signs: one sign is one
+excursion of the hands from where they rest (see :class:`Segmenter`).
+
+Either way a green dot shows while a sign is being followed, and the stretch of a sign goes
+through the same steps as a test clip in training (aspect, resampling to the model frame
+rate, token window, shoulder normalisation, mirroring; see
+:func:`finsl.model.train.live_view`). The sign is shown when the model is confident enough;
+a status line at the bottom (and the terminal) reports what the demo is doing and every
+sign it found, also the ones too unsure to show.
 
 The model was trained mostly on signs cut from conversations; a sign made from rest also
 contains the movement to and from the rest position, which is the condition the citation
@@ -168,6 +170,7 @@ class Spotter:
     _frames: deque[tuple[int, np.ndarray]] = field(default_factory=deque, init=False, repr=False)
     _stepped: int | None = field(default=None, init=False, repr=False)
     _row: dict[str, Any] | None = field(default=None, init=False, repr=False)
+    _left: list[Detection] | None = field(default=None, init=False, repr=False)
     hint = "make a sign"
     to_waist = False
     ignored = ""
@@ -218,9 +221,11 @@ class Spotter:
         return self._result(self._decoder.step(t_ms, scores[0], lengths[0]))
 
     def end(self) -> list[tuple[str, float]] | None:
-        """The input ended: the last sign not yet reported, if any."""
-        left = self._decoder.end()
-        return self._result(left[-1]) if left else None
+        """The input ended: a sign not yet reported; call again until None, as two may be
+        left (one held back and one in progress)."""
+        if self._left is None:
+            self._left = self._decoder.end()
+        return self._result(self._left.pop(0)) if self._left else None
 
     def _result(self, found: Detection | None) -> list[tuple[str, float]] | None:
         if found is None:
@@ -481,8 +486,8 @@ def replay(
     recogniser.frame_size(aspect)
     found = []
     results = [(int(t), recogniser.feed(int(t), p)) for t, p in zip(t_ms, points, strict=True)]
-    if len(t_ms):
-        results.append((int(t_ms[-1]), recogniser.end()))
+    while len(t_ms) and (last := recogniser.end()) is not None:
+        results.append((int(t_ms[-1]), last))
     for t, result in results:
         if result is not None:
             found.append((t, result))
@@ -653,8 +658,7 @@ def run(
                     with open(log / "guide.jsonl", "a", encoding="utf-8") as f:
                         f.write(json.dumps({"undo": len(guide.attempts) + 1}) + "\n")
         else:
-            last = recogniser.end()
-            if last is not None:
+            while (last := recogniser.end()) is not None:
                 print(describe(last, recogniser.confident(last)), flush=True)
     finally:
         cap.release()
