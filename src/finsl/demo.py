@@ -325,7 +325,9 @@ def guide_items(
                 f"its signs: {', '.join(model.glosses)}"
             )
         sign_id = model.signs[model.glosses.index(match[0])].rsplit(":", 1)[-1]
-        found = sorted(videos.rglob(f"*-{sign_id}_{video or 'vid*'}.mp4"))
+        # Signbank names end in the video's number, some with a random suffix after it.
+        named = [f"{video}.mp4", f"{video}_*.mp4"] if video else ["vid*.mp4"]
+        found = sorted(f for end in named for f in videos.rglob(f"*-{sign_id}_{end}"))
         if not found:
             which = f"reference video {video}" if video else "reference video"
             raise InputMissingError(f"no {which} for {match[0]} ({sign_id}) in {videos}")
