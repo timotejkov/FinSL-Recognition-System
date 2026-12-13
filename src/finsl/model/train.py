@@ -850,6 +850,70 @@ def _citation_scores(runs: list[tuple[np.ndarray, np.ndarray] | None], n: int) -
 TOKEN_BINS = [(20, 29), (30, 49), (50, 99), (100, 199), (200, None)]
 
 
+def _balanced_scores(
+    folds: list[tuple[np.ndarray, np.ndarray, np.ndarray]], n: int
+) -> dict[str, float]:
+    """Class-balanced top-1/top-5 over the first ``n`` signs, pooled over folds, plain and
+    with the training class frequency divided out (logit adjustment with tau 1, Menon et
+    al. 2021). Each fold is (probs, labels, training token counts per sign)."""
+    out: dict[str, list[np.ndarray]] = {"top1": [], "top5": [], "top1_adj": [], "top5_adj": []}
+    ys = []
+    for probs, y, counts in folds:
+        m = y < n
+        p = probs[m][:, :n]
+        prior = np.maximum(counts[:n], 1) / np.maximum(counts[:n], 1).sum()
+        for suffix, q in (("", p), ("_adj", p / prior)):
+            hits = topk_hits(q, y[m])
+            out["top1" + suffix].append(hits[1])
+            out["top5" + suffix].append(hits[5])
+        ys.append(y[m])
+    y_all = np.concatenate(ys)
+    return {k: _class_mean(np.concatenate(v), y_all) for k, v in out.items()}
+
+
+def _averaged_rows(
+    loaded: dict[tuple[str, int, int], dict[str, Any]],
+    arms: list[str],
+    seeds: list[int],
+    sizes: list[int],
+    train_counts: np.ndarray,
+) -> list[dict[str, Any]] | None:
+    """Scores of the models of ``arms`` x ``seeds`` with their probabilities averaged, per
+    vocabulary size; None unless every one of them has a run for every fold."""
+    folds = []
+    for f in range(N_FOLDS):
+        runs = [loaded.get((a, s, f)) for a in arms for s in seeds]
+        if any(r is None for r in runs):
+            return None
+        first = runs[0]
+        assert first is not None
+        for r in runs:
+            assert r is not None
+            if not np.array_equal(r["items"], first["items"]):
+                raise DataFormatError(f"fold {f}: runs were tested on different tokens")
+        probs = np.mean([r["probs"] for r in runs if r is not None], axis=0)
+        folds.append((probs, first["labels"], train_counts[f]))
+    rows = []
+    for n in sizes:
+        sc = _balanced_scores(folds, n)
+        rows.append(
+            {
+                "vocabulary_size": n,
+                "models": len(arms) * len(seeds),
+                **{
+                    name: round(sc[key], 4)
+                    for name, key in (
+                        ("top1", "top1"),
+                        ("top5", "top5"),
+                        ("top1_adjusted", "top1_adj"),
+                        ("top5_adjusted", "top5_adj"),
+                    )
+                },
+            }
+        )
+    return rows
+
+
 def summarise(
     corpus: Store,
     vocabulary: list[str],
@@ -934,8 +998,10 @@ def summarise(
             prior_hits[j] += per_fold[f, top].sum()
             prior_total[j] += per_fold[f, :n].sum()
 
+    train_counts = per_fold.sum(0)[None, :] - per_fold  # (folds, signs)
     runs_out: list[dict[str, Any]] = []
     detail: dict[str, Any] = {}
+    averaged: dict[str, Any] = {}
     for arm in arms:
         pretrained = bool(next(v["run"]["pretrained"] for k, v in loaded.items() if k[0] == arm))
         missing = [f"seed{s}-fold{f}" for s in seeds for f in folds if (arm, s, f) not in loaded]
@@ -1022,6 +1088,29 @@ def summarise(
                     "complete": complete and len(fold_ids[n]) == N_FOLDS,
                 }
             )
+        # The same models one at a time, with the class frequency divided out (mean over
+        # seeds), next to the plain numbers above; only for complete arms.
+        if complete:
+            for row in (r for r in runs_out if r["arm"] == arm):
+                seed_scores = [
+                    _balanced_scores(
+                        [
+                            (
+                                loaded[(arm, s, f)]["probs"],
+                                loaded[(arm, s, f)]["labels"],
+                                train_counts[f],
+                            )
+                            for f in folds
+                        ],
+                        row["vocabulary_size"],
+                    )
+                    for s in arm_seeds
+                ]
+                for k in (1, 5):
+                    row[f"top{k}_adjusted"] = round(
+                        float(np.mean([p[f"top{k}_adj"] for p in seed_scores])), 4
+                    )
+        averaged[arm] = _averaged_rows(loaded, [arm], arm_seeds, sizes, train_counts)
         by_tokens = []
         for lo, hi in TOKEN_BINS:
             m = (
@@ -1078,6 +1167,12 @@ def summarise(
             "vocabulary_selection": "candidates ranked by token count over all corpus signers, "
             "test folds included: the sign set is chosen by frequency, never by accuracy",
             "by_tokens_per_sign": "top-5 over the whole trained vocabulary, not restricted to N",
+            "top5_adjusted": "the same models with each sign's probability divided by its "
+            "share of the fold's training tokens (logit adjustment, tau 1, fixed in advance: "
+            "nothing is tuned on test folds), class-balanced, mean over seeds; complete arms only",
+            "averaged": "one prediction per token from the probabilities of all seeds of an "
+            "arm (all_arms: of every arm and seed) averaged, scored like top5 and "
+            "top5_adjusted; only when every averaged model has every fold",
             "tokens_per_sign": "corpus tokens of the sign outside the test fold, mean over "
             "folds (validation signers included)",
         },
@@ -1085,6 +1180,12 @@ def summarise(
         "corpus_store": _store_ref(corpus),
         "runs": runs_out,
         "arms": detail,
+        "averaged": {
+            **averaged,
+            "all_arms": _averaged_rows(loaded, arms, seeds, sizes, train_counts)
+            if len(arms) > 1
+            else None,
+        },
         "config": config or {},
         "code_version": __version__,
         "generated_at": utc_now(),

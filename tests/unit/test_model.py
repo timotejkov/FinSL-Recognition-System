@@ -1153,3 +1153,40 @@ def test_a_diverged_validation_score_never_wins(
         T.TrainConfig.from_dict({"lr_candidates": [0.001, 0.0010000001]})
     with pytest.raises(ConfigError, match="cross-validation"):
         T.pretrain(st, cfg, tmp_path / "pre")
+
+
+def test_summary_reports_seed_averaged_and_frequency_adjusted_scores(tmp_path: Path) -> None:
+    """Each fold tests four tokens of sign 0 and one of sign 1, so sign 0 has four times the
+    training tokens of sign 1 and the four unseen signs count as one token each. Seed 0
+    always ranks sign 0 first; seed 1 ranks the true sign first. Averaged, both signs are
+    right; divided by the training frequency, sign 1 wins every token."""
+    from finsl.model.store import Store
+    from finsl.model.train import _digest, summarise
+
+    vocab = [f"signbank:{i}" for i in range(6)]
+    labels = [0, 0, 0, 0, 1]
+    items = [{"label": vocab[c], "signer_id": f"s{f}", "fold": f} for f in range(5) for c in labels]
+    root = tmp_path / "store"
+    root.mkdir()
+    (root / "store.json").write_text("{}")
+    store = Store(root, {"items": len(items)}, items, np.zeros((0, F.N_POINTS, 2), np.float16))
+    fingerprint = {"vocabulary_sha256": _digest(vocab), "corpus_store_sha256": _sha(root)}
+    seed0 = [0.5, 0.4, 0.03, 0.03, 0.02, 0.02]
+    seed1 = {0: [0.6, 0.3, 0.04, 0.03, 0.02, 0.01], 1: [0.3, 0.6, 0.04, 0.03, 0.02, 0.01]}
+    y = np.array(labels)
+    for f in range(5):
+        idx = np.arange(5 * f, 5 * f + 5)
+        for seed in (0, 1):
+            probs = np.array([seed0 if seed == 0 else seed1[c] for c in labels], np.float32)
+            d = tmp_path / "cv" / "runs" / f"scratch-seed{seed}-fold{f}"
+            d.mkdir(parents=True)
+            run = {"arm": "scratch", "pretrained": False, "seed": seed, "fold": f}
+            (d / "run.json").write_text(json.dumps({**run, "fingerprint": fingerprint}))
+            np.savez(d / "probs.npz", probs=probs, labels=y, items=idx)
+    doc = summarise(store, vocab, tmp_path / "cv", seeds=[0, 1], min_size=6)
+    (row,) = doc["runs"]
+    assert row["top1"] == 0.75
+    assert row["top1_adjusted"] == 0.5
+    (avg,) = doc["averaged"]["scratch"]
+    assert avg["models"] == 2 and avg["top1"] == 1.0 and avg["top1_adjusted"] == 0.5
+    assert doc["averaged"]["all_arms"] is None
