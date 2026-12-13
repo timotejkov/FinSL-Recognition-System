@@ -83,12 +83,12 @@ def test_a_sign_is_cut_when_the_hands_are_back_at_rest() -> None:
 
 def test_a_hold_away_from_rest_does_not_end_the_sign() -> None:
     stream = _stream([0], sign_frames=20)
-    held = [stream[34]] * 20  # the hand stays where the sign ended for 0.67 s
+    held = [stream[34]] * 45  # the hand stays where the sign ended for 1.5 s
     stream = stream[:35] + held + stream[35:]
     stream = [(int(i * 1000 / CAMERA_FPS), p) for i, (_, p) in enumerate(stream)]
     found = _segments(Segmenter(aspect=1.0), stream)
     assert len(found) == 1
-    assert found[0].start_ms == stream[15][0] and found[0].end_ms >= stream[54][0]
+    assert found[0].start_ms == stream[15][0] and found[0].end_ms >= stream[79][0]
 
 
 def test_a_small_fast_movement_near_rest_is_a_sign() -> None:
@@ -114,24 +114,59 @@ def test_a_hand_coming_into_the_picture_starts_a_sign() -> None:
 def test_twitches_are_dropped_and_parked_hands_become_the_new_rest() -> None:
     seg = Segmenter(aspect=1.0)
     assert all(seg.feed(t, p) is None for t, p in _stream([0], sign_frames=8))
-    # Hands parked away from rest for 3 s, back to the old rest for 1.5 s, then a sign.
+    # Hands parked away from rest for 3 s, back to the old rest for 3 s, then a sign.
     seg = Segmenter(aspect=1.0)
     parked = _stream([0], sign_frames=1)[15][1]
-    stream = _stream([])[:15] + [(0, parked)] * 90 + _stream([], rest_frames=30) + _stream([1])
+    stream = _stream([])[:15] + [(0, parked)] * 90 + _stream([], rest_frames=90) + _stream([1])
     stream = [(i * 33, p) for i, (_, p) in enumerate(stream)]
     found = []
     for t, p in stream:
         s = seg.feed(t, p)
-        assert len(seg._frames) < 50  # frames of parked hands are not hoarded
+        assert len(seg._frames) < 100  # frames of parked hands are not hoarded
         if s is not None:
             found.append(s)
     # Parking and coming back are no signs; the sign after them is found.
-    assert len(found) == 1 and found[0].start_ms == stream[15 + 90 + 30 + 15][0]
+    assert len(found) == 1 and found[0].start_ms == stream[15 + 90 + 90 + 15][0]
 
 
-def test_long_continuous_movement_is_not_a_sign() -> None:
+def _long_movement() -> list[tuple[int, np.ndarray]]:
+    """Rest, 3 s of fast movement without a pause, rest."""
+    one = _stream([0])
+    stream = one[:15] + one[15:45] * 3 + one[45:]
+    return [(int(i * 1000 / CAMERA_FPS), p) for i, (_, p) in enumerate(stream)]
+
+
+def test_ignored_movements_say_why() -> None:
+    seg = Segmenter(aspect=1.0)
+    _segments(seg, _stream([0], sign_frames=8))
+    assert seg.ignored == "movement shorter than 0.5 s"
+    _segments(seg, _stream([1]))
+    assert seg.ignored == ""  # a real sign clears it
     seg = Segmenter(aspect=1.0, max_ms=2000)
-    assert _segments(seg, _stream([0], sign_frames=90)) == []
+    assert _segments(seg, _long_movement()) == []
+    assert seg.ignored == "movement longer than 2 s"
+    seg = Segmenter(aspect=1.0)
+    parked = _stream([0], sign_frames=1)[15][1]
+    stream = _stream([])[:15] + [(0, parked)] * 90
+    _segments(seg, [(i * 33, p) for i, (_, p) in enumerate(stream)])
+    assert seg.ignored.startswith("hands were still for 2 s")
+
+
+def test_framing_problems_are_named() -> None:
+    from finsl.demo import framing_problem
+
+    ok = _stream([0])[20][1]
+    assert framing_problem(ok) is None
+    pose = F.SLICES["pose"].start
+    gone = ok.copy()
+    gone[pose + F.L_SHOULDER] = np.nan
+    assert "nobody" in (framing_problem(gone) or "")
+    headless = ok.copy()
+    headless[pose, 1] = -0.1
+    assert "head" in (framing_problem(headless) or "")
+    close = ok.copy()  # shoulders twice as wide: the chest space ends below the picture
+    close[:, 0] = (close[:, 0] - 0.5) * 3.5 + 0.5
+    assert "too close" in (framing_problem(close) or "")
 
 
 def test_the_input_ending_closes_the_sign_in_progress() -> None:
