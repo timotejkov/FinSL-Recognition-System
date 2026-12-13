@@ -128,8 +128,8 @@ def test_spot_windows_are_cut_as_the_decoder_cuts_the_stream(
     assert {hi - lo for lo, hi in cuts} == {36, 48}
     assert all(lo >= 0 and hi <= 80 and lo <= 27 and hi >= 53 for lo, hi in cuts)
     assert T.stream_window((0, 20), 20, True, np.random.default_rng(1)) == (0, 20)
-    assert {T.stream_window((2, 22), 40, True, rng)[1] - T.stream_window((2, 22), 40, True, rng)[0]
-            for _ in range(50)} == {26, 36}  # fmt: skip
+    cuts = {T.stream_window((2, 22), 40, True, rng) for _ in range(100)}
+    assert {hi - lo for lo, hi in cuts} == {26, 36}  # 48 does not fit in the clip
     # A sign longer than the longest window: a window inside it.
     cuts = {T.stream_window((10, 80), 90, True, rng) for _ in range(300)}
     assert {hi - lo for lo, hi in cuts} == {48} and {lo for lo, _ in cuts} == set(range(10, 33))
