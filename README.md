@@ -1,80 +1,139 @@
 # FinSL Recognition System
 
-An open-source system for recognising Finnish Sign Language (FinSL, *suomalainen viittomakieli*) from an ordinary camera, built to be embedded in apps, public services and commercial products.
+Recognition of isolated Finnish Sign Language (FinSL, *suomalainen viittomakieli*) signs from an ordinary camera. Video is turned into body, hand and face landmarks with MediaPipe on the user's machine, and a small neural network classifies each sign from the landmarks into a vocabulary of [Suomen Signbank](https://signbank.csc.fi/) glosses.
 
-> **Status:** M1 (sign model). Data tooling, landmark cache, data audit and the feasibility checks are done; the isolated-sign model, ASL pretraining and signer-independent cross-validation are implemented and being evaluated. Requirements are in the [project wiki](https://github.com/timotejkov/FinSL-Recognition-System/wiki/PRD).
+The repository holds the recognition core only: data tooling, landmark extraction, model training and evaluation, and a camera demo. It is a Python package with a command-line tool, `finsl`. No data and no trained models are included.
 
-## Scope of version 1.0
+## Status
 
-- **Isolated signs:** one sign per segment, classified into a vocabulary of Suomen Signbank ID-glosses, with ranked results, confidence and "unknown". The vocabulary size is set by measured accuracy (at least 30 signs).
-- **Fingerspelled letters:** single letters of the FinSL manual alphabet, including Å, Ä and Ö.
-- **On the user's machine:** video is turned into body, hand and face landmarks locally; no video leaves the device.
-- **Deliverables:** Python package, ONNX model bundles with test vectors, and a demo application.
+Under development; nothing is released yet.
 
-Sign spotting and fingerspelled words are planned for v2.0; continuous recognition is a research track.
+| Part | State |
+| --- | --- |
+| Import of the corpus and dictionaries, landmark cache, data audit | Working |
+| Isolated-sign model: training, cross-validation by signer, optional ASL pretraining | Working, accepted at a 30-sign vocabulary |
+| Live camera demo | Working, not yet formally tested with signers |
+| Larger vocabulary, live test set with fluent signers | In progress |
+| Fingerspelled letters, exported model bundles | Not started |
+| Sign spotting and continuous signing | Not planned for the first version |
 
-## Install
+Requirements and milestones are in the [PRD](https://github.com/timotejkov/FinSL-Recognition-System/wiki/PRD) in the project wiki. Open work is in the [issue tracker](https://github.com/timotejkov/FinSL-Recognition-System/issues).
+
+## Results so far
+
+All figures are class-balanced top-5 accuracy (the mean over signs of how often the right sign is among the five best guesses).
+
+| Test | 30 signs | 209 signs |
+| --- | --- | --- |
+| Corpus tokens of signers not seen in training, single model | 0.91 | 0.77 |
+| Same, six models averaged | 0.95 | |
+| Signbank dictionary clips not used in training, trimmed to the signing span, six models averaged | 0.96 | 0.90 |
+| Suvi dictionary clips not used in training, six models averaged | 0.93 | 0.89 |
+
+The corpus figures come from 5-fold cross-validation with folds split by recording pair, three seeds, with and without pretraining ([#14](https://github.com/timotejkov/FinSL-Recognition-System/issues/14)). The dictionary figures come from an experiment whose trimming step is not in the package yet, and the 30-sign dictionary sets are small: 97 Signbank clips, and Suvi clips for only 15 of the 30 signs ([#61](https://github.com/timotejkov/FinSL-Recognition-System/issues/61)). Pretraining on American Sign Language data has shown no measurable effect at 30 signs. Accuracy on live signing has not been measured.
+
+## Requirements
+
+- Python 3.10, 3.11 or 3.12.
+- Linux, macOS or Windows. On Linux, OpenCV and MediaPipe need `libgl1`, `libegl1` and `libgles2`.
+- For training, PyTorch 2.4 or later. A GPU (CUDA or Apple MPS) is used when present.
+- The data, which you obtain yourself (see [Data](#data)).
+
+## Installation
 
 ```bash
-pip install -e ".[landmarks,compat,dev]"   # Python 3.10 to 3.12
-finsl landmarks fetch-model                # pinned MediaPipe Holistic Landmarker, SHA-256 checked
+git clone https://github.com/timotejkov/FinSL-Recognition-System.git
+cd FinSL-Recognition-System
+pip install -e ".[landmarks,train,demo]"
+finsl landmarks fetch-model    # MediaPipe Holistic Landmarker, checksum verified
 ```
 
-On Linux, OpenCV and MediaPipe need `libgl1`, `libegl1` and `libgles2`.
+The extras are `landmarks` (MediaPipe), `train` (PyTorch), `demo` (both, plus Pillow), `compat` (reading the pretraining files for `finsl check landmark-compat`) and `dev` (tests and linters).
 
-## Data workflow
+## Usage
 
-```bash
-finsl import signbank --source signbank_export.csv --out data            # FR-DAT-02
-finsl import cfinsl --eaf corpus/eaf --video corpus/video --out data      # FR-DAT-01
-finsl landmarks extract --manifest data/manifest.jsonl --cache data/cache # FR-DAT-05
-finsl audit --manifest data/manifest.jsonl --cache data/cache --out data/reports/audit.json
-
-finsl check data-audit         --audit data/reports/audit.json --out data/reports/data-audit.json
-finsl check landmark-quality   --audit data/reports/audit.json --out data/reports/landmark-quality.json
-finsl check hardware-benchmark --camera 0 --out data/reports/hardware-benchmark.json
-finsl check landmark-compat    --reference gislr_sample.parquet --out data/reports/landmark-compat.json
-```
-
-The hardware benchmark counts only when run on a machine of the minimum hardware class (PRD 7.2); the report records the machine so that this can be judged.
-
-## Sign model workflow
+From raw data to a model in front of the camera:
 
 ```bash
-pip install -e ".[train]"
-scripts/m1-transfer-experiment.sh data gislr.zip work   # stores, ASL pretraining, CV, transfer check
-```
+# 1. Import the dictionary (class list) and the corpus (training tokens) into a data root
+finsl import signbank --source signbank.csv --out data
+finsl import cfinsl --eaf corpus/eaf --video corpus/video --out data
 
-The script builds the feature stores (`finsl model store corpus|gislr`), pretrains on the Google Isolated Sign Language Recognition data (`finsl model pretrain`), runs 5-fold cross-validation by signer with and without pretraining (`finsl model cv`), summarises it (`finsl model summarise`) and runs `finsl check transfer`. The deciding metric is class-balanced top-5 accuracy; token-weighted accuracy and a most-frequent-signs baseline are reported beside it. Training settings are in `configs/m1-*.yaml`.
+# 2. Extract landmarks once per video, then audit the data
+finsl landmarks extract --manifest data/manifest.jsonl --cache cache
+finsl audit --manifest data/manifest.jsonl --cache cache --out data/reports/audit.json
 
-## Live demo
+# 3. Build the feature store and train one model on a 30-sign vocabulary
+finsl model store corpus --manifest data/manifest.jsonl --cache cache --out work/store-corpus
+finsl model fit --store work/store-corpus --audit data/reports/audit.json \
+  --vocabulary-size 30 --train-config configs/m1-cv.yaml --out work/model
 
-```bash
-pip install -e ".[demo]"
-finsl landmarks fetch-model
-finsl model fit --store work/store-corpus --audit data/reports/audit.json --vocabulary-size 30 \
-  --train-config configs/m1-cv.yaml --backbone work/pretrain/backbone.pt --out work/model
+# 4. Try it
 finsl demo --model work/model/model.pt
 ```
 
-`finsl model fit` trains one model on every fold and saves it with its sign list (`model.pt`, CC BY-NC-SA 4.0, never committed); cross-validation with the same settings is its accuracy estimate. `finsl demo` opens the camera, draws the landmarks the model sees and shows the recognised sign with its probability and the two runners-up. One sign is one excursion of the hands from where they rest: make the sign, then bring the hands back to where they were or out of the picture (a green dot shows while a sign is being followed). The sign is shown when the model is confident enough (`--min-confidence`, default 0.5); a status line at the bottom reports every attempt, shown or not, and `--log DIR` saves the landmarks and answer of each one. The model knows only its own vocabulary, so another sign can come out as the most similar one it knows. `--hand left` is for left-handed signers (the default takes the hand that moves more), and `--video FILE` runs on a video instead of the camera. `--guide KOIRA,VESI,... --videos DIR` is a guided test: the right half of the window names the sign to make and plays its Signbank reference video from `DIR`, and each answer is scored (`--rounds N` repeats the list). On macOS the terminal needs camera permission (System Settings > Privacy & Security > Camera). Quit with `q`.
+`finsl demo` opens the camera, draws the landmarks and shows the recognised sign with its probability. One sign is one movement of the hands away from where they rest and back. The model knows only its own vocabulary, so any other sign comes out as the most similar one it knows. `--video FILE` runs on a video instead of the camera, and `--guide GLOSS,GLOSS,... --videos DIR` runs a scored test against Signbank reference videos. Quit with `q`.
 
-Every other command prints a JSON report. Exit codes: `0` pass, `1` check failed, `2` usage or input format error, `3` required input missing (check blocked). Settings can be given in a YAML file with `--config`; see `src/finsl/config.py` for the keys and defaults.
+Other commands:
 
-## Data formats
+| Command | Purpose |
+| --- | --- |
+| `finsl model cv`, `finsl model summarise` | Cross-validation by signer and its summary; this is the accuracy estimate for a fitted model |
+| `finsl model store gislr`, `finsl model pretrain` | Optional pretraining on the Google Isolated Sign Language Recognition data |
+| `finsl model store dictionary` | Feature store of dictionary clips |
+| `finsl folds assign` | Reassign cross-validation folds, keeping signers recorded together in one fold |
+| `finsl check NAME` | Feasibility checks on the data, landmarks, hardware speed and cross-validation results |
+| `finsl schema [NAME]` | Print the JSON Schema of a manifest or report |
 
-Manifests, dictionary entries, audit and check reports have JSON Schemas in [`src/finsl/schemas/`](src/finsl/schemas); `finsl schema NAME` prints one.
+`scripts/m1-transfer-experiment.sh DATA_ROOT GISLR_ZIP WORK_DIR` runs the whole cross-validation experiment, with and without pretraining. Every command has `--help`. Apart from the demo, commands print a JSON report and exit with `0` (pass), `1` (check failed), `2` (usage or input error) or `3` (required input missing). Defaults can be overridden with `--config FILE.yaml`; the keys are in [`src/finsl/config.py`](src/finsl/config.py), and training settings are in [`configs/`](configs).
 
-## Data and licensing
+## Data
 
-- Code: [Apache License 2.0](LICENSE). Licences of all data sources and dependencies: [`licence-inventory.yaml`](licence-inventory.yaml).
-- Trained models: [CC BY-NC-SA 4.0](MODEL_LICENSE.md), the licence of the Finnish Sign Language data they are trained on (Corpus of Finnish Sign Language, Suomen Signbank). Models may be used and adapted for non-commercial purposes with attribution; adaptations are shared under the same licence.
-- Corpus video and landmarks derived from it are personal data. They stay outside the repository (`data/` is ignored) and are never redistributed.
+Nothing here is redistributed with the repository. Each source has its own terms, which you accept when you download it.
 
-## Contributing
+| Source | Used for | Where |
+| --- | --- | --- |
+| Corpus of Finnish Sign Language (CFinSL), narratives, parts 1 and 2 | Training and cross-validation tokens (ELAN annotations and video) | [Language Bank of Finland](https://www.kielipankki.fi/) |
+| Suomen Signbank | Class list (ID-glosses), citation clips | [signbank.csc.fi](https://signbank.csc.fi/) |
+| Suvi, the dictionary of the Finnish Association of the Deaf | Additional dictionary clips, so far only as a test set | [suvi.viittomat.net](https://suvi.viittomat.net/) |
+| Google Isolated Sign Language Recognition (ASL landmarks) | Optional pretraining | [Kaggle `asl-signs`](https://www.kaggle.com/competitions/asl-signs) |
 
-Changes go through pull requests with review, Conventional Commits titles and green CI (lint, type check, tests on Python 3.10 to 3.12 and on macOS and Windows, package build). Install the hooks with `pre-commit install --hook-type pre-commit --hook-type commit-msg`.
+- CFinSL video shows identifiable people and is personal data, as are the landmarks derived from it. The corpus terms include obligations for whoever processes it; read them before downloading.
+- Signbank has no public bulk export. `finsl import signbank` reads a CSV or JSON Lines file with one entry per sign; `finsl schema finsl.dictionary-entry/1` prints the format.
+- Licences of all sources and dependencies are listed in [`licence-inventory.yaml`](licence-inventory.yaml).
+
+## Repository layout
+
+```
+src/finsl/data/        importers for CFinSL and dictionary exports, manifest, folds
+src/finsl/landmarks/   MediaPipe backend and the landmark cache
+src/finsl/model/       features, feature stores, network, training and cross-validation
+src/finsl/demo.py      live camera demo
+src/finsl/phase0/      feasibility checks
+src/finsl/schemas/     JSON Schemas of manifests and reports
+configs/               training settings
+tests/unit/            unit tests
+tests/acceptance/      acceptance tests against the command-line tool
+```
+
+## Development
+
+```bash
+pip install -e ".[landmarks,compat,train,dev]"
+pip install pre-commit && pre-commit install --hook-type pre-commit --hook-type commit-msg
+pytest
+ruff check src tests && ruff format --check src tests && mypy
+```
+
+Changes go through pull requests that link an issue, use [Conventional Commits](https://www.conventionalcommits.org/) titles and pass CI (lint, type check, unit tests on Python 3.10 to 3.12 on Linux and on 3.12 on macOS and Windows, acceptance tests, package build).
+
+## Licence
+
+- Code: [Apache License 2.0](LICENSE).
+- Trained models: [CC BY-NC-SA 4.0](MODEL_LICENSE.md), the licence of the FinSL data they are trained on. Non-commercial use with attribution; adaptations under the same licence.
+
+To cite the software, see [`CITATION.cff`](CITATION.cff).
 
 ## Acknowledgements
 
-The overall approach builds on ideas from [ASL-Recognition-System](https://github.com/Muhib-Mehdi/ASL-Recognition-System) (MIT). FinSL resources come from the University of Jyväskylä and the Finnish Association of the Deaf.
+The approach builds on ideas from [ASL-Recognition-System](https://github.com/Muhib-Mehdi/ASL-Recognition-System) (MIT). The FinSL resources are the work of the University of Jyväskylä and the Finnish Association of the Deaf.
