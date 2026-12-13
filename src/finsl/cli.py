@@ -547,6 +547,8 @@ def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         tc = replace(tc, background_windows=False)
     if a.both_views:
         tc = replace(tc, both_views=True)
+    if a.dictionary_repeat is not None:
+        tc = replace(tc, dictionary_repeat=a.dictionary_repeat)
     if a.backbone is not None and not a.backbone.is_file():
         raise InputMissingError(f"backbone not found: {a.backbone}")
     audit = read_json(a.audit)
@@ -864,6 +866,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="train on every clip as made and mirrored, so that recognition needs no "
         "decision about the signer's dominant hand",
+    )
+    ft.add_argument(
+        "--dictionary-repeat",
+        type=int,
+        metavar="N",
+        help="show each dictionary clip N times an epoch (signs made one at a time are "
+        "few next to corpus tokens)",
     )
     ft.add_argument("--quiet", action="store_true")
     ft.set_defaults(func=cmd_model_fit)
