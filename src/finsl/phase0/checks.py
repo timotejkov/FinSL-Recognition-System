@@ -248,10 +248,9 @@ def check_hardware(
             inputs={"evidence": file_ref(evidence)},
             pending_on="benchmark run on a machine of the minimum hardware class (PRD 7.2)",
         )
-    within = spec.get("meets_minimum") is True
     metrics = {
-        "machine": {**spec, "within_reference_class": within},
-        "within_reference_class": within,
+        "machine": spec,
+        "meets_minimum": spec.get("meets_minimum") is True,
         "fps": bench.get("fps_sustained"),
         "latency_p95_ms": bench.get("frame_ms_p95"),
         **bench,

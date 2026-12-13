@@ -197,9 +197,9 @@ def check_machine_spec(ctx: dict) -> None:
     assert not missing, f"machine record lacks {missing}: {machine}"
 
 
-@then("the check records whether the machine is within the reference class")
+@then("the check records whether the machine meets the minimum hardware")
 def check_reference_class(ctx: dict) -> None:
-    assert isinstance(metric(report(ctx), "within_reference_class"), bool)
+    assert isinstance(metric(report(ctx), "meets_minimum"), bool)
 
 
 @then("the check records the sustained frame rate and the 95th percentile frame latency")
@@ -209,8 +209,8 @@ def check_perf(ctx: dict) -> None:
     assert float(metric(r, "latency_p95_ms", "p95_ms", "frame_latency_p95_ms")) > 0
 
 
-@then('the check status is not "pass" unless the machine is within the reference class')
+@then('the check status is not "pass" unless the machine meets the minimum hardware')
 def check_not_pass_outside_class(ctx: dict) -> None:
     r = report(ctx)
-    if not metric(r, "within_reference_class"):
-        assert r["status"] != "pass", "benchmark passed on a machine outside the reference class"
+    if not metric(r, "meets_minimum"):
+        assert r["status"] != "pass", "benchmark passed on a machine below the minimum hardware"

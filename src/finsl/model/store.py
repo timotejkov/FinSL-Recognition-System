@@ -191,8 +191,8 @@ def build_cache_store(
     """Featurise manifest rows with a Signbank ID from the landmark cache.
 
     ``kind`` "corpus" takes corpus tokens of the given categories, cut with ``context_ms``
-    of context; "dictionary" takes dictionary citation clips (training only, no fold), each
-    a whole video, so the context adds nothing to them.
+    of context; "dictionary" takes dictionary citation clips (training only, no fold), cut
+    at their own boundaries: give ``context_ms`` 0 for them.
     """
     from ..data.manifest import CORPUS_SOURCES, DICTIONARY_SOURCES
     from ..landmarks.cache import row_entry_path

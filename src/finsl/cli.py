@@ -352,7 +352,8 @@ def cmd_model_store_corpus(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         a.out,
         kind=a.store_kind,
         fps=float(m["fps"]),
-        context_ms=int(m["context_ms"]),
+        # Context is for boundary jitter on corpus tokens; citation clips are cut exactly.
+        context_ms=int(m["context_ms"]) if a.store_kind == "corpus" else 0,
         backend_meta=metas[0],
         manifest_sha256=sha256_file(a.manifest),
         progress=_progress(a),

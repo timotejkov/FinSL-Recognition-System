@@ -116,7 +116,7 @@ def test_hardware_needs_the_minimum() -> None:
     below = check_hardware({**SPEC, "meets_minimum": False}, bench, 20, 1000)
     assert below.status == "blocked"
     r = check_hardware(SPEC, bench, 20, 1000)
-    assert r.status == "pass" and r.metrics["machine"]["within_reference_class"] is True
+    assert r.status == "pass" and r.metrics["meets_minimum"] is True
     slow = {"fps_sustained": 12.0, "frame_ms_p95": 90.0}
     assert check_hardware(SPEC, slow, 20, 1000).status == "fail"
 
@@ -148,11 +148,11 @@ def test_hardware_benchmark_synthetic(tmp_path: Path) -> None:
         "os",
         "python",
         "backend_version",
-        "within_reference_class",
+        "meets_minimum",
     ):
         assert key in m["machine"]
     assert m["fps_sustained"] > 0 and m["frame_ms_p95"] is not None
-    if not m["machine"]["within_reference_class"]:
+    if not m["machine"]["meets_minimum"]:
         assert doc["status"] == "blocked" and rc == 3
 
 
