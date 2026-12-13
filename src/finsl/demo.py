@@ -492,6 +492,7 @@ class TagRecogniser:
     _t0: int = field(default=0, init=False, repr=False)
     _due: float | None = field(default=None, init=False, repr=False)  # next frame instant
     _held: np.ndarray | None = field(default=None, init=False, repr=False)
+    _newest: int = field(default=0, init=False, repr=False)  # time of the held frame
     _row: dict[str, Any] | None = field(default=None, init=False, repr=False)
     _left: list[list[tuple[str, float]]] | None = field(default=None, init=False, repr=False)
     hint = "make a sign"
@@ -530,14 +531,16 @@ class TagRecogniser:
             assert self._held is not None
             results.append(self._frame(self._held))
             self._due += 1000.0 / self.model.fps
-        self._held = points
+        self._held, self._newest = points, t_ms
         found = [r for r in results if r is not None]
         return found[-1] if found else None
 
     def end(self) -> list[tuple[str, float]] | None:
         """The input ended: a sign not yet reported; call again until None."""
         if self._left is None:
-            last = self._frame(self._held) if self._held is not None else None
+            # The newest camera frame is a frame of the stream only if its instant has come.
+            due = self._held is not None and self._due is not None and self._due <= self._newest
+            last = self._frame(self._held) if due and self._held is not None else None
             cuts = [self._classify(c) for c in self._cutter.end()]
             self._left = [r for r in (last, *cuts) if r is not None]
         return self._left.pop(0) if self._left else None
