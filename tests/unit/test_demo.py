@@ -1,0 +1,256 @@
+"""Live recognition without a camera: segmentation, the saved model and the overlay."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from finsl.demo import Recogniser, Segmenter, draw_result, frame_points, hands_raised
+from finsl.errors import ConfigError, DataFormatError
+from finsl.model import features as F
+
+from .test_model import _cv_store, _face, _signer_frames
+
+CAMERA_FPS = 30.0
+REST = {"right": (0.38, 0.78), "left": (0.62, 0.78)}
+
+
+def _lower(parts: dict[str, np.ndarray], side: str) -> None:
+    """Put one hand of the synthetic signer at the hip."""
+    wrist = {"right": 16, "left": 15}[side]
+    parts["pose"][:, wrist, :2] = REST[side]
+    parts[f"{side}_hand"][:, :, :2] = np.array(REST[side]) + np.linspace(0, 0.03, 21)[:, None]
+
+
+def _stream(
+    signs: list[int], left_dominant: bool = False, sign_frames: int = 30, rest_frames: int = 15
+) -> list[tuple[int, np.ndarray]]:
+    """A camera stream: rest, then each sign followed by rest, as (t_ms, frame points)."""
+    rng = np.random.default_rng(1)
+    chunks = []
+    for cls in [None, *signs]:
+        if cls is not None:
+            chunks.append(_signer_frames(sign_frames, cls, rng, left_dominant))
+        rest = _signer_frames(rest_frames, 0, rng)
+        _lower(rest, "right")
+        _lower(rest, "left")
+        chunks.append(rest)
+    out = []
+    for parts in chunks:
+        parts["face"] = _face(len(parts["pose"]), 1.0)
+        for i in range(len(parts["pose"])):
+            frame = {k: v[i] for k, v in parts.items()}
+            out.append((int(len(out) * 1000 / CAMERA_FPS), frame_points(frame, aspect=1.0)))
+    return out
+
+
+def test_frame_points_match_the_stored_features() -> None:
+    parts = _signer_frames(4, 1, np.random.default_rng(0))
+    parts["face"] = _face(4, 1.0)
+    raw = F.RawFrames(np.arange(4) * 40, parts["pose"], parts["face"], parts["left_hand"],
+                      parts["right_hand"])  # fmt: skip
+    stored = F.featurise(raw, fps=25.0, aspect=1.5)
+    assert stored is not None
+    live = np.stack([frame_points({k: v[i] for k, v in parts.items()}, 1.5) for i in range(4)])
+    np.testing.assert_array_equal(live, stored)
+
+
+def test_hands_count_as_raised_above_the_rest_line_only() -> None:
+    (_, signing), (_, resting) = _stream([0])[20], _stream([0])[5]
+    assert hands_raised(signing, 1.0) and not hands_raised(resting, 1.0)
+    # The synthetic hip is 1.9 shoulder widths below the shoulders.
+    assert hands_raised(resting, 2.0)
+    no_shoulder = signing.copy()
+    no_shoulder[F.SLICES["pose"].start + F.L_SHOULDER] = np.nan
+    assert not hands_raised(no_shoulder, 1.0)
+
+
+def test_a_sign_is_cut_when_the_hands_come_down() -> None:
+    seg, found = Segmenter(), []
+    stream = _stream([0, 1])
+    for t, p in stream:
+        s = seg.feed(t, p)
+        if s is not None:
+            found.append((s, t))
+    assert len(found) == 2
+    first, cut_at = found[0]
+    # Frames 15-44 hold the first sign; it is cut once the hands were down for gap_ms.
+    assert (first.start_ms, first.end_ms) == (stream[15][0], stream[44][0])
+    assert cut_at - first.end_ms >= seg.gap_ms
+    # Context on both sides, and nothing of the next sign.
+    assert first.start_ms - seg.context_ms <= first.t_ms[0] < first.start_ms
+    assert first.end_ms < first.t_ms[-1] <= first.end_ms + seg.context_ms
+    assert len(first.points) == len(first.t_ms)
+
+
+def test_a_short_drop_of_the_hands_does_not_split_a_sign() -> None:
+    stream = _stream([0])
+    for i in range(25, 30):  # 5 frames, 167 ms, under gap_ms
+        stream[i] = (stream[i][0], stream[5][1])
+    seg = Segmenter()
+    found = [s for t, p in stream if (s := seg.feed(t, p)) is not None]
+    assert len(found) == 1 and found[0].start_ms == stream[15][0]
+
+
+def test_twitches_and_hands_held_up_are_not_signs() -> None:
+    seg = Segmenter()
+    assert all(seg.feed(t, p) is None for t, p in _stream([0], sign_frames=4))
+    seg = Segmenter(max_ms=2000)
+    stream = _stream([0], sign_frames=90) + _stream([1])
+    stream = [(i * 33, p) for i, (_, p) in enumerate(stream)]
+    found = []
+    for t, p in stream:
+        s = seg.feed(t, p)
+        assert not (seg.signing and len(seg._frames) > 100)  # frames are not hoarded
+        if s is not None:
+            found.append(s)
+    # The 3 s of raised hands are dropped; the sign after them is still found.
+    assert len(found) == 1 and found[0].start_ms == stream[90 + 30 + 15][0]
+
+
+def test_the_input_ending_closes_the_sign_in_progress() -> None:
+    seg = Segmenter()
+    for t, p in _stream([2])[:40]:
+        assert seg.feed(t, p) is None
+    assert seg.signing
+    last = seg.end()
+    assert last is not None and last.end_ms == 39 * 1000 // 30
+    assert seg.end() is None and not seg.signing
+
+
+@pytest.fixture(scope="module")
+def model_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    from finsl.model.train import TrainConfig, fit
+
+    tmp = tmp_path_factory.mktemp("fit")
+    _, _, store = _cv_store(tmp)
+    cfg = TrainConfig.from_dict(
+        {
+            "epochs": 12,
+            "batch_size": 16,
+            "warmup_epochs": 1,
+            "net": {"dim": 32, "blocks": 1, "heads": 2, "max_len": 32},
+        }
+    )
+    vocab = ["signbank:100", "signbank:101", "signbank:102"]
+    report = fit(store, vocab, {"signbank:101": "TIETÄÄ"}, cfg, tmp / "model")
+    # Signer 4 signs left-handed, without an annotated hand: the motion rule mirrors them.
+    assert report["train_clips"] == 90 and report["signs"] == 3
+    with pytest.raises(ConfigError, match="one rate"):
+        fit(store, vocab, {}, TrainConfig(lr_candidates=(1e-3, 3e-4)), tmp / "no")
+    with pytest.raises(DataFormatError, match="no training clips"):
+        fit(store, [*vocab, "signbank:999"], {}, cfg, tmp / "no")
+    return tmp / "model" / "model.pt"
+
+
+def _recognised(rec: Recogniser, stream: list[tuple[int, np.ndarray]]) -> list[str]:
+    return [r[0][0] for t, p in stream if (r := rec.feed(t, p)) is not None]
+
+
+def test_saved_model_recognises_signs_in_a_camera_stream(model_path: Path) -> None:
+    from finsl.model.train import load_model
+
+    model = load_model(model_path)
+    # Glosses come from the audit; a sign without one shows its ID.
+    assert model.glosses == ["signbank:100", "TIETÄÄ", "signbank:102"]
+    assert model.min_window == 12 and model.fps == 25.0
+    np.testing.assert_allclose(np.exp(model.log_prior), [1 / 3] * 3)
+    rec = Recogniser(model, min_confidence=0.0)
+    assert _recognised(rec, _stream([1, 0, 2, 1])) == [
+        "TIETÄÄ",
+        "signbank:100",
+        "signbank:102",
+        "TIETÄÄ",
+    ]
+
+
+@pytest.mark.parametrize("hand", ["auto", "left"])
+def test_left_handed_signing_is_recognised(model_path: Path, hand: str) -> None:
+    from finsl.model.train import load_model
+
+    rec = Recogniser(load_model(model_path), hand=hand, min_confidence=0.0)
+    assert _recognised(rec, _stream([2, 0], left_dominant=True)) == [
+        "signbank:102",
+        "signbank:100",
+    ]
+
+
+def test_nothing_is_shown_below_the_confidence_or_without_hands(model_path: Path) -> None:
+    from finsl.model.train import load_model
+
+    model = load_model(model_path)
+    assert _recognised(Recogniser(model, min_confidence=1.0), _stream([1])) == []
+    # Arms raised but no hand detected (out of frame, or not a person signing).
+    stream = _stream([1])
+    for _, p in stream:
+        p[F.SLICES["right_hand"]] = p[F.SLICES["left_hand"]] = np.nan
+    assert _recognised(Recogniser(model, min_confidence=0.0), stream) == []
+    with pytest.raises(ConfigError):
+        Recogniser(model, hand="both")
+
+
+def test_prior_correction_divides_out_the_training_frequency(model_path: Path) -> None:
+    from finsl.model.train import load_model
+
+    model = load_model(model_path)
+    model.log_prior = np.log(np.array([0.8, 0.1, 0.1]))
+    stream = _stream([0])
+    clip = np.stack([p for _, p in stream])
+    plain = model.classify(clip, (15, 45), prior_correction=False)
+    adjusted = model.classify(clip, (15, 45))
+    assert plain is not None and adjusted is not None
+    want = plain / np.exp(model.log_prior)
+    np.testing.assert_allclose(adjusted, want / want.sum(), rtol=1e-6)
+    assert model.classify(np.full_like(clip, np.nan), (15, 45)) is None
+
+
+def test_other_files_are_not_loaded_as_models(tmp_path: Path, model_path: Path) -> None:
+    import torch
+
+    from finsl.errors import InputMissingError
+    from finsl.model.train import load_model
+
+    with pytest.raises(InputMissingError):
+        load_model(tmp_path / "none.pt")
+    torch.save({"schema": "finsl.backbone/1"}, tmp_path / "backbone.pt")
+    with pytest.raises(DataFormatError, match="finsl model fit"):
+        load_model(tmp_path / "backbone.pt")
+    doc = torch.load(model_path, weights_only=True)
+    doc["layout"] = {**doc["layout"], "version": 2}
+    torch.save(doc, tmp_path / "old.pt")
+    with pytest.raises(DataFormatError, match="layout"):
+        load_model(tmp_path / "old.pt")
+
+
+def test_result_overlay_draws_finnish_glosses() -> None:
+    frame = np.zeros((240, 320, 3), np.uint8)
+    out = draw_result(frame, [("TIETÄÄ", 0.91), ("ÄITI", 0.05), ("YÖ", 0.02)])
+    assert out.shape == frame.shape and out.dtype == np.uint8
+    assert out[:48].max() > 200 and not out[60:].any()  # text in the band at the top only
+    assert not frame.any()  # the camera frame itself is left alone
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["demo"],
+        ["demo", "--model", "m.pt", "--hand", "both"],
+        ["demo", "--model", "m.pt", "--min-confidence", "1.5"],
+        ["demo", "--model", "m.pt", "--camera", "0", "--video", "v.mp4"],
+        ["model", "fit", "--store", "s", "--audit", "a", "--out", "o", "--lr", "0"],
+    ],
+)
+def test_cli_refuses_bad_arguments(args: list[str]) -> None:
+    from finsl.cli import main
+
+    with pytest.raises(SystemExit) as e:
+        main(args)
+    assert e.value.code == 2
+
+
+def test_demo_cli_reports_a_missing_model(tmp_path: Path) -> None:
+    from finsl.cli import main
+
+    assert main(["demo", "--model", str(tmp_path / "model.pt")]) == 3

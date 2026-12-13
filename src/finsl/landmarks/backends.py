@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import os
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -112,9 +112,13 @@ class MediaPipeHolisticBackend:
         )
         return v.HolisticLandmarker.create_from_options(opts)
 
-    def process(self, frames: Iterable[tuple[int, np.ndarray]]) -> LandmarkSequence:
-        ts: list[int] = []
-        out: dict[str, list[np.ndarray]] = {k: [] for k in PARTS}
+    def stream(
+        self, frames: Iterable[tuple[int, np.ndarray]]
+    ) -> Iterator[tuple[int, dict[str, np.ndarray]]]:
+        """Landmarks of each frame as it arrives: (t_ms, arrays by part, NaN = missing).
+
+        Timestamps must increase. :meth:`process` is this, collected into a sequence.
+        """
         mp = self._mp
         # MediaPipe names hands from the signer's point of view; swap_hands exists in case a
         # backend version reports them from the camera's point of view instead.
@@ -125,11 +129,23 @@ class MediaPipeHolisticBackend:
             for t, rgb in frames:
                 image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
                 res = lm.detect_for_video(image, int(t))
-                ts.append(int(t))
-                out["pose"].append(_to_array(res.pose_landmarks, 33, 4))
-                out["face"].append(_to_array(res.face_landmarks, 478, 3))
-                out[lh].append(_to_array(res.left_hand_landmarks, 21, 3))
-                out[rh].append(_to_array(res.right_hand_landmarks, 21, 3))
+                yield (
+                    int(t),
+                    {
+                        "pose": _to_array(res.pose_landmarks, 33, 4),
+                        "face": _to_array(res.face_landmarks, 478, 3),
+                        lh: _to_array(res.left_hand_landmarks, 21, 3),
+                        rh: _to_array(res.right_hand_landmarks, 21, 3),
+                    },
+                )
+
+    def process(self, frames: Iterable[tuple[int, np.ndarray]]) -> LandmarkSequence:
+        ts: list[int] = []
+        out: dict[str, list[np.ndarray]] = {k: [] for k in PARTS}
+        for t, parts in self.stream(frames):
+            ts.append(t)
+            for k in PARTS:
+                out[k].append(parts[k])
         return _stack(ts, out)
 
 
