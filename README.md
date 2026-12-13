@@ -73,7 +73,7 @@ finsl model fit --store work/store-corpus --audit data/reports/audit.json \
 finsl demo --model work/model/model.pt
 ```
 
-`finsl demo` opens the camera, draws the landmarks and shows the recognised sign with its probability. One sign is one movement of the hands away from where they rest and back. The model knows only its own vocabulary, so any other sign comes out as the most similar one it knows. `--video FILE` runs on a video instead of the camera, and `--guide GLOSS,GLOSS,... --videos DIR` runs a scored test against Signbank reference videos. Quit with `q`. On macOS the terminal needs camera permission (System Settings > Privacy & Security > Camera).
+`finsl demo` opens the camera, draws the landmarks and shows the recognised sign with its probability. A model fitted with `--background 1` (and `--dictionary-store`, a store of dictionary clips) has a "no sign" answer and finds the signs in the stream itself: nothing has to mark where a sign starts or ends. Without it, one sign is one movement of the hands away from where they rest and back, and any sign outside the vocabulary comes out as the most similar one the model knows. `--log DIR` keeps the landmarks of the session, and `--replay DIR/stream-001.npz` reports its signs again without the camera. `--video FILE` runs on a video instead of the camera, and `--guide GLOSS,GLOSS,... --videos DIR` runs a scored test against Signbank reference videos. Quit with `q`. On macOS the terminal needs camera permission (System Settings > Privacy & Security > Camera).
 
 Other commands:
 

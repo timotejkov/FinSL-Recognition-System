@@ -82,6 +82,10 @@ class TrainConfig:
     # Learning rate of a loaded (pretrained) backbone as a share of the learning rate; the
     # new classifier always trains at the full rate.
     backbone_lr_scale: float = 1.0
+    # A final fit (``fit``) with a share above 0 trains one more class, "no sign", on this
+    # many examples per sign example (see background_examples), so that the model can be
+    # slid over a stream and say where a sign is (``spot``).
+    background: float = 0.0
     net: NetConfig = field(default_factory=NetConfig)
 
     def __post_init__(self) -> None:
@@ -92,6 +96,8 @@ class TrainConfig:
             raise ConfigError("lr_candidates has duplicates")
         if not self.backbone_lr_scale >= 0:
             raise ConfigError("backbone_lr_scale must be 0 or more")
+        if not self.background >= 0:
+            raise ConfigError("background must be 0 or more")
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> TrainConfig:
@@ -171,15 +177,61 @@ def live_view(
     return _fit_length(_window(clip, lo, hi, mirrored), max_len)
 
 
-def train_view(store: Store, i: int, cfg: TrainConfig, rng: np.random.Generator) -> np.ndarray:
-    """A randomly perturbed view of a clip: boundaries, speed, geometry, dropped points."""
+def rest_sides(span: tuple[int, int], length: int, min_window: int) -> list[tuple[int, int]]:
+    """The stretches of a dictionary clip before and after its sign that are long enough to
+    cut a window from: the signer at rest."""
+    sides = ((0, span[0]), (span[1], length))
+    return [(a, b) for a, b in sides if b - a >= min_window]
+
+
+def part_window(
+    span: tuple[int, int], length: int, min_window: int, rng: np.random.Generator
+) -> tuple[int, int] | None:
+    """A random window that holds a part of a clip's sign from one side of its middle: no
+    longer than half the span, reaching at most half out of it, and never across the
+    middle, where the sign may be whole without the movement to and from rest (as corpus
+    tokens are). None when the sign is too short for such a window."""
+    s0, s1 = span
+    if s1 - s0 < 2 * min_window:
+        return None
+    n = int(rng.integers(min_window, (s1 - s0) // 2 + 1))
+    middle = (s0 + s1) // 2
+    if rng.integers(2):
+        first, last = max(0, s0 - n // 2), middle - n
+    else:
+        first, last = middle, max(middle, min(length, s1 + n // 2) - n)
+    lo = int(rng.integers(first, last + 1))
+    return lo, lo + n
+
+
+def train_view(
+    store: Store, i: int, cfg: TrainConfig, rng: np.random.Generator, view: str = "sign"
+) -> np.ndarray:
+    """A randomly perturbed view of a clip: boundaries, speed, geometry, dropped points.
+    The views "rest" and "part" are not of the clip's sign but examples of no sign from a
+    dictionary clip: a window of the rest before or after the sign (:func:`rest_sides`), as
+    long as windows of signs are, and a window with only a part of the sign
+    (:func:`part_window`)."""
     clip = store.clip(i)
-    w0, w1 = token_window(store.items[i]["span"], len(clip), cfg.min_window)
-    # Start and end each move in or out by up to the jitter share of the token window, so
-    # the test window is the centre of what training sees.
-    j = int(math.floor(cfg.boundary_jitter * (w1 - w0)))
-    lo = int(rng.integers(max(0, w0 - j), w0 + j + 1))
-    hi = int(rng.integers(max(lo + 1, w1 - j), max(lo + 1, min(len(clip), w1 + j)) + 1))
+    span = store.items[i]["span"]
+    if view == "rest":
+        sides = rest_sides(span, len(clip), cfg.min_window)
+        r0, r1 = sides[int(rng.integers(len(sides)))]
+        n = int(rng.integers(cfg.min_window, min(r1 - r0, cfg.net.max_len) + 1))
+        lo = int(rng.integers(r0, r1 - n + 1))
+        hi = lo + n
+    elif view == "part":
+        cut = part_window(span, len(clip), cfg.min_window, rng)
+        if cut is None:
+            raise DataFormatError("sign too short to train on a part of it")
+        lo, hi = cut
+    else:
+        w0, w1 = token_window(span, len(clip), cfg.min_window)
+        # Start and end each move in or out by up to the jitter share of the token window,
+        # so the test window is the centre of what training sees.
+        j = int(math.floor(cfg.boundary_jitter * (w1 - w0)))
+        lo = int(rng.integers(max(0, w0 - j), w0 + j + 1))
+        hi = int(rng.integers(max(lo + 1, w1 - j), max(lo + 1, min(len(clip), w1 + j)) + 1))
     clip = _window(clip, lo, hi, F.mirror_for_hands(store.items[i].get("hands")))
     speed = rng.uniform(*cfg.speed)
     m = max(1, int(round(len(clip) / speed)))
@@ -219,6 +271,7 @@ class Example:
     store: Store
     index: int
     label: int
+    view: str = "sign"  # what of the clip is trained on (train_view)
 
 
 def _lr_at(step: int, total: int, warmup: int, base: float) -> float:
@@ -261,7 +314,7 @@ class _Batches(torch.utils.data.Dataset):
     """
 
     def __init__(
-        self, refs: list[tuple[str, int]], labels: np.ndarray, cfg: TrainConfig, seed: int
+        self, refs: list[tuple[str, int, str]], labels: np.ndarray, cfg: TrainConfig, seed: int
     ) -> None:
         self.refs, self.labels, self.cfg, self.seed = refs, labels, cfg, seed
         self.per_epoch = max(1, len(refs) // cfg.batch_size)
@@ -281,7 +334,8 @@ class _Batches(torch.utils.data.Dataset):
         rng = np.random.default_rng([self.seed, epoch, b, 1])
         idx = self.order(epoch)[b * self.cfg.batch_size : (b + 1) * self.cfg.batch_size]
         clips = [
-            train_view(_store_at(self.refs[i][0]), self.refs[i][1], self.cfg, rng) for i in idx
+            train_view(_store_at(root), item, self.cfg, rng, view)
+            for root, item, view in (self.refs[i] for i in idx)
         ]
         x, mask = collate(clips)
         return x, mask, torch.from_numpy(self.labels[idx]).long()
@@ -337,7 +391,7 @@ def train_model(
     refs = []
     for e in examples:
         _OPEN_STORES.setdefault(str(e.store.root), e.store)
-        refs.append((str(e.store.root), e.index))
+        refs.append((str(e.store.root), e.index, e.view))
     data = _Batches(refs, labels, cfg, seed)
     loader = torch.utils.data.DataLoader(
         data,
@@ -425,6 +479,8 @@ def pretrain(
     show that pretraining learned something that generalises across signers."""
     if cfg.lr_candidates:
         raise ConfigError("pretraining trains at lr; lr_candidates is for cross-validation")
+    if cfg.background:
+        raise ConfigError("background is for a final fit (`finsl model fit`)")
     labels = sorted({it["label"] for it in store.items})
     lab = {k: i for i, k in enumerate(labels)}
     signers = sorted({it["signer_id"] for it in store.items})
@@ -490,6 +546,67 @@ def load_backbone(path: Path, cfg: TrainConfig, store: Store) -> dict[str, torch
 # -------------------------------------------------------------------- deployable model
 
 MODEL_SCHEMA = "finsl.sign-model/1"
+# The same with one more network output after the signs: "no sign".
+BACKGROUND_MODEL_SCHEMA = "finsl.sign-model/2"
+
+
+def background_examples(
+    corpora: list[Store],
+    dictionary: Store | None,
+    lab: dict[str, int],
+    n: int,
+    cfg: TrainConfig,
+    rng: np.random.Generator,
+) -> tuple[list[Example], dict[str, int]]:
+    """``n`` examples of the "no sign" class (label ``len(lab)``) and how many of each kind.
+
+    With a dictionary store, a third are windows of the rest before and after the sign of
+    a dictionary clip and a third are windows that hold only a part of its sign (whether
+    the sign is in the vocabulary or not), both cut anew every epoch: sliding over a
+    stream, a model sees far more of these than of whole signs. The others are signs
+    outside the vocabulary: every such dictionary clip (they are few, and made from rest
+    like live signs), then corpus tokens drawn at random from ``corpora``, whatever their
+    category. Corpus tokens without a fold are left out, as they are from the signs.
+    Without a dictionary store, all are corpus tokens.
+    """
+    from ..data.manifest import DICTIONARY_SOURCES
+
+    label = len(lab)
+    windows: dict[str, list[Example]] = {"rest": [], "part": []}
+    cited: list[Example] = []
+    if dictionary is not None:
+        clips = [
+            (i, it)
+            for i, it in enumerate(dictionary.items)
+            if it.get("fold") is None and it.get("source") in DICTIONARY_SOURCES
+        ]
+        usable = {
+            "rest": [i for i, it in clips if rest_sides(it["span"], it["length"], cfg.min_window)],
+            "part": [i for i, it in clips if it["span"][1] - it["span"][0] >= 2 * cfg.min_window],
+        }
+        for view, of in usable.items():
+            if of:  # drawn with replacement: each use is another window
+                windows[view] = [
+                    Example(dictionary, int(i), label, view) for i in rng.choice(of, n // 3)
+                ]
+        cited = [Example(dictionary, i, label) for i, it in clips if it["label"] not in lab]
+    rest, part = windows["rest"], windows["part"]
+    left = n - len(rest) - len(part)
+    cited = [cited[i] for i in rng.permutation(len(cited))[:left]]
+    tokens = [
+        Example(store, i, label)
+        for store in corpora
+        for i, it in enumerate(store.items)
+        if it["label"] not in lab and it.get("fold") is not None
+    ]
+    tokens = [tokens[i] for i in rng.permutation(len(tokens))[: left - len(cited)]]
+    kinds = {
+        "rest_windows": len(rest),
+        "part_windows": len(part),
+        "other_dictionary_signs": len(cited),
+        "other_corpus_tokens": len(tokens),
+    }
+    return rest + part + cited + tokens, kinds
 
 
 def fit(
@@ -502,6 +619,7 @@ def fit(
     seed: int = 0,
     backbone: Path | None = None,
     dictionary: Store | None = None,
+    background_store: Store | None = None,
     log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Train one model on the corpus tokens of every fold (plus dictionary clips) and save
@@ -512,6 +630,10 @@ def fit(
     and keeps the last epoch; give the rate and epoch count that cross-validation chose.
     The file holds everything recognition needs: network settings, feature layout, frame
     rate, ``min_window``, the signs in output order and how often each was trained on.
+
+    With ``cfg.background`` above 0 the model gets one more output after the signs, "no
+    sign" (:func:`background_examples`); ``background_store`` is a second corpus store to draw
+    such examples from as well, such as the corpus tokens that are not lexical signs.
     """
     if corpus.meta.get("source_kind") != "corpus":
         raise DataFormatError(f"{corpus.root}: not a corpus store")
@@ -532,12 +654,34 @@ def fit(
     if (counts == 0).any():
         missing = [s for s, c in zip(vocabulary, counts, strict=True) if c == 0]
         raise DataFormatError(f"no training clips for signs {missing}")
+    kinds: dict[str, int] = {}
+    if background_store is not None and not cfg.background:
+        raise ConfigError("a background store needs the background setting above 0")
+    if cfg.background:
+        corpora = [corpus] if background_store is None else [corpus, background_store]
+        for store in corpora[1:]:
+            if (
+                store.meta.get("source_kind") != "corpus"
+                or store.meta["layout"] != (corpus.meta["layout"])
+            ):
+                raise DataFormatError(f"{store.root}: not a corpus store of the same layout")
+        negatives, kinds = background_examples(
+            corpora,
+            dictionary,
+            lab,
+            round(cfg.background * len(examples)),
+            cfg,
+            np.random.default_rng([seed, 2]),
+        )
+        if not negatives:
+            raise DataFormatError("no clips to train the background class on")
+        examples += negatives
     init = load_backbone(backbone, cfg, corpus) if backbone is not None else None
-    model, _, _ = train_model(examples, len(vocabulary), cfg, seed, init, log)
+    model, _, _ = train_model(examples, len(vocabulary) + bool(kinds), cfg, seed, init, log)
     out.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
-            "schema": MODEL_SCHEMA,
+            "schema": BACKGROUND_MODEL_SCHEMA if kinds else MODEL_SCHEMA,
             "net": cfg.net.to_dict(),
             "layout": corpus.meta["layout"],
             "fps": corpus.meta["fps"],
@@ -555,6 +699,10 @@ def fit(
         "signs": len(vocabulary),
         "train_clips": len(examples),
         "dictionary_clips": len(dict_ex),
+        "background_clips": kinds,
+        "background_store_sha256": sha256_file(background_store.root / "store.json")
+        if background_store is not None
+        else None,
         "pretrained": backbone is not None,
         "seed": seed,
         "config": cfg.to_dict(),
@@ -578,7 +726,25 @@ class SignModel:
     min_window: int
     signs: list[str]
     glosses: list[str]
-    log_prior: np.ndarray  # log share of each sign among the training clips
+    log_prior: np.ndarray  # log share of each sign among the training clips of signs
+    background: bool = False  # the network has a last output for "no sign"
+
+    def probabilities(self, views: list[np.ndarray], prior_correction: bool = True) -> np.ndarray:
+        """Probabilities of the signs, (views, signs), for prepared windows (see
+        :func:`live_view`). With a background model a row sums to less than 1: the rest is
+        the probability of no sign. ``prior_correction`` divides out how often each sign
+        was trained on (as ``top1_adjusted`` in the cross-validation summary), which suits
+        input where no sign is expected more than another; the weight of the signs as a
+        whole against "no sign" stays as trained."""
+        if not views:
+            return np.zeros((0, len(self.signs)))
+        x, mask = collate(views)
+        with torch.no_grad():
+            logits = self.net(x, mask).double().numpy()
+        if prior_correction:
+            logits[:, : len(self.signs)] -= self.log_prior + math.log(len(self.signs))
+        p = np.exp(logits - logits.max(axis=1, keepdims=True))
+        return np.asarray((p / p.sum(axis=1, keepdims=True))[:, : len(self.signs)])
 
     def classify(
         self,
@@ -587,33 +753,27 @@ class SignModel:
         mirrored: bool | None = None,
         prior_correction: bool = True,
     ) -> np.ndarray | None:
-        """Probabilities of the signs for one segment (see :func:`live_view`), or None when
-        it has no shoulder reference. ``prior_correction`` divides out how often each sign
-        was trained on (as ``top1_adjusted`` in the cross-validation summary), which suits
-        input where no sign is expected more than another."""
+        """Probabilities of the signs for one segment (see :func:`live_view` and
+        :meth:`probabilities`), or None when it has no shoulder reference."""
         view = live_view(clip, span, mirrored, self.net.cfg.max_len, self.min_window)
         if view is None:
             return None
-        x, mask = collate([view])
-        with torch.no_grad():
-            logits = self.net(x, mask)[0].double().numpy()
-        if prior_correction:
-            logits = logits - self.log_prior
-        p = np.exp(logits - logits.max())
-        return np.asarray(p / p.sum())
+        return self.probabilities([view], prior_correction)[0]
 
 
 def load_model(path: Path) -> SignModel:
     if not path.is_file():
         raise InputMissingError(f"model not found: {path}")
     doc = torch.load(path, map_location="cpu", weights_only=True)
-    if not isinstance(doc, dict) or doc.get("schema") != MODEL_SCHEMA:
+    schemas = (MODEL_SCHEMA, BACKGROUND_MODEL_SCHEMA)
+    if not isinstance(doc, dict) or doc.get("schema") not in schemas:
         raise DataFormatError(f"{path}: not a {MODEL_SCHEMA} file (made by `finsl model fit`)")
     from .store import LAYOUT
 
     if doc["layout"] != LAYOUT:
         raise DataFormatError(f"{path}: feature layout differs from this code version")
-    net = SignNet(len(doc["signs"]), NetConfig(**doc["net"]))
+    background = doc["schema"] == BACKGROUND_MODEL_SCHEMA
+    net = SignNet(len(doc["signs"]) + background, NetConfig(**doc["net"]))
     net.load_state_dict(doc["state"])
     net.eval()
     counts = np.asarray(doc["class_counts"], np.float64)
@@ -624,6 +784,7 @@ def load_model(path: Path) -> SignModel:
         signs=list(doc["signs"]),
         glosses=list(doc["glosses"]),
         log_prior=np.log(counts / counts.sum()),
+        background=background,
     )
 
 
@@ -673,6 +834,8 @@ def run_fingerprint(
         del learn["lr"]  # the candidates replace it
     if learn["backbone_lr_scale"] == 1.0 or backbone is None:
         del learn["backbone_lr_scale"]
+    if not learn["background"]:
+        del learn["background"]
     return {
         "vocabulary_sha256": _digest(vocabulary),
         "train_config_sha256": _digest(learn),
@@ -791,6 +954,9 @@ def cross_validate(
         raise DataFormatError(f"{corpus.root}: not a corpus store")
     if len(cfg.lr_candidates) > 1 and not cfg.val_groups:
         raise ConfigError("choosing among several lr_candidates needs val_groups")
+    if cfg.background:
+        # The summary scores sign against sign; a "no sign" class needs a test of its own.
+        raise ConfigError("background is for a final fit (`finsl model fit`)")
     cit_idx: list[int] = []
     cit_ref: dict[str, Any] | None = None
     if citation is not None:

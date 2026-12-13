@@ -496,6 +496,8 @@ def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         tc = replace(tc, lr=a.lr, lr_candidates=())
     if a.epochs is not None:
         tc = replace(tc, epochs=a.epochs)
+    if a.background is not None:
+        tc = replace(tc, background=a.background)
     if a.backbone is not None and not a.backbone.is_file():
         raise InputMissingError(f"backbone not found: {a.backbone}")
     audit = read_json(a.audit)
@@ -509,6 +511,7 @@ def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         seed=a.seed,
         backbone=a.backbone,
         dictionary=open_store(a.dictionary_store) if a.dictionary_store else None,
+        background_store=open_store(a.background_store) if a.background_store else None,
         log=_progress(a),
     )
     _emit(doc)
@@ -516,17 +519,23 @@ def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
 
 def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    from .demo import Guide, Recogniser, guide_items, run
+    from .demo import Guide, Recogniser, Spotter, guide_items, replay, run
     from .landmarks.backends import make_backend
     from .model.train import load_model
 
     model = load_model(a.model)
-    recogniser = Recogniser(
+    # A model with a "no sign" class finds the signs itself; another needs them cut.
+    recogniser = (Spotter if model.background else Recogniser)(
         model,
         hand=a.hand,
         min_confidence=a.min_confidence,
         prior_correction=not a.no_prior_correction,
     )
+    if a.replay is not None:
+        if a.guide is not None or a.log is not None:
+            raise ConfigError("--replay goes with neither --guide nor --log")
+        replay(recogniser, a.replay)
+        return EXIT_OK
     guide = None
     if a.guide is not None:
         if a.videos is None:
@@ -772,6 +781,17 @@ def build_parser() -> argparse.ArgumentParser:
     ft.add_argument("--seed", type=_non_negative_int, default=0)
     ft.add_argument("--backbone", type=Path, help="pretrained backbone.pt")
     ft.add_argument("--dictionary-store", type=Path, help="citation clips to train on as well")
+    ft.add_argument(
+        "--background",
+        type=float,
+        help='train a "no sign" class on this many examples per sign example (such as 1), '
+        "so that the demo finds the signs itself",
+    )
+    ft.add_argument(
+        "--background-store",
+        type=Path,
+        help="a second corpus store to take such examples from (tokens that are not signs)",
+    )
     ft.add_argument("--quiet", action="store_true")
     ft.set_defaults(func=cmd_model_fit)
 
@@ -782,6 +802,11 @@ def build_parser() -> argparse.ArgumentParser:
     src = dm.add_mutually_exclusive_group()
     src.add_argument("--camera", type=_non_negative_int, help="camera number (default 0)")
     src.add_argument("--video", type=Path, help="a video file instead of the camera")
+    src.add_argument(
+        "--replay",
+        type=Path,
+        help="a stream-NNN.npz saved with --log: report its signs again, without a window",
+    )
     dm.add_argument(
         "--hand",
         choices=("auto", "right", "left"),
