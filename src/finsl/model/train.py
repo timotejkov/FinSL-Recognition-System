@@ -728,6 +728,8 @@ class SignModel:
     glosses: list[str]
     log_prior: np.ndarray  # log share of each sign among the training clips of signs
     background: bool = False  # the network has a last output for "no sign"
+    # Further fits of the same model (other seeds); their probabilities are averaged.
+    more: tuple[SignNet, ...] = ()
 
     def probabilities(self, views: list[np.ndarray], prior_correction: bool = True) -> np.ndarray:
         """Probabilities of the signs, (views, signs), for prepared windows (see
@@ -739,12 +741,15 @@ class SignModel:
         if not views:
             return np.zeros((0, len(self.signs)))
         x, mask = collate(views)
-        with torch.no_grad():
-            logits = self.net(x, mask).double().numpy()
-        if prior_correction:
-            logits[:, : len(self.signs)] -= self.log_prior + math.log(len(self.signs))
-        p = np.exp(logits - logits.max(axis=1, keepdims=True))
-        return np.asarray((p / p.sum(axis=1, keepdims=True))[:, : len(self.signs)])
+        total = np.zeros((len(views), len(self.signs)))
+        for net in (self.net, *self.more):
+            with torch.no_grad():
+                logits = net(x, mask).double().numpy()
+            if prior_correction:
+                logits[:, : len(self.signs)] -= self.log_prior + math.log(len(self.signs))
+            p = np.exp(logits - logits.max(axis=1, keepdims=True))
+            total += (p / p.sum(axis=1, keepdims=True))[:, : len(self.signs)]
+        return np.asarray(total / (1 + len(self.more)))
 
     def classify(
         self,
@@ -786,6 +791,20 @@ def load_model(path: Path) -> SignModel:
         log_prior=np.log(counts / counts.sum()),
         background=background,
     )
+
+
+def load_models(paths: list[Path]) -> SignModel:
+    """Several fits of one model (the same settings and data, other seeds) as one model
+    whose probabilities are their average, which is steadier than any one of them."""
+    first, *others = [load_model(p) for p in paths]
+    for path, m in zip(paths[1:], others, strict=True):
+        same = (
+            (m.signs, m.fps, m.min_window, m.background, m.net.cfg)
+            == (first.signs, first.fps, first.min_window, first.background, first.net.cfg)
+        ) and np.allclose(m.log_prior, first.log_prior)
+        if not same:
+            raise ConfigError(f"{path}: not another fit of the model in {paths[0]}")
+    return replace(first, more=tuple(m.net for m in others))
 
 
 # ------------------------------------------------------------------ cross-validation
