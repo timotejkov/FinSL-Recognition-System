@@ -8,8 +8,8 @@
 
 ## Checklist
 
-- [ ] Tests added or changed with the behaviour; no acceptance scenario weakened or skipped
-- [ ] JSON Schema contracts updated, with a new schema version for breaking changes
+- [ ] Tests added or changed with the behaviour
+- [ ] JSON Schemas updated, with a new schema version for breaking changes
 - [ ] No corpus data, personal data, model weights or secrets in the diff
 - [ ] New dependencies and data sources added to the licence inventory
 - [ ] `ruff check`, `ruff format --check`, `mypy` and `pytest` pass locally

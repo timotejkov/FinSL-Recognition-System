@@ -12,6 +12,6 @@ ROOT = Path(__file__).resolve().parents[2] / "configs"
 
 
 def test_pretrain_and_cv_configs_share_the_network() -> None:
-    pre = load_train_config(ROOT / "m1-pretrain.yaml")
-    cv = load_train_config(ROOT / "m1-cv.yaml")
+    pre = load_train_config(ROOT / "pretrain.yaml")
+    cv = load_train_config(ROOT / "cv.yaml")
     assert pre.net == cv.net
