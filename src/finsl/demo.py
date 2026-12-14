@@ -515,6 +515,7 @@ class TagRecogniser:
     min_hand_share: float = 0.5
     top: int = 3
     context: int = 5  # frames kept around a cut, as around corpus tokens in a store
+    single: bool = False  # signs come one at a time with a pause between (Tagger.cutting)
     last_segment: Segment | None = field(default=None, init=False, repr=False)
     _tags: TagStream = field(init=False, repr=False)
     _cutter: Cutter = field(init=False, repr=False)
@@ -539,7 +540,8 @@ class TagRecogniser:
             raise ConfigError(f"hand must be one of {HANDS}, not {self.hand!r}")
         if self.tagger.fps != self.model.fps:
             raise ConfigError("the tagger and the model were trained at different frame rates")
-        self._tags, self._cutter = TagStream(self.tagger), Cutter(self.tagger.begin)
+        begin, pause = self.tagger.cutting(self.single)
+        self._tags, self._cutter = TagStream(self.tagger), Cutter(begin, pause=pause)
 
     @property
     def signing(self) -> bool:

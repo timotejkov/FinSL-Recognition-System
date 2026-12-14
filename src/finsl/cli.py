@@ -541,7 +541,7 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     if a.tagger is not None:
         from .model.tagger import load_tagger
 
-        recogniser = TagRecogniser(model, load_tagger(a.tagger), **settings)
+        recogniser = TagRecogniser(model, load_tagger(a.tagger), single=a.single_signs, **settings)
     else:
         # A model with a "no sign" class finds the signs itself; another needs them cut.
         recogniser = (Spotter if model.background else Recogniser)(model, **settings)
@@ -851,6 +851,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="tagger.pt from `finsl model tagger`: it marks where the signs are in the "
         "stream and the model names each one",
+    )
+    dm.add_argument(
+        "--single-signs",
+        action="store_true",
+        help="with --tagger: the signs come one at a time with a pause between them, so "
+        "a sign is never split and ends after 0.6 s without signing",
     )
     src = dm.add_mutually_exclusive_group()
     src.add_argument("--camera", type=_non_negative_int, help="camera number (default 0)")

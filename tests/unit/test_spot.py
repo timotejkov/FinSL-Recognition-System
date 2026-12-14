@@ -554,7 +554,9 @@ def test_a_sign_cut_in_two_is_reported_once() -> None:
     from finsl.model.spot import spot_segments
 
     class Cuts:
-        def segments(self, clip: np.ndarray, begin: float | None) -> list[tuple[int, int]]:
+        def segments(
+            self, clip: np.ndarray, begin: float | None, single: bool = False
+        ) -> list[tuple[int, int]]:
             # 0 and 1 touch, 2 follows a gap, 3 touches 2 but is another sign.
             return [(0, 10), (10, 20), (25, 35), (35, 45), (45, 55), (55, 65), (65, 75)]
 

@@ -85,6 +85,12 @@ def test_decode_cuts_at_no_sign_and_at_begin_peaks() -> None:
     assert G.decode(probs("BIBIII"), 0.5) == [(0, 6)]  # a begin too soon after the start
     assert G.decode(probs("OBIIIBIIIO"), begin=0.95) == [(1, 9)]
     assert G.decode(np.zeros((0, 3)), 0.5) == []
+    # Signs made one at a time: a short stretch of no sign does not end the sign, the
+    # pause does, and a begin peak does not split it.
+    assert G.decode(probs("OIIIOIIIOOOIIIO"), 0.5, pause=3) == [(1, 8), (11, 14)]
+    assert G.decode(probs("OIIIOIIIOOOIIIO"), 0.5, pause=1) == [(1, 4), (5, 8), (11, 14)]
+    assert G.decode(probs("OBIIIBIIIOOO"), np.inf, pause=3) == [(1, 9)]
+    assert G.decode(probs("OIIIO"), 0.5, pause=3) == [(1, 4)]  # the stream ends in the pause
 
 
 def test_match_pairs_each_sign_once_by_overlap() -> None:
@@ -168,6 +174,16 @@ def test_cut_signs_are_named_by_the_classifier(streams: Store, tmp_path: Path) -
     assert [r[0][0] for r in results] == [model.glosses[d.sign] for d in found]
     assert followed and live.confident(results[0]) and len(rows) > len(clip) - 12
     assert len(rows[0]["tags"]) == 3 and abs(sum(rows[0]["tags"]) - 1) < 0.01
+    # Signs made one at a time are cut with a pause, on the camera as in a recording.
+    alone = TagRecogniser(model, tagger, min_confidence=0.0, single=True)
+    said = [r for k, p in enumerate(clip) if (r := alone.feed(k * 40, p)) is not None]
+    while (r := alone.end()) is not None:
+        said.append(r)
+    whole = spot_segments(tagger, model, clip, threshold=0.0, single=True)
+    assert [r[0][0] for r in said] == [model.glosses[d.sign] for d in whole]
+    assert 0 < len(whole) <= len(found)
+    with pytest.raises(ConfigError, match="begin does not apply"):
+        tagger.segments(clip, begin=0.5, single=True)
     # A camera at another frame rate is brought to the tagger's: about the same signs.
     fast = TagRecogniser(model, tagger, min_confidence=0.0)
     stream = [(round(k * 1000 / 30), clip[int(k * 25 / 30)]) for k in range(len(clip) * 30 // 25)]
@@ -251,11 +267,12 @@ def test_a_stream_is_tagged_and_cut_frame_by_frame_as_a_clip_is() -> None:
         n = int(r.integers(0, 60))
         probs = r.dirichlet([0.4, 1.0, 0.8], n)
         probs[r.random(n) < 0.5] = [0.05, 0.9, 0.05]
-        for begin, min_frames in ((0.5, 3), (0.3, 1)):
-            cutter = Cutter(begin, min_frames)
+        for begin, min_frames, pause in ((0.5, 3, 1), (0.3, 1, 1), (0.5, 3, 4), (np.inf, 3, 15)):
+            cutter = Cutter(begin, min_frames, pause)
             cuts = [cutter.step(p) for p in probs]
             given = [c for c in cuts if c is not None]
-            # A sign is given with the frame after its end, not later.
-            assert all(c[1] == t - 1 for t, c in enumerate(cuts) if c is not None)
-            assert given + cutter.end() == decode(probs, begin, min_frames), (seed, begin)
+            # A sign is given with the frame after its end, or after the pause that ends
+            # it, not later.
+            assert all(t - 1 - c[1] in (0, pause - 1) for t, c in enumerate(cuts) if c is not None)
+            assert given + cutter.end() == decode(probs, begin, min_frames, pause), (seed, begin)
             assert not cutter.signing and cutter.end() == []

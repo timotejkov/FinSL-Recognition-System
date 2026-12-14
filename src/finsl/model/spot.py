@@ -186,15 +186,16 @@ def spot_segments(
     mirrored: bool | None = False,
     prior_correction: bool = True,
     min_hand_share: float = 0.5,
+    single: bool = False,
 ) -> list[Detection]:
     """The signs found in ``clip`` (stored features at the model frame rate) by cutting it
     with a tagger and naming each cut with the classifier, as it names a test clip. A cut
     whose best sign stays under ``threshold`` is not reported (with a background model,
     that includes what it takes for no sign), nor one with a detected hand in less than
     ``min_hand_share`` of its frames. The same sign in two cuts that touch is reported
-    once."""
+    once. ``single`` cuts as for signs made one at a time (:meth:`Tagger.cutting`)."""
     found: list[Detection] = []
-    for s0, s1 in tagger.segments(clip, begin):
+    for s0, s1 in tagger.segments(clip, begin, single=single):
         if np.isfinite(clip[s0:s1][:, _WRISTS, 0]).any(axis=1).mean() < min_hand_share:
             continue
         probs = model.classify(clip, (s0, s1), mirrored, prior_correction)

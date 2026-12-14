@@ -202,7 +202,7 @@ finsl model tagger --streams work/store-streams --out work/tagger
 finsl demo --model work/model/model.pt --tagger work/tagger/tagger.pt
 ```
 
-The first command stores whole recordings with the positions of their tokens, which is what the tagger learns from. This path is under development and makes more mistakes than signing one sign at a time.
+The first command stores whole recordings with the positions of their tokens, which is what the tagger learns from. This path is under development and makes more mistakes than signing one sign at a time. When you do sign one sign at a time with a pause in between, add `--single-signs`: a sign is then never split and ends after 0.6 s without signing.
 
 ### Other commands
 

@@ -456,7 +456,7 @@ def test_the_tagger_recogniser_reports_a_sign_cut_in_two_once() -> None:
         return probs
 
     model = SimpleNamespace(fps=25.0, glosses=["A", "B", "C"], classify=classify)
-    tagger = SimpleNamespace(fps=25.0, begin=0.2, reference_frames=75)
+    tagger = SimpleNamespace(fps=25.0, reference_frames=75, cutting=lambda single: (0.2, 1))
     live = TagRecogniser(model, tagger, context=0)  # type: ignore[arg-type]
     live._clip = deque(np.full((99, 2), float(k), np.float32) for k in range(70))
 
