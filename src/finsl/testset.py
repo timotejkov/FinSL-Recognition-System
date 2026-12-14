@@ -352,9 +352,10 @@ def rescore(
 
     The events hold the five best signs of a cut. Returned beside them is the whole answer
     to every cut, by the ms at which it began: the probability of every one of ``signs``,
-    None without hands (for :func:`heard`). ``probs_out`` is a file for the same: per cut its ``first_ms`` and ``last_ms`` and the probability of every one of
-    ``signs`` (a row of NaN for a cut without hands; what a row lacks to 1 is the model's
-    "other sign" class), from which an answer within a part of the vocabulary can be
+    None without hands (for :func:`heard`). ``probs_out`` is a file for the same: per cut
+    its ``first_ms`` and ``last_ms`` and the probability of every one of ``signs`` (a row
+    of NaN for a cut without hands; what a row lacks to 1 is the model's "other sign"
+    class), from which an answer within a part of the vocabulary can be
     worked out."""
     events = [e for e in read_events(folder) if e["event"] != "cut"]
     if not (folder / "stream.npz").is_file():

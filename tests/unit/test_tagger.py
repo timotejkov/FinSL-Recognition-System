@@ -261,6 +261,18 @@ def test_cut_signs_are_named_by_the_classifier(
     assert session["heard"]["last"] == {
         "signed": 1, "answered": 1, "right": right, "outside": 0, "outside_answered": 0,
     }  # fmt: skip
+    # Two sessions in one call are each cut from their own beginning: the same landmarks
+    # give the same rows a second time, and the counts add up.
+    import shutil
+
+    shutil.copytree(folder, folder.with_name("S01-002"))
+    both = ["--single-signs", "--rescore", str(folder), str(folder.with_name("S01-002"))]
+    assert main(["demo", *files, *both, *listening]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    one, two = doc["sessions"]
+    assert (one["signer"], two["session"]) == ("S01", "S01-002")
+    assert one["attempts"] == two["attempts"] == [row]
+    assert doc["pooled"]["last"]["signed"] == 2
     with np.load(tmp_path / "p" / "S01-001.npz") as kept:
         assert kept["probs"].shape == (len(whole), len(model.signs))
         assert kept["signs"].tolist() == model.signs

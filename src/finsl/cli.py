@@ -577,7 +577,8 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
             if not header.is_file():
                 raise InputMissingError(f"no test recording at {folder}")
             # The signer's hand is a fact of the session, not a setting to measure with.
-            hand = json.loads(header.read_text(encoding="utf-8"))["hand"]
+            session = json.loads(header.read_text(encoding="utf-8"))
+            hand = session["hand"]
             # A recogniser of its own for every session: it keeps what it has seen.
             again = {**settings, "hand": hand, "single": True, "top": 5}
             fresh = TagRecogniser(model, recogniser.tagger, **again)
@@ -587,7 +588,12 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 kept = a.probs / f"{folder.name}.npz"
             events, probs = rescore(folder, fresh, model.signs, model.glosses, kept)
             rows = attempts(events)
-            doc = {"session": folder.name, "hand": hand, "summary": summary(rows)}
+            doc = {
+                "session": folder.name,
+                "signer": session.get("signer"),
+                "hand": hand,
+                "summary": summary(rows),
+            }
             if allowed is not None:
                 doc["heard"] = heard(rows, probs, model.signs, allowed, a.min_confidence, a.strict)
                 counts.append(doc["heard"])
