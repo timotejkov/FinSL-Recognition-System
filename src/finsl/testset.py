@@ -337,6 +337,21 @@ def heard(
     return out
 
 
+def round_size(session: dict[str, Any], rows: list[dict[str, Any]]) -> int | None:
+    """The number of prompts in one round of a session, from its ``session.json``: the
+    ``programme`` there lists every sign once, and the session went through it ``rounds``
+    times. None when the header has no programme; refused when the session holds more
+    prompts than that makes, because the rounds could then not be told apart."""
+    programme = session.get("programme")
+    if not programme:
+        return None
+    signs = [row[0] for row in programme]
+    prompts = max((r["n"] for r in rows), default=0)
+    if len(set(signs)) != len(signs) or prompts > len(signs) * int(session.get("rounds", 1)):
+        raise DataFormatError("session.json: the programme does not list each sign once a round")
+    return len(signs)
+
+
 def pooled(counts: list[dict[str, Any]]) -> dict[str, Any]:
     """The counts of several sessions (:func:`heard`) added up, and round by round where
     the sessions give rounds: the first rounds of all together, the second, and so on (a

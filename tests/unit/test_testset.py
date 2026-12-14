@@ -273,3 +273,36 @@ def test_a_session_is_counted_for_a_caller_that_listens_for_some_signs() -> None
     both = S.pooled([by_round, short])
     assert len(short["rounds"]) == 1 and [r["last"]["signed"] for r in both["rounds"]] == [4, 2]
     assert both["last"]["signed"] == 6 and "rounds" not in twice
+
+
+def test_rounds_are_told_from_the_session_as_it_is_recorded(tmp_path: Path) -> None:
+    # A session as the demo writes it: the programme once in the header, its signs shown
+    # in three rounds of their own order, prompts counted from 1.
+    signs = ["s:1", "s:2", "s:3", "s:4"]
+    programme = [[s, f"G{k}", f"{k}.mp4"] for k, s in enumerate(signs)]
+    record = S.Recording(tmp_path, "S01", {"programme": programme, "rounds": 3})
+    folder = record.start()
+    shown = S.shuffled(programme, 3, S.programme_seed("S01", record.number()))
+    probs: dict[int, np.ndarray | None] = {}
+    for k, (sign, gloss, video) in enumerate(shown):
+        record.prompt(k + 1, sign, gloss, video, k * 1000)
+        row = np.eye(4)[signs.index(sign)] * 0.9
+        assert record.cut(k * 1000 + 100, k * 1000 + 500, S.best_signs(row, signs, signs))
+        probs[k * 1000 + 100] = row
+    record.finished(12000)
+    session = json.loads((folder / "session.json").read_text(encoding="utf-8"))
+    rows = S.attempts(S.read_events(folder))
+    size = S.round_size(session, rows)
+    assert size == 4
+    got = S.heard(rows, probs, signs, [0, 1, 2], 0.3, round_size=size)
+    # Every round holds every sign once: three listened for and one outside, each time.
+    assert [
+        (r["last"]["signed"], r["last"]["right"], r["last"]["outside"]) for r in got["rounds"]
+    ] == [(3, 3, 1)] * 3
+    assert sorted(r["sign"] for r in rows[4:8]) == signs
+    # A header that does not fit the prompts cannot tell the rounds apart.
+    with pytest.raises(DataFormatError, match="once a round"):
+        S.round_size({**session, "rounds": 2}, rows)
+    with pytest.raises(DataFormatError, match="once a round"):
+        S.round_size({"programme": shown, "rounds": 1}, rows)
+    assert S.round_size({}, rows) is None
