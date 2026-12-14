@@ -193,7 +193,7 @@ A window opens with the camera picture and the landmarks drawn over it. Stand so
   1. The person reads on the screen what is stored and agrees with space. The text is not that of a test recording: these samples are training data.
   2. The 29 letters appear one at a time, three times through, each time in another order.
   3. The person makes the letter and space is pressed when it is made. A second person at the keyboard makes this easier.
-  4. The person lowers the hand before the next letter, so that no sample begins with the letter before still held.
+  4. The person lowers the hand, and only then does the next letter appear, so that no sample begins with the letter before still held. A hand that is not seen to go down gets the next letter after four seconds, and the recording says so for that sample.
   5. `u` brings the letter before back to be made again, `k` passes a letter the person cannot make.
 
 ### Using it from your own program
