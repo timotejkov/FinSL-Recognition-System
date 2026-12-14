@@ -87,7 +87,7 @@ The code is in [`src/finsl/model/segment.py`](src/finsl/model/segment.py), [`spo
 
 ## Results so far
 
-Single signs from dictionary videos that the model was not trained on: the 105 checked Suvi videos, which are never used in training and show other signers, and Signbank videos held out of the fit that is tested on them (other videos of the same Signbank signers stay in training). Each video is played whole through the frame tagger in its mode for signs made one at a time (`finsl demo --tagger T --single-signs`), the first cut is the answer, and one classifier fit with 209 signs and an "other sign" class names it, with its answers restricted to the first N signs. With a confidence cut-off of 0.3:
+Single signs from dictionary videos that the model was not trained on: the 105 checked Suvi videos, which are never used in training and show other signers, and Signbank videos held out of the fit that is tested on them (other videos of the same Signbank signers stay in training). Each video is played whole through the frame tagger in its mode for signs made one at a time (`finsl demo --tagger T --single-signs`), the first cut is the answer, and a single classifier fit per held-out part, with 209 signs and an "other sign" class names it, with its answers restricted to the first N signs. With a confidence cut-off of 0.3:
 
 | Vocabulary | Videos | First answer right, no cut-off | Signs answered | Answers right |
 | --- | --- | --- | --- | --- |
