@@ -1,5 +1,4 @@
-# Licences of data sources and dependencies (NFR-LIC-05). Update with every new source or
-# dependency; CI does not check this file automatically yet.
+# Licences of the data sources and dependencies. Update with every new source or dependency.
 code:
   licence: Apache-2.0
 data_sources:
@@ -15,10 +14,10 @@ data_sources:
     owner: University of Jyväskylä, Finnish Association of the Deaf
     licence: CC-BY-NC-SA-4.0
     use: class IDs, equivalents, citation clips
-  - name: Suvi
+  - name: Suvi (archived 1998 edition, Arkisto-Suvi)
     owner: Finnish Association of the Deaf
-    licence: none stated; permission required
-    use: only with written permission
+    licence: CC-BY-NC-SA-4.0
+    use: citation clips, for testing
   - name: S-pot
     owner: Finnish Association of the Deaf / Aalto University
     licence: research use on request
@@ -27,6 +26,10 @@ data_sources:
     owner: Georgia Institute of Technology, Rochester Institute of Technology, Google
     licence: CC-BY-4.0
     use: pretraining the isolated-sign model (landmark files)
+  - name: GESRes (Gesture Exploration and Synthesis Resource), the videos it licenses for reuse
+    owner: Hensel, Cheng and Marsella; hosted on OSF (doi:10.17605/OSF.IO/9ZKFM)
+    licence: CC-BY-NC-SA-4.0
+    use: footage of people who are not signing, for false-alarm tests
 trained_models:
   licence: CC-BY-NC-SA-4.0
   terms: MODEL_LICENSE.md

@@ -1,4 +1,4 @@
-"""The shipped M1 training configurations parse and share one network definition."""
+"""The shipped training configurations parse and share one network definition."""
 
 from pathlib import Path
 

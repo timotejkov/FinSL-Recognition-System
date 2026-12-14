@@ -44,16 +44,15 @@ jobs:
             PR NUMBER: ${{ github.event.pull_request.number }}
 
             Review this pull request for the FinSL recognition engine. The PR branch is checked out.
-            Requirements live in the project wiki (PRD); requirement IDs look like FR-DAT-01, NFR-PRIV-02, PRD 9.3.
 
             Check, and report only real problems:
-            - Correctness bugs and missing error handling (typed errors, NFR-REL-01).
-            - Behaviour that contradicts the PRD or the JSON Schema contracts (tests/acceptance/contracts, src/finsl/schemas).
+            - Correctness bugs and missing error handling (the typed errors of src/finsl/errors.py).
+            - Behaviour that contradicts the README or the JSON Schemas (src/finsl/schemas).
             - Changed behaviour without matching tests; acceptance scenarios weakened, skipped or deleted.
             - Corpus video, landmarks, manifests, personal data, secrets or model weights added to the repository.
-            - Network calls in recognition code paths (NFR-PRIV-01); code that can execute when loading a model (NFR-SEC-02).
-            - Non-reproducible results: unseeded randomness, unpinned backend versions, outputs without input hashes (G7).
-            - Licence problems: new dependencies or data sources without an entry in the licence inventory (NFR-LIC-05).
+            - Network calls in recognition code paths; code that can execute when loading a model.
+            - Non-reproducible results: unseeded randomness, unpinned backend versions, outputs without input hashes.
+            - Licence problems: new dependencies or data sources without an entry in the licence inventory.
             - Commit messages that do not follow Conventional Commits.
 
             Use inline comments for specific lines and one top-level summary comment. Do not restate what the code does.

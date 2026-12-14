@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/timotejkov/FinSL-Recognition-System/schemas/audit.schema.json",
   "title": "finsl.audit/1",
-  "description": "Data audit report (FR-DAT-03).",
+  "description": "Data audit report.",
   "type": "object",
   "required": ["schema", "thresholds", "signs", "candidates", "candidate_signs", "tokens_by_category",
                "fingerspelled_tokens", "corpus_signers", "video", "hands_detected_share", "cache_bytes",

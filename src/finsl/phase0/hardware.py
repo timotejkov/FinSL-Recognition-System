@@ -1,4 +1,4 @@
-"""Machine specification and the minimum-hardware benchmark (PRD section 7.2).
+"""Machine specification and the minimum-hardware benchmark.
 
 The benchmark measures the landmark backend on a video file or camera: sustained frames per
 second and the 95th-percentile time to process one frame. In phase 0 no recogniser exists

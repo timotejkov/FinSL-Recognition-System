@@ -1,4 +1,4 @@
-"""Features, feature stores, network and cross-validation (M1) on synthetic signers."""
+"""Features, feature stores, network and cross-validation on synthetic signers."""
 
 from __future__ import annotations
 

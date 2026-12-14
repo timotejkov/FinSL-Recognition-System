@@ -9,7 +9,7 @@ the same face-mesh topology and the last 10 are iris points.
 
 The shared subset is therefore: both hands, the upper-body pose points, and the face-mesh
 points present in the reference file. Lips (a subset of the face mesh) are required because
-FinSL mouthing carries meaning (PRD section 5).
+FinSL mouthing carries meaning.
 """
 
 from __future__ import annotations

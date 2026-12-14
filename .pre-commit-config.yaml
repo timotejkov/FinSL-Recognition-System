@@ -24,7 +24,7 @@ repos:
   - repo: local
     hooks:
       - id: forbid-corpus-data
-        name: corpus video, annotations, landmarks and manifests stay out of git (NFR-PRIV-02)
+        name: corpus video, annotations, landmarks and manifests stay out of git
         language: fail
         entry: "These files hold or derive from signer data and must not be committed:"
         files: '(^|/)(manifest\.jsonl|folds\.json|import_report[^/]*\.json|signbank_index\.json|sources\.json)$|\.(eaf|pfsx|mp4|mov|webm|mkv|avi|mpg|mpeg|npz|parquet|task)$'

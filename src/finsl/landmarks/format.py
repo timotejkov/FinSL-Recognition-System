@@ -3,7 +3,7 @@
 One sequence holds every frame of one video (or one cropped region of it). Coordinates are
 normalised image coordinates as returned by MediaPipe (x, y in [0, 1] of the processed
 image, z relative). A part that was not detected in a frame is NaN in every coordinate and
-``False`` in its presence mask, never zero (FR-PRE-02).
+``False`` in its presence mask, never zero.
 
 On disk a sequence is one ``.npz`` file (NumPy arrays only, loaded with
 ``allow_pickle=False``) plus a ``.json`` sidecar with its metadata.

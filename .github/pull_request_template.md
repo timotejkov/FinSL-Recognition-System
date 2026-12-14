@@ -2,9 +2,9 @@
 
 <!-- What changes and why, in a few sentences. -->
 
-## Requirements
+## Issue
 
-<!-- PRD requirement IDs this change implements or affects, e.g. FR-DAT-01, PRD 9.3. -->
+<!-- The issue this change addresses, e.g. Closes #12. -->
 
 ## Checklist
 

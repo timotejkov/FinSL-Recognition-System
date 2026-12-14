@@ -1,4 +1,4 @@
-"""Dictionary importer for Suomen Signbank, and with permission Suvi and S-pot (FR-DAT-02).
+"""Dictionary importer for Suomen Signbank, and with permission Suvi and S-pot.
 
 Suomen Signbank publishes no bulk export, so the importer reads a dictionary export in
 JSON Lines, one entry per line, as defined by ``finsl.dictionary-entry/1``. Any access
@@ -8,7 +8,7 @@ referenced by a path relative to the export file.
 
 Outputs: manifest rows (one per citation clip, training only, fold null) and
 ``signbank_index.json`` (gloss ID -> gloss and Finnish, Swedish and English equivalents),
-which the CFinSL importer uses to resolve glosses and the recogniser uses for FR-ISR-07.
+which the CFinSL importer uses to resolve glosses and from which a recogniser's results can name those equivalents.
 """
 
 from __future__ import annotations

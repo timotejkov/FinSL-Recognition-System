@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/timotejkov/FinSL-Recognition-System/schemas/manifest.schema.json",
   "title": "finsl.manifest/1 row",
-  "description": "One line of manifest.jsonl: a labelled clip or sign segment with its provenance (FR-DAT-04).",
+  "description": "One line of manifest.jsonl: a labelled clip or sign segment with its provenance.",
   "type": "object",
   "required": ["clip_id", "source", "source_version", "licence", "signer_id", "fold",
                "sign_id", "gloss", "category", "video_path", "video_sha256", "start_ms", "end_ms",

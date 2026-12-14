@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Transfer-learning check of the M1 gate (PRD 9.3): signer-independent cross-validation
-# of the isolated-sign model with and without ASL pretraining.
+# Transfer-learning experiment: signer-independent cross-validation of the isolated-sign
+# model with and without ASL pretraining.
 #
 # Usage: scripts/m1-transfer-experiment.sh DATA_ROOT GISLR_ZIP WORK_DIR
 #   DATA_ROOT  data root with manifest.jsonl and reports/audit.json (finsl import, audit)

@@ -1,4 +1,4 @@
-"""Typed errors and the command-line exit codes they map to (NFR-REL-01)."""
+"""Typed errors and the command-line exit codes they map to."""
 
 from __future__ import annotations
 

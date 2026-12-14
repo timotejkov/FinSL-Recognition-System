@@ -80,7 +80,7 @@ def test_cache_entry_format(corpus: dict[str, Path], capsys: pytest.CaptureFixtu
     assert seq.parts["face"].shape[1:] == (478, 3)
     assert seq.parts["pose"].shape[1:] == (33, 4)
     assert np.all(np.diff(seq.t_ms) > 0)
-    # Missing parts are NaN, never zero (FR-PRE-02).
+    # Missing parts are NaN, never zero.
     absent = ~seq.present("right_hand")
     if absent.any():
         assert np.isnan(seq.parts["right_hand"][absent]).all()

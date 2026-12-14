@@ -644,7 +644,8 @@ def cmd_schema(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="finsl", description="FinSL recognition: data tooling and phase 0 checks."
+        prog="finsl",
+        description="FinSL recognition: data import, landmark extraction, model training and a live demo.",
     )
     p.add_argument("--version", action="version", version=f"finsl {__version__}")
     p.add_argument(
@@ -654,7 +655,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     imp = sub.add_parser("import", help="import a corpus or dictionary into a manifest")
     isub = imp.add_subparsers(dest="importer", required=True)
-    c = isub.add_parser("cfinsl", help="CFinSL ELAN annotations and video (FR-DAT-01)")
+    c = isub.add_parser("cfinsl", help="CFinSL ELAN annotations and video")
     c.add_argument(
         "--eaf", type=Path, required=True, help="directory of .eaf files (searched recursively)"
     )
@@ -665,9 +666,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--part", choices=["p1", "p2"])
     c.add_argument("--source-version")
     c.add_argument("--licence")
-    c.add_argument(
-        "--privacy-notice", help="URL of the project's published privacy notice (NFR-PRIV-03)"
-    )
+    c.add_argument("--privacy-notice", help="URL of the project's published privacy notice")
     c.add_argument("--signer-map", help="CSV eaf_stem,participant,signer_id")
     c.add_argument(
         "--reassign-folds",
@@ -675,9 +674,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="assign every fold afresh instead of keeping folds.json (keeps its links)",
     )
     c.set_defaults(func=cmd_import_cfinsl)
-    s = isub.add_parser(
-        "signbank", help="dictionary export in finsl.dictionary-entry/1 JSON Lines (FR-DAT-02)"
-    )
+    s = isub.add_parser("signbank", help="dictionary export in finsl.dictionary-entry/1 JSON Lines")
     s.add_argument("--source", type=Path, required=True, help="export file (.jsonl)")
     s.add_argument("--out", type=Path, required=True)
     s.add_argument("--source-name", choices=["signbank", "suvi", "spot"])
@@ -685,7 +682,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--licence")
     s.set_defaults(func=cmd_import_signbank)
 
-    lm = sub.add_parser("landmarks", help="landmark extraction and cache (FR-DAT-05)")
+    lm = sub.add_parser("landmarks", help="landmark extraction and cache")
     lsub = lm.add_subparsers(dest="lm_command", required=True)
     e = lsub.add_parser("extract", help="extract landmarks once per video into the cache")
     e.add_argument("--manifest", type=Path, required=True)
@@ -708,7 +705,7 @@ def build_parser() -> argparse.ArgumentParser:
     fm.add_argument("--dest", type=Path)
     fm.set_defaults(func=cmd_landmarks_fetch_model)
 
-    au = sub.add_parser("audit", help="data audit report (FR-DAT-03)")
+    au = sub.add_parser("audit", help="data audit report")
     au.add_argument("--manifest", type=Path, required=True)
     au.add_argument("--cache", type=Path)
     au.add_argument("--out", type=Path)
@@ -721,7 +718,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     au.set_defaults(func=cmd_audit)
 
-    ck = sub.add_parser("check", help="run one phase 0 check (PRD 9.3)")
+    ck = sub.add_parser("check", help="run one pass-or-fail check")
     csub = ck.add_subparsers(dest="check_name", required=True)
     for name, helptext in [
         ("data-audit", "candidate signs and corpus video properties"),
@@ -758,7 +755,7 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--roster", type=Path, help="finsl.test-signers/1 document")
         sp.set_defaults(func=cmd_check)
 
-    md = sub.add_parser("model", help="feature stores, pretraining and cross-validation (M1)")
+    md = sub.add_parser("model", help="feature stores, pretraining and cross-validation")
     msub = md.add_subparsers(dest="model_command", required=True)
     st = msub.add_parser("store", help="featurise clips into a feature store")
     ssub = st.add_subparsers(dest="store_kind", required=True)

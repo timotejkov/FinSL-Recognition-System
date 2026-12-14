@@ -1,7 +1,7 @@
 name: Release
 
-# Builds and publishes on a version tag (vX.Y.Z). Publishing to PyPI uses trusted
-# publishing and is enabled once the project is registered there.
+# Builds the distributions on a version tag (vX.Y.Z) and attaches them, with checksums, to a
+# GitHub release.
 on:
   push:
     tags: ["v*.*.*"]
@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv build
-      - name: Checksums (NFR-SEC-01)
+      - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
