@@ -91,6 +91,26 @@ def test_decode_cuts_at_no_sign_and_at_begin_peaks() -> None:
     assert G.decode(probs("OIIIOIIIOOOIIIO"), 0.5, pause=1) == [(1, 4), (5, 8), (11, 14)]
     assert G.decode(probs("OBIIIBIIIOOO"), np.inf, pause=3) == [(1, 9)]
     assert G.decode(probs("OIIIO"), 0.5, pause=3) == [(1, 4)]  # the stream ends in the pause
+    # Fed frame by frame, the cutter says when a sign has stopped and its pause runs.
+    cutter, states = G.Cutter(np.inf, pause=3), []
+    for row in probs("OIIIOIIOOOO"):
+        cut = cutter.step(row)
+        states.append(
+            "cut" if cut else "pause" if cutter.pausing else "sign" if cutter.signing else ""
+        )
+    assert states == [
+        "",
+        "",
+        "sign",
+        "sign",
+        "sign",
+        "pause",
+        "sign",
+        "sign",
+        "pause",
+        "pause",
+        "cut",
+    ]
 
 
 def test_match_pairs_each_sign_once_by_overlap() -> None:

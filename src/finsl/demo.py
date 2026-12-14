@@ -549,6 +549,8 @@ class TagRecogniser:
 
     @property
     def doing(self) -> str:
+        if self._cutter.pausing:  # hands at rest, the pause that ends a single sign
+            return "sign ended, naming it"
         return "following your sign" if self.signing else "no sign"
 
     def frame_size(self, aspect: float) -> None:
@@ -774,6 +776,8 @@ def run(
     stream_saved = 0
     aspect = 0.0
     # Confident results since the last guided answer, and the time of the newest.
+    # Signs cut one at a time (--single-signs): a cut is a whole sign and its own answer.
+    one = isinstance(recogniser, TagRecogniser) and recogniser.single
     said: list[list[tuple[str, float]]] = []
     said_cuts: list[tuple[int, int]] = []  # where the tagger cut them, if it did
     said_at = 0
@@ -819,15 +823,17 @@ def run(
                 print(status, flush=True)
                 result, result_at = (new, t) if sure else (None, 0)
                 # In a guided test only a sign the demo commits to is an answer: with a
-                # tagger, movements that are no sign are cut too and stay unsure.
-                if new and sure and guide is not None and guide.current is not None:
+                # tagger, movements that are no sign are cut too and stay unsure. Signs
+                # made one at a time are cut once each, so there every cut is the answer,
+                # sure or not: the signer cannot try again until it is right.
+                if new and (sure or one) and guide is not None and guide.current is not None:
                     said.append(new)
                     said_at = t
                     if isinstance(recogniser, TagRecogniser) and recogniser.last_cut is not None:
                         said_cuts.append(recogniser.last_cut)
             elif t - result_at > RESULT_SHOWN_MS:
                 result = None
-            if said and not recogniser.signing and t - said_at >= ANSWER_PAUSE_MS:
+            if said and (one or (not recogniser.signing and t - said_at >= ANSWER_PAUSE_MS)):
                 # One sign of the programme is one answer, also when it was cut into
                 # several parts: the part the model is most certain of counts.
                 assert guide is not None
