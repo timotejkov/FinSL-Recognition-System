@@ -594,6 +594,13 @@ def test_an_answer_is_given_among_the_allowed_signs_only() -> None:
     assert answer(probs, [2, 3], 0.0) is None
     # A cut the model gives wholly to the extra class.
     assert answer(np.zeros(4), [0, 1], 0.0) is None
+    # A sign that is not listened for leads: an answer all the same, unless strict.
+    assert answer(probs, [1, 2], 0.3, strict=True) is None
+    assert answer(probs, [0, 2], 0.3, strict=True) == (0, pytest.approx(0.5 / 0.66))
+    # A cut without hands has no probabilities.
+    assert answer(np.full(4, np.nan), [0, 1], 0.0) is None
+    # A tie with the extra class is no answer.
+    assert answer(np.array([0.5, 0.0]), [0], 0.0) is None
     with pytest.raises(ValueError):
         answer(probs, [], 0.3)
     with pytest.raises(ValueError):
