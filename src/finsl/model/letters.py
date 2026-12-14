@@ -496,13 +496,29 @@ class LetterModel:
     letters: tuple[str, ...]
     fps: float  # the frame rate of the samples it was trained on
 
+    @property
+    def signs(self) -> list[str]:
+        """An id for each letter, as a sign model has for its signs."""
+        return [f"letter:{a}" for a in self.letters]
+
+    @property
+    def glosses(self) -> list[str]:
+        return list(self.letters)
+
     def classify(
-        self, clip: np.ndarray, span: tuple[int, int], left: bool = False
+        self,
+        clip: np.ndarray,
+        span: tuple[int, int],
+        mirrored: bool | None = False,
+        prior_correction: bool = True,
     ) -> np.ndarray | None:
         """The probability of every letter for the frames ``span`` of stored points at the
         model's frame rate, as the sign finder cut them; None when the hand cannot be read
-        (:func:`hand_view`). ``left`` is for a person who fingerspells with the left hand."""
-        view = hand_view(clip, span, left, self.net.cfg.own_size)
+        (:func:`hand_view`). ``mirrored`` is for a person who fingerspells with the left
+        hand. Called like a sign model (:meth:`finsl.model.train.SignModel.classify`), so
+        that what cuts and names signs can name letters: a letter model has no prior to
+        correct, and does not guess the hand (None reads as right)."""
+        view = hand_view(clip, span, bool(mirrored), self.net.cfg.own_size)
         return None if view is None else np.asarray(_probabilities(self.net, [view])[0])
 
 

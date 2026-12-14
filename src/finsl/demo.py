@@ -39,6 +39,7 @@ import numpy as np
 
 from .errors import BackendError, ConfigError, DataFormatError, InputMissingError
 from .model import features
+from .model.letters import LetterModel
 from .model.segment import L_SHOULDER, POSE, R_SHOULDER, WRISTS, Segment, Segmenter
 from .model.spot import Decoder, Detection, window_scores
 from .model.tagger import Cutter, Tagger, TagStream
@@ -653,10 +654,10 @@ def agreed(
             return False
 
 
-def hand_note(model: SignModel, hand: str) -> str:
+def hand_note(model: SignModel | LetterModel, hand: str) -> str:
     """The dominant hand the demo takes the signer to have, for the status line: a wrong
     one is a common reason for wrong answers, and nothing else on the screen shows it."""
-    if model.both_views:
+    if isinstance(model, SignModel) and model.both_views:
         return "either hand"
     return {"right": "right-handed", "left": "left-handed", "auto": "hand: auto"}[hand]
 
@@ -708,9 +709,10 @@ class TagRecogniser:
     the classifier, as :func:`finsl.model.spot.spot_segments` does for a recording. A sign
     is reported about a third of a second after it ends. A sign the tagger cuts in two is
     reported once, at its first part and with that part's probability (a recording gets
-    the best part's)."""
+    the best part's). With a letter model in place of the sign model, the cuts are named
+    as letters."""
 
-    model: SignModel
+    model: SignModel | LetterModel
     tagger: Tagger
     hand: str = "right"
     min_confidence: float = 0.5

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import numpy as np
@@ -186,3 +187,40 @@ def test_the_recogniser_refuses_what_it_cannot_use(files: tuple[Path, Path, Stor
         rec.recognize_video(model_path.parent / "none.mp4")
     with pytest.raises(AttributeError):
         _ = finsl.Recogniser  # type: ignore[attr-defined]
+
+
+def test_a_letter_model_makes_the_recogniser_name_letters(
+    files: tuple[Path, Path, Store], tmp_path: Path
+) -> None:
+    from finsl.model import letters as L
+
+    from .test_letter_model import CFG as LETTER_CFG
+    from .test_letter_model import HandUp, _session
+
+    sessions = [_session(tmp_path, f"L0{i}-001", i, rounds=1) for i in (1, 2)]
+    L.build_letter_store(sessions, HandUp(), tmp_path / "store", tagger_sha256="0" * 64)  # type: ignore[arg-type]
+    L.fit_letters(open_store(tmp_path / "store"), tmp_path / "letters", LETTER_CFG)
+    rec = Recognizer.load_letters(tmp_path / "letters" / "letters.pt", files[1], min_confidence=0)
+    with np.load(sessions[0] / "stream.npz") as doc:
+        t_ms, points = doc["t_ms"], doc["points"]
+    results = rec.recognize_points(t_ms, points)
+    named = [r for r in results if r["candidates"]]
+    assert named
+    for r in results:
+        validate(RESULT_SCHEMA, r)
+        assert r["task"] == "letters" and r["model"]["signs"] == r["model"]["vocabulary"] == 29
+    for r in named:
+        best = r["candidates"][0]
+        assert best["sign_id"] == f"letter:{best['gloss']}" and best["gloss"] in L.ALPHABET
+        assert r["status"] == "recognised" and r["other_p"] == 0
+    # The caller can listen for some letters only, by number from A or by id.
+    rec.listen_for(3)
+    again = rec.recognize_points(t_ms, points)
+    assert {c["gloss"] for r in again for c in r["candidates"]} <= {"A", "B", "C"}
+    rec.listen_for(["letter:Ö"])
+    with pytest.raises(ConfigError):
+        rec.listen_for(["signbank:100"])
+    # A tagger of another frame rate would hand the letter model cuts at the wrong speed.
+    slower = dataclasses.replace(rec.model, fps=rec.model.fps / 2)
+    with pytest.raises(ConfigError, match="frames a second"):
+        Recognizer(slower, rec.tagger)
