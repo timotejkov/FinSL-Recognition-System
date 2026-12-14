@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -193,12 +194,14 @@ def attempts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     appearance whose answer the signer took back (:data:`RETAKE`): the prompt then
     appears again, as a later row."""
     shown: list[dict[str, Any]] = []  # every appearance of a prompt, in order
-    finished: int | None = None
+    closed: list[list[float]] = []  # [from, until): the programme stood finished
     for e in events:
         if e["event"] == "prompt":
             shown.append({**e, "cuts": [], "keys": []})
+            if closed and closed[-1][1] == math.inf:
+                closed[-1][1] = e["t"]  # the last answer was taken back: it goes on
         elif e["event"] == "finished":
-            finished = e["t"]
+            closed.append([e["t"], math.inf])
         elif e["event"] == "key":
             of = [p for p in shown if p["n"] == e["n"]]
             if of:  # the newest appearance of that prompt
@@ -208,7 +211,7 @@ def attempts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # appeared: it belongs to the prompt on the screen when it began. A cut from before
         # the first prompt or after the last was answered belongs to none.
         at = [p for p in shown if p["t"] <= e["first"]]
-        if at and (finished is None or e["first"] < finished):
+        if at and not any(start <= e["first"] < until for start, until in closed):
             at[-1]["cuts"].append(e)
     rows = []
     for p in shown:

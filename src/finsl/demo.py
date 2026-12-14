@@ -393,6 +393,8 @@ ANSWER_PAUSE_MS = 600
 # The stream of a logged session is saved this often, not only at the end: a session
 # that ends by closing the terminal leaves no chance to save then.
 STREAM_SAVED_MS = 30_000
+# How long the last page of a test recording is shown before the window closes.
+RECORD_CLOSES_MS = 4000
 WINDOW = "FinSL demo (q: quit)"
 
 
@@ -506,6 +508,8 @@ def guide_lines(
     programme is and the sign to make (or how it ended), the last answer, the keys."""
     small, large = heading
     keys = ["u: take back the last answer", "n: not recognised, next sign"]
+    if recording and not small.startswith("sign"):  # the programme is through
+        return [(small, unit // 14), ("ikkuna sulkeutuu / the window closes", unit // 24)]
     if recording:  # a test signer reads Finnish first
         keys = [
             "n: viittoin, mutta mitään ei tunnistettu",
@@ -1021,6 +1025,7 @@ def run(
         log.mkdir(parents=True, exist_ok=True)
         trace = open(log / "trace.jsonl", "a", encoding="utf-8")  # noqa: SIM115
     prompted = -1  # the place in the programme of the prompt last written to the record
+    finished_at: int | None = None  # when the programme of a test recording was through
     open_window(cv2)
     if record is not None:
         if not agreed(cv2, record.signer):
@@ -1149,7 +1154,7 @@ def run(
                 heading = (
                     (f"sign {n + 1} of {total}", item[0])
                     if item is not None
-                    else ("", "finished, thank you")
+                    else ("valmis, kiitos / finished, thank you", "")
                     if record is not None
                     else ("finished", guide.summary())
                 )
@@ -1159,6 +1164,16 @@ def run(
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
                 break
+            if record is not None and guide is not None:
+                # A recording ends by itself when its programme is through: a window
+                # left open goes on storing landmarks of whoever is in front of it. The
+                # last answer can still be taken back while the last page is shown.
+                if guide.current is not None:
+                    finished_at = None
+                elif finished_at is None:
+                    finished_at = t
+                elif t - finished_at >= RECORD_CLOSES_MS:
+                    break
             if key == ord("n") and guide is not None and guide.current is not None:
                 said, said_cuts = [], []
                 if record is None:
