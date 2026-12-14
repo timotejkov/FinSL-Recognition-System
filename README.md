@@ -8,7 +8,7 @@ The repository holds the recognition core: the tools that prepare the data, the 
 
 ## Status
 
-Under development; nothing is released yet.
+Under development. The code is public; no trained model has been published yet, so using it means training one from the sources listed under [Data](#data).
 
 | Part | State |
 | --- | --- |
