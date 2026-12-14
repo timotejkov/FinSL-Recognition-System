@@ -1,20 +1,13 @@
 """Fingerspelled letters: samples, classifier and its check on unseen people.
 
 The corpus holds a few hundred fingerspelled letters, and some letters not at all, so the
-alphabet is learned from letter samples recorded for the purpose (the capture mode of
-``finsl demo``). A capture session is a folder like a test recording:
+alphabet is learned from letter samples recorded for the purpose with ``finsl letters``
+(:mod:`finsl.letters`, which says what a session holds and which stretch of its stream is
+a sample of which letter: from the letter appearing to the key that says it is made).
 
-=================  =========================================================================
-``session.json``   ``purpose`` (:data:`PURPOSE`), the person's code as ``signer``, ``hand``
-``events.jsonl``   ``prompt`` (``n``, ``letter``, ``t``) and ``key`` (``key``, ``n``, ``t``)
-``stream.npz``     the landmarks of every frame (``t_ms``, ``points``)
-=================  =========================================================================
-
-A sample is the stream from a prompt to the key that says the letter was made
-(:data:`DONE`); any other key ends the prompt without a sample. In use a letter reaches the
-classifier as the sign finder cuts it from the stream, with the hand coming up and going
-down again, so each sample is cut by the same tagger and that cut is what the classifier
-is trained on (the ``span`` of a store item).
+In use a letter reaches the classifier as the sign finder cuts it from the stream, so each
+sample is cut by the same tagger, and that cut is what the classifier is trained on (the
+``span`` of a store item).
 
 The classifier sees the signing hand only: its 21 points around the wrist, in shoulder
 widths, and where the wrist is, because Å, Ä and Ö are A and O with a movement. It is a
@@ -40,14 +33,14 @@ from torch import nn
 
 from ..errors import ConfigError, DataFormatError, InputMissingError
 from ..io_utils import sha256_file, write_json
+from ..letters import LETTERS, PURPOSE, samples
+from ..testset import read_events
 from . import features
 from .net import ConvBlock
 from .store import LAYOUT, Store, StoreWriter
 from .tagger import Tagger
 
-ALPHABET = tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZÅÄÖ")
-PURPOSE = "letter-samples"
-DONE = "done"
+ALPHABET = tuple(LETTERS)
 LETTER_SCHEMA = "finsl.letter-model/1"
 SOURCE_KIND = "letters"
 # A hand is about a third of a shoulder width long: scaled so that its points are of the
@@ -79,9 +72,10 @@ class LetterConfig:
 
 
 def session_samples(folder: Path) -> tuple[dict[str, Any], list[tuple[str, int, int]]]:
-    """The header of a capture session and its samples as (letter, from ms, until ms)."""
+    """The header of a capture session and its samples as (letter, from ms, until ms),
+    as :func:`finsl.letters.samples` reads its events."""
     header_p = folder / "session.json"
-    if not header_p.is_file() or not (folder / "events.jsonl").is_file():
+    if not header_p.is_file():
         raise InputMissingError(f"no letter samples at {folder}")
     header = json.loads(header_p.read_text(encoding="utf-8"))
     if header.get("purpose") != PURPOSE:
@@ -93,22 +87,11 @@ def session_samples(folder: Path) -> tuple[dict[str, Any], list[tuple[str, int, 
         )
     if not header.get("signer") or header.get("hand") not in ("right", "left"):
         raise DataFormatError(f"{header_p}: needs the person's code and hand (right or left)")
-    samples = []
-    shown: dict[str, Any] | None = None
-    with open(folder / "events.jsonl", encoding="utf-8") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            e = json.loads(line)
-            if e["event"] == "prompt":
-                if e["letter"] not in ALPHABET:
-                    raise DataFormatError(f"{folder}: {e['letter']!r} is not a letter")
-                shown = e
-            elif e["event"] == "key" and shown is not None and e["n"] == shown["n"]:
-                if e["key"] == DONE and e["t"] > shown["t"]:
-                    samples.append((shown["letter"], int(shown["t"]), int(e["t"])))
-                shown = None
-    return header, samples
+    found = samples(read_events(folder))
+    other = sorted({s["letter"] for s in found} - set(ALPHABET))
+    if other:
+        raise DataFormatError(f"{folder}: not letters of the alphabet: {', '.join(other)}")
+    return header, [(s["letter"], int(s["start_ms"]), int(s["end_ms"])) for s in found]
 
 
 def build_letter_store(
@@ -429,12 +412,14 @@ class LetterModel:
     net: LetterNet
     letters: tuple[str, ...]
 
-    def classify(self, clip: np.ndarray, span: tuple[int, int], left: bool = False) -> Any:
+    def classify(
+        self, clip: np.ndarray, span: tuple[int, int], left: bool = False
+    ) -> np.ndarray | None:
         """The probability of every letter for the frames ``span`` of stored points at 25
         frames a second, as the sign finder cut them; None when the hand cannot be read
         (:func:`hand_view`). ``left`` is for a person who fingerspells with the left hand."""
         view = hand_view(clip, span, left)
-        return None if view is None else _probabilities(self.net, [view])[0]
+        return None if view is None else np.asarray(_probabilities(self.net, [view])[0])
 
 
 def fit_letters(

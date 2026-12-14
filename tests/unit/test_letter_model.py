@@ -12,6 +12,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from finsl import letters as C  # noqa: E402
 from finsl.cli import main  # noqa: E402
 from finsl.errors import ConfigError, DataFormatError, InputMissingError  # noqa: E402
 from finsl.model import features  # noqa: E402
@@ -61,7 +62,7 @@ def _session(
     person: int,
     *,
     hand: str = "right",
-    purpose: str = L.PURPOSE,
+    purpose: str = C.PURPOSE,
     rounds: int = 2,
     keys: dict[int, str] | None = None,
     empty: tuple[int, ...] = (),
@@ -86,7 +87,7 @@ def _session(
         frames += [_frame(before, person, hand == "left", rng) for _ in range(12)]
         frames += [_frame(shown, person, hand == "left", rng) for _ in range(25)]
         frames += [_frame(None, person, hand == "left", rng) for _ in range(8)]
-        key = (keys or {}).get(n, L.DONE)
+        key = (keys or {}).get(n, C.DONE)
         events.append({"event": "key", "key": key, "n": n, "t": len(frames) * 40})
     events.append({"event": "finished", "t": len(frames) * 40})
     with open(folder / "events.jsonl", "w", encoding="utf-8") as f:

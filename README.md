@@ -19,7 +19,8 @@ Under development; nothing is released yet.
 | Finding where signs start and end in continuous signing | Built, accuracy not yet good enough |
 | Larger vocabulary, test set recorded with fluent signers | In progress |
 | Speed benchmark on minimum-class hardware | Open ([#11](https://github.com/timotejkov/FinSL-Recognition-System/issues/11)) |
-| Fingerspelled letters, model files in an exchange format | Not started |
+| Fingerspelled letters | Recording of samples and training built; no samples recorded yet, so no model and no accuracy figure |
+| Model files in an exchange format | Not started |
 | Sentence-level recognition | Not planned for the first version |
 
 Requirements and milestones are in the [PRD](https://github.com/timotejkov/FinSL-Recognition-System/wiki/PRD) in the project wiki. Open work is in the [issue tracker](https://github.com/timotejkov/FinSL-Recognition-System/issues).
@@ -242,6 +243,33 @@ finsl model summarise --store work/store-corpus --audit data/reports/audit.json 
 
 The scores are written to `work/cv/cv-results.json`.
 
+### Fingerspelled letters
+
+The corpus holds too few fingerspelled letters to learn them from (a few hundred, and some letters never), so the letter model is trained on samples that people record for it. It looks at the signing hand only: the 21 points of the hand around the wrist, and where the wrist is, because Å, Ä and Ö are A and O with a movement.
+
+1. Record samples from several people with `finsl letters` (see step 7). Five or more people, and none of those who will later test the model.
+2. Put the sessions into a store. Each sample is cut by the sign finder, as a letter is cut when the system is used:
+
+   ```sh
+   finsl model store letters --sessions LETTERS/L01-001 LETTERS/L02-001 --tagger work/tagger/tagger.pt --out work/store-letters
+   ```
+
+   The output says how many samples were kept, and how many had no cut, no readable hand, or a hand that was already up when the letter appeared.
+3. Check how well the letters of a new person are named. Each person is left out in turn and named by a model trained on the others:
+
+   ```sh
+   finsl model letters check --store work/store-letters --out work/letters-check.json
+   ```
+
+   The report gives the share of first guesses that are right, per person and per letter, and the same for a simpler model that looks at single frames, to compare against.
+4. Train the model on all samples. It is saved as `work/letters/letters.pt`:
+
+   ```sh
+   finsl model letters fit --store work/store-letters --out work/letters
+   ```
+
+The demo and `finsl.Recognizer` do not use the letter model yet. The code is in [`src/finsl/letters.py`](src/finsl/letters.py) (recording) and [`src/finsl/model/letters.py`](src/finsl/model/letters.py) (store, model, check).
+
 ### Signing without pauses
 
 With the model from step 6, the demo needs your hands to return to rest after every sign. To let a frame tagger find the signs instead (see [Finding the signs in a stream](#4-finding-the-signs-in-a-stream)), train one and pass it to the demo:
@@ -288,9 +316,10 @@ Nothing here is redistributed with the repository. Each source has its own terms
 ```
 src/finsl/data/        importers for CFinSL and dictionary exports, manifest, folds
 src/finsl/landmarks/   MediaPipe backend and the landmark cache
-src/finsl/model/       features, feature stores, classifier, sign finding, training and cross-validation
+src/finsl/model/       features, feature stores, classifier, sign finding, letter model, training and cross-validation
 src/finsl/recognizer.py the interface for other programs (`finsl.Recognizer`)
 src/finsl/demo.py      live camera demo
+src/finsl/letters.py   recording of letter samples at the camera
 src/finsl/benchmark.py speed benchmark of landmark extraction
 src/finsl/schemas/     formal descriptions (JSON Schema) of the files the tool reads and writes
 configs/               training settings
