@@ -86,7 +86,8 @@ def _session(
     frames: list[np.ndarray] = []
     programme = [a for _ in range(rounds) for a in rng.permutation(L.ALPHABET)]
     for n, letter in enumerate(programme):
-        events.append({"event": "prompt", "n": n, "letter": str(letter), "t": len(frames) * 40})
+        prompt = {"event": "prompt", "n": n, "letter": str(letter), "t": len(frames) * 40}
+        events.append({**prompt, "hand_down": False} if n in held else prompt)
         shown = None if n in empty else str(letter)
         before = str(programme[n - 1]) if n in held else None
         frames += [_frame(before, person, hand == "left", rng) for _ in range(12)]
@@ -144,7 +145,8 @@ def test_a_store_holds_each_letter_sample_with_its_cut(
     # A hand that stays up into the next letter: the cut of the first ends where the next
     # appears, and of the next only the last second before the key is the letter.
     third = [it for it in store.items if it["signer"] == "L03"]
-    assert meta["report"]["held_over"] == 1
+    assert meta["report"]["held_over"] == 1 == meta["report"]["hand_not_down"]
+    assert [it["hand_down"] for it in third[:3]] == [True, True, False]
     assert (third[1]["span"], third[1]["after_key"]) == ([12, 45], 0)
     assert (third[2]["span"], third[2]["after_key"]) == ([20, 37], -8)
 

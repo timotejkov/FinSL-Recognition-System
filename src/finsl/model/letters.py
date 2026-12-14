@@ -77,8 +77,9 @@ class LetterConfig:
         return asdict(self)
 
 
-def session_samples(folder: Path) -> tuple[dict[str, Any], list[tuple[str, int, int]]]:
-    """The header of a capture session and its samples as (letter, from ms, until ms),
+def session_samples(folder: Path) -> tuple[dict[str, Any], list[tuple[str, int, int, bool]]]:
+    """The header of a capture session and its samples as (letter, from ms, until ms,
+    whether the hand was seen lowered before the letter appeared),
     as :func:`finsl.letters.samples` reads its events."""
     header_p = folder / "session.json"
     if not header_p.is_file():
@@ -97,7 +98,10 @@ def session_samples(folder: Path) -> tuple[dict[str, Any], list[tuple[str, int, 
     other = sorted({s["letter"] for s in found} - set(ALPHABET))
     if other:
         raise DataFormatError(f"{folder}: not letters of the alphabet: {', '.join(other)}")
-    return header, [(s["letter"], int(s["start_ms"]), int(s["end_ms"])) for s in found]
+    return header, [
+        (s["letter"], int(s["start_ms"]), int(s["end_ms"]), bool(s.get("hand_down", True)))
+        for s in found
+    ]
 
 
 def build_letter_store(
@@ -115,7 +119,9 @@ def build_letter_store(
     which may be after the key, but not into the next sample; ``after_key`` of an item is
     how many frames that is. Of a cut that began before the letter appeared, the person
     had not lowered the hand after the letter before, only the last :data:`HELD_OVER_MS`
-    before the key are taken, and such samples are counted (``held_over``). A sample
+    before the key are taken, and such samples are counted (``held_over``); ``hand_not_down``
+    counts the samples whose letter the recording showed without having seen the hand
+    lowered. A sample
     without a cut, or with the person's signing hand found in under half of the cut, is
     left out and counted. An item is the sample's stretch and its cut, with the cut as
     ``span``."""
@@ -144,10 +150,11 @@ def build_letter_store(
                 return int(np.clip(round((t - t0) * fps / 1000), 0, last))
 
             hand = features.SLICES[f"{header['hand']}_hand"].start
-            stretches = [(letter, frame(a), frame(b)) for letter, a, b in found]
+            stretches = [(letter, frame(a), frame(b), down) for letter, a, b, down in found]
             kept = 0
-            for letter, f0, f1 in stretches:
+            for letter, f0, f1, down in stretches:
                 counts["samples"] += 1
+                counts["hand_not_down"] += not down
                 reaching = [c for c in cuts if c[0] < f1 and c[1] > f0]
                 if not reaching:
                     counts["no_cut"] += 1
@@ -155,7 +162,7 @@ def build_letter_store(
                 s0, s1 = reaching[-1]
                 # The stretches are in the order of the programme, which a letter taken
                 # back makes differ from their order in time.
-                s1 = min([s1, *(a for _, a, _ in stretches if a >= f1)])
+                s1 = min([s1, *(a for _, a, _, _ in stretches if a >= f1)])
                 if s0 < f0:
                     s0 = max(f0, f1 - round(HELD_OVER_MS * fps / 1000))
                     counts["held_over"] += 1
@@ -173,6 +180,7 @@ def build_letter_store(
                         "hands": header["hand"],
                         "span": [int(s0 - first), int(s1 - first)],
                         "after_key": int(s1 - f1),
+                        "hand_down": down,
                         "source": PURPOSE,
                     },
                 )
@@ -199,7 +207,10 @@ def build_letter_store(
             "sessions": used,
             "tagger_sha256": tagger_sha256,
             "report": {
-                **{k: counts[k] for k in ("samples", "kept", "no_cut", "no_hand", "held_over")},
+                **{
+                    k: counts[k]
+                    for k in ("samples", "kept", "no_cut", "no_hand", "held_over", "hand_not_down")
+                },
                 # Where the tagger ends a letter, in frames after the key (median and the
                 # middle 80%): whether a cut in use holds more than the samples do.
                 "after_key": [float(x) for x in np.percentile(after_key, [10, 50, 90])]
