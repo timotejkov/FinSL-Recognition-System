@@ -243,7 +243,10 @@ class Tagger:
         min_frames: int = 3,
         single: bool = False,
     ) -> list[tuple[int, int]]:
-        """The signs in ``clip`` as [first frame, end frame)."""
+        """The signs in ``clip`` as [first frame, end frame). ``begin`` replaces the
+        tagger's own threshold; single signs are not split, so the two exclude each other."""
+        if single and begin is not None:
+            raise ConfigError("signs made one at a time are not split: begin does not apply")
         threshold, pause = self.cutting(single)
         return decode(self.probabilities(clip), begin or threshold, min_frames, pause)
 

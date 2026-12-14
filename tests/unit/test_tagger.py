@@ -182,6 +182,8 @@ def test_cut_signs_are_named_by_the_classifier(streams: Store, tmp_path: Path) -
     whole = spot_segments(tagger, model, clip, threshold=0.0, single=True)
     assert [r[0][0] for r in said] == [model.glosses[d.sign] for d in whole]
     assert 0 < len(whole) <= len(found)
+    with pytest.raises(ConfigError, match="begin does not apply"):
+        tagger.segments(clip, begin=0.5, single=True)
     # A camera at another frame rate is brought to the tagger's: about the same signs.
     fast = TagRecogniser(model, tagger, min_confidence=0.0)
     stream = [(round(k * 1000 / 30), clip[int(k * 25 / 30)]) for k in range(len(clip) * 30 // 25)]
