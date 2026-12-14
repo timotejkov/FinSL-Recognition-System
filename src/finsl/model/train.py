@@ -35,7 +35,7 @@ from torch import nn
 from .. import __version__
 from ..errors import ConfigError, DataFormatError, InputMissingError
 from ..io_utils import json_text, read_json, sha256_file, sha256_text, utc_now, write_json
-from . import features
+from . import features, webcam
 from .net import NetConfig, SignNet
 from .segment import span_rule
 from .store import Store
@@ -65,6 +65,9 @@ class TrainConfig:
     shift: float = 0.1
     frame_drop: float = 0.1
     hand_drop: float = 0.05
+    # Share of the sign views degraded as by an ordinary webcam before the other variations
+    # (see webcam.degrade and webcam.draw); 0: none.
+    webcam: float = 0.0
     threads: int = 0  # 0: leave torch's default
     device: str = "auto"  # auto: CUDA, then Apple MPS, then CPU
     workers: int = 0  # processes preparing batches; 0: in the training process
@@ -320,6 +323,8 @@ def train_view(
         lo = int(rng.integers(max(0, w0 - j), w0 + j + 1))
         hi = int(rng.integers(max(lo + 1, w1 - j), max(lo + 1, min(len(clip), w1 + j)) + 1))
     clip = _window(clip, lo, hi, features.mirror_for_hands(store.items[i].get("hands")))
+    if cfg.webcam > 0 and view == "sign" and rng.random() < cfg.webcam:
+        clip = webcam.degrade(clip, webcam.draw(rng), rng, float(store.meta.get("fps", 25.0)))
     if cfg.both_views and rng.integers(2):
         clip = features.mirror(clip)
     speed = rng.uniform(*cfg.speed)

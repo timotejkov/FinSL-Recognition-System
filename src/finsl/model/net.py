@@ -28,14 +28,45 @@ class NetConfig:
     dropout: float = 0.2
     head_dropout: float = 0.3
     max_len: int = 48
+    # Add each hand's points relative to its own wrist, scaled by the hand's size (wrist to
+    # middle-finger knuckle), to the frame inputs (issue 53). Changes the input width, so a
+    # backbone pretrained without it does not load.
+    hand_centric: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        if not d["hand_centric"]:  # files without the option stay as before
+            del d["hand_centric"]
+        return d
 
 
 # Per frame: coordinates and frame-to-frame motion of every point (x, y), and one presence
 # flag per part.
 IN_FEATURES = features.N_POINTS * 4 + len(features.PRESENCE_PARTS)
+HANDS = ("right_hand", "left_hand")
+HAND_MIDDLE_KNUCKLE = 9
+HAND_CENTRIC_FEATURES = len(HANDS) * features.N_HAND * 2
+
+
+def in_features(cfg: NetConfig) -> int:
+    return IN_FEATURES + (HAND_CENTRIC_FEATURES if cfg.hand_centric else 0)
+
+
+def hand_centric_inputs(x: torch.Tensor) -> torch.Tensor:
+    """(B, T, N_POINTS, 2) -> (B, T, HAND_CENTRIC_FEATURES): every hand point minus the
+    hand's wrist, divided by the wrist-to-middle-knuckle distance; zero where the hand is
+    missing or degenerate (its presence flag is already in the frame inputs)."""
+    out = []
+    for part in HANDS:
+        sl = features.SLICES[part]
+        h = x[:, :, sl]  # (B, T, 21, 2)
+        wrist = h[:, :, :1]
+        size = torch.linalg.vector_norm(h[:, :, HAND_MIDDLE_KNUCKLE] - h[:, :, 0], dim=-1)
+        ok = torch.isfinite(size) & (size > 1e-4)
+        rel = (h - wrist) / torch.where(ok, size, torch.ones_like(size))[..., None, None]
+        rel = torch.where(ok[..., None, None], torch.nan_to_num(rel, nan=0.0), torch.zeros_like(rel))
+        out.append(rel.reshape(*x.shape[:2], -1))
+    return torch.cat(out, dim=-1)
 
 
 def frame_inputs(x: torch.Tensor) -> torch.Tensor:
@@ -82,7 +113,7 @@ class SignNet(nn.Module):
         self.cfg = cfg or NetConfig()
         c = self.cfg
         self.embed = nn.Sequential(
-            nn.Linear(IN_FEATURES, c.dim * 2),
+            nn.Linear(in_features(c), c.dim * 2),
             nn.LayerNorm(c.dim * 2),
             nn.SiLU(),
             nn.Linear(c.dim * 2, c.dim),
@@ -111,7 +142,10 @@ class SignNet(nn.Module):
     def embed_clip(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         """Backbone: (B, T, P, 2), (B, T) bool -> (B, dim) clip embedding."""
         t = x.shape[1]
-        h = self.embed(frame_inputs(x)) + self.pos[:, :t]
+        f = frame_inputs(x)
+        if self.cfg.hand_centric:
+            f = torch.cat([f, hand_centric_inputs(x)], dim=-1)
+        h = self.embed(f) + self.pos[:, :t]
         h = h * mask.unsqueeze(-1)
         for conv, attn in zip(self.convs, self.attn, strict=True):
             h = conv(h, mask)
