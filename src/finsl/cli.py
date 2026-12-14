@@ -570,10 +570,15 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         # The signer's hand is a fact of the session, not a setting to measure with.
         hand = json.loads(header.read_text(encoding="utf-8"))["hand"]
         recogniser.hand, recogniser.top = hand, 5
-        rows = attempts(rescore(a.rescore, recogniser, model.signs, model.glosses))
+        rows = attempts(rescore(a.rescore, recogniser, model.signs, model.glosses, a.probs))
         _emit({"session": a.rescore.name, "hand": hand, "summary": summary(rows), "attempts": rows})
         return EXIT_OK
+    if a.probs is not None:
+        raise ConfigError("--probs goes with --rescore")
     guide = None
+    # A test recording goes through the signs three times unless told otherwise, each time
+    # in another order: one try per sign says little about a signer.
+    rounds = a.rounds or (3 if a.record is not None else 1)
     if a.guide is not None and a.guide_file is not None:
         raise ConfigError("give the signs as --guide or as --guide-file, not both")
     if a.guide is not None or a.guide_file is not None:
@@ -586,7 +591,7 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         else:
             glosses = [g.strip() for g in a.guide.split(",") if g.strip()]
             items = guide_items(model, glosses, a.videos)
-        guide = Guide(items * a.rounds)
+        guide = Guide(items * rounds)
     record = None
     if a.record is not None:
         from .model.tagger import SINGLE_PAUSE_MS
@@ -599,29 +604,26 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
             )
         if a.log is not None:
             raise ConfigError("--record stores no pictures: it does not go with --log")
-        seed = programme_seed(a.signer)
-        guide = Guide(shuffled(items, a.rounds, seed))
+        record = Recording(a.record, a.signer, {})
+        seed = programme_seed(a.signer, record.number())
+        guide = Guide(shuffled(items, rounds, seed))
         assert isinstance(recogniser, TagRecogniser)
         recogniser.top = 5
-        record = Recording(
-            a.record,
-            a.signer,
-            {
-                "hand": a.hand,
-                "min_confidence": a.min_confidence,
-                "prior_correction": not a.no_prior_correction,
-                "single_signs": True,
-                "pause_ms": SINGLE_PAUSE_MS,
-                "models": file_hashes(a.model),
-                "tagger": file_hashes([a.tagger])[0],
-                "programme_seed": seed,
-                "rounds": a.rounds,
-                "programme": [
-                    [model.signs[model.glosses.index(gloss)], gloss, video.name]
-                    for gloss, video in items
-                ],
-            },
-        )
+        record.header = {
+            "hand": a.hand,
+            "min_confidence": a.min_confidence,
+            "prior_correction": not a.no_prior_correction,
+            "single_signs": True,
+            "pause_ms": SINGLE_PAUSE_MS,
+            "models": file_hashes(a.model),
+            "tagger": file_hashes([a.tagger])[0],
+            "programme_seed": seed,
+            "rounds": rounds,
+            "programme": [
+                [model.signs[model.glosses.index(gloss)], gloss, video.name]
+                for gloss, video in items
+            ],
+        }
     run(
         make_backend(cfg["landmarks"]),
         recogniser,
@@ -959,7 +961,11 @@ def build_parser() -> argparse.ArgumentParser:
         "the answers",
     )
     dm.add_argument("--videos", type=Path, help="folder of Signbank reference videos (--guide)")
-    dm.add_argument("--rounds", type=_positive_int, default=1, help="times through --guide")
+    dm.add_argument(
+        "--rounds",
+        type=_positive_int,
+        help="times through the signs of a guided test (default 1, with --record 3)",
+    )
     dm.add_argument(
         "--record",
         type=Path,
@@ -975,6 +981,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="TSV",
         help="the signs of a guided test from a file instead of --guide: tab-separated "
         "with the columns sign_id, gloss, video (file name of the reference video)",
+    )
+    dm.add_argument(
+        "--probs",
+        type=Path,
+        metavar="NPZ",
+        help="with --rescore: also write the probability of every sign for every cut to this file",
     )
     dm.add_argument(
         "--rescore",

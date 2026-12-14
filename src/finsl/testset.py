@@ -52,10 +52,12 @@ UNKNOWN = "unknown"  # does not know or use this sign: not a test of the recogni
 RETAKE = "retake"  # the last answer was a stray movement: that prompt again
 
 
-def programme_seed(signer: str) -> int:
-    """The seed of a signer's programme order: the same for the same code, so a session
-    can be made again, and different between signers, so no sign is always first."""
-    return int.from_bytes(hashlib.sha256(signer.encode("utf-8")).digest()[:4], "big")
+def programme_seed(signer: str, session: int) -> int:
+    """The seed of the programme order of a signer's ``session``-th recording: fixed by
+    the two, so the order can be made again, and different between signers and between the
+    sessions of one, so no sign is always first or always follows the same sign."""
+    name = f"{signer}-{session:03d}".encode()
+    return int.from_bytes(hashlib.sha256(name).digest()[:4], "big")
 
 
 def shuffled(items: list[Any], rounds: int, seed: int) -> list[Any]:
@@ -82,11 +84,16 @@ class Recording:
         if not self.signer or not all(c.isalnum() or c in "-_" for c in self.signer):
             raise ConfigError("the signer code is letters, digits, - and _ (not a name)")
 
+    def number(self) -> int:
+        """The number of the signer's next session: one above the highest there is, so a
+        deleted session leaves a gap and no name is used twice."""
+        taken = [int(p.name[-3:]) for p in self.root.glob(f"{self.signer}-[0-9][0-9][0-9]")]
+        return max(taken, default=0) + 1
+
     def start(self, camera: dict[str, Any] | None = None) -> Path:
         """Make the session folder; ``camera`` is what was measured of the camera."""
         self.root.mkdir(parents=True, exist_ok=True)
-        n = len(list(self.root.glob(f"{self.signer}-[0-9][0-9][0-9]"))) + 1
-        self.folder = self.root / f"{self.signer}-{n:03d}"
+        self.folder = self.root / f"{self.signer}-{self.number():03d}"
         self.folder.mkdir()
         write_json(
             self.folder / "session.json",
@@ -141,13 +148,15 @@ def cut_event(first_ms: int, last_ms: int, top: list[list[Any]] | None) -> dict[
     return {"event": "cut", "first": first_ms, "last": last_ms, "top": top}
 
 
-def with_ids(
-    result: list[tuple[str, float]] | None, signs: list[str], glosses: list[str]
+def best_signs(
+    probs: np.ndarray | None, signs: list[str], glosses: list[str], n: int = 5
 ) -> list[list[Any]] | None:
-    """A recogniser's (gloss, probability) answers as [sign id, gloss, probability]."""
-    if result is None:
+    """The ``n`` likeliest signs of a cut as [sign id, gloss, probability], from the
+    probability of every sign of the model; None for a cut that could not be named."""
+    if probs is None:
         return None
-    return [[signs[glosses.index(g)], g, round(float(p), 4)] for g, p in result]
+    order = np.argsort(-probs, kind="stable")[:n]
+    return [[signs[i], glosses[i], round(float(probs[i]), 4)] for i in order]
 
 
 def read_events(folder: Path) -> list[dict[str, Any]]:
@@ -257,17 +266,27 @@ class Cuts(Protocol):
 
     def end(self) -> Any: ...
 
-    def take_cuts(self) -> list[tuple[int, int, list[tuple[str, float]] | None]]: ...
+    def take_cuts(self) -> list[tuple[int, int, np.ndarray | None]]: ...
 
 
 def rescore(
-    folder: Path, recogniser: Cuts, signs: list[str], glosses: list[str]
+    folder: Path,
+    recogniser: Cuts,
+    signs: list[str],
+    glosses: list[str],
+    probs_out: Path | None = None,
 ) -> list[dict[str, Any]]:
     """The events of a recorded session with its cuts made anew: the stored landmarks are
     played to ``recogniser`` (cutting signs one at a time, as at the recording), and the
     prompts and keys stay as the signer met them. :func:`attempts` and :func:`summary` of
     the result measure that recogniser; unlike the live events they hold every cut, also
-    those without hands. ``signs`` and ``glosses`` are the model's."""
+    those without hands. ``signs`` and ``glosses`` are the model's.
+
+    The events hold the five best signs of a cut. ``probs_out`` is a file for the whole
+    answer: per cut its ``first_ms`` and ``last_ms`` and the probability of every one of
+    ``signs`` (a row of NaN for a cut without hands; what a row lacks to 1 is the model's
+    "other sign" class), from which an answer within a part of the vocabulary can be
+    worked out."""
     events = [e for e in read_events(folder) if e["event"] != "cut"]
     if not (folder / "stream.npz").is_file():
         raise InputMissingError(f"{folder}: no stream.npz")
@@ -282,7 +301,16 @@ def rescore(
     while recogniser.end() is not None:
         pass
     found += recogniser.take_cuts()
-    return [*events, *(cut_event(a, b, with_ids(top, signs, glosses)) for a, b, top in found)]
+    if probs_out is not None:
+        rows = [np.full(len(signs), np.nan) if p is None else p for _, _, p in found]
+        np.savez(
+            probs_out,
+            first_ms=np.array([a for a, _, _ in found], np.int64),
+            last_ms=np.array([b for _, b, _ in found], np.int64),
+            probs=np.array(rows, np.float32).reshape(len(found), len(signs)),
+            signs=np.array(signs),
+        )
+    return [*events, *(cut_event(a, b, best_signs(p, signs, glosses)) for a, b, p in found)]
 
 
 def file_hashes(paths: list[Path]) -> list[dict[str, str]]:

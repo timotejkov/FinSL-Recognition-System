@@ -15,13 +15,14 @@ from finsl.errors import ConfigError, DataFormatError
 
 def test_programme_order_is_the_signers_own_and_repeatable() -> None:
     items = list("ABCDEFGH")
-    seed = S.programme_seed("S01")
-    assert seed == S.programme_seed("S01") != S.programme_seed("S02")
+    seed = S.programme_seed("S01", 1)
+    assert seed == S.programme_seed("S01", 1) != S.programme_seed("S02", 1)
+    assert seed != S.programme_seed("S01", 2)  # a signer's next session is in another order
     order = S.shuffled(items, 2, seed)
     assert order == S.shuffled(items, 2, seed)
     assert sorted(order[:8]) == sorted(order[8:]) == items  # each round holds every sign
     assert order[:8] != items and order[:8] != order[8:]
-    assert S.shuffled(items, 1, S.programme_seed("S02")) != order[:8]
+    assert S.shuffled(items, 1, S.programme_seed("S02", 1)) != order[:8]
 
 
 def test_a_programme_file_lists_sign_gloss_and_video(tmp_path: Path) -> None:
@@ -65,6 +66,9 @@ def test_a_session_is_a_folder_of_its_own_without_pictures(tmp_path: Path) -> No
     kinds = [e["event"] for e in S.read_events(folder)]
     assert kinds == ["prompt", "cut", "cut", "cut", "finished", "end"]
     assert S.Recording(tmp_path / "sets", "S01", {}).start().name == "S01-002"
+    # A session that was deleted leaves a gap: no name is given twice.
+    folder.rename(tmp_path / "gone")
+    assert S.Recording(tmp_path / "sets", "S01", {}).start().name == "S01-003"
 
 
 def _prompt(n: int, t: int) -> dict[str, Any]:
@@ -174,12 +178,14 @@ def test_a_session_is_scored_again_with_another_recogniser(tmp_path: Path) -> No
         def __init__(self) -> None:
             self.fed: list[int] = []
             # Known when they have ended, and held only until they are taken.
-            self.cuts: dict[int, tuple[int, int, list[tuple[str, float]] | None]] = {
-                300: (100, 300, [("A", 0.7), ("B", 0.2)]),
-                700: (500, 700, [("B", 0.4)]),
+            # The model knows two signs under one gloss and an "other sign" class, whose
+            # share the rows lack to 1.
+            self.cuts: dict[int, tuple[int, int, np.ndarray | None]] = {
+                300: (100, 300, np.array([0.7, 0.2, 0.05])),
+                700: (500, 700, np.array([0.1, 0.4, 0.3])),
                 800: (750, 800, None),
             }
-            self.held: list[tuple[int, int, list[tuple[str, float]] | None]] = []
+            self.held: list[tuple[int, int, np.ndarray | None]] = []
 
         def feed(self, t: int, points: np.ndarray) -> None:
             self.fed.append(t)
@@ -189,12 +195,13 @@ def test_a_session_is_scored_again_with_another_recogniser(tmp_path: Path) -> No
         def end(self) -> None:
             return None
 
-        def take_cuts(self) -> list[tuple[int, int, list[tuple[str, float]] | None]]:
+        def take_cuts(self) -> list[tuple[int, int, np.ndarray | None]]:
             held, self.held = self.held, []
             return held
 
     other = Other()
-    events = S.rescore(folder, other, ["s:1", "s:2"], ["A", "B"])
+    signs = ["s:1", "s:2", "s:3"]
+    events = S.rescore(folder, other, signs, ["A", "B", "B"], tmp_path / "probs.npz")
     assert other.fed == t_ms.tolist()
     rows = S.attempts(events)
     # The prompts and the key are the signer's; the cuts are the new recogniser's. The key
@@ -205,3 +212,10 @@ def test_a_session_is_scored_again_with_another_recogniser(tmp_path: Path) -> No
     ]
     assert S.summary(rows, (0.5,))["last"]["top1"] == 2
     assert len(S.read_events(folder)) == 5  # the recording itself is left as it was
+    # Signs are told apart by their ids, also where two share a gloss.
+    assert events[-2]["top"] == [["s:2", "B", 0.4], ["s:3", "B", 0.3], ["s:1", "A", 0.1]]
+    # The whole answer to every cut is kept beside, for scoring within a part of the signs.
+    with np.load(tmp_path / "probs.npz") as doc:
+        assert doc["first_ms"].tolist() == [100, 500, 750] and doc["signs"].tolist() == signs
+        assert doc["probs"].shape == (3, 3) and np.isnan(doc["probs"][2]).all()
+        assert doc["probs"][1].tolist() == pytest.approx([0.1, 0.4, 0.3])

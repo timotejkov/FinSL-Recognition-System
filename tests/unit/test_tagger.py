@@ -239,12 +239,18 @@ def test_cut_signs_are_named_by_the_classifier(
     files = ["--model", demo[2], "--tagger", str(tmp_path / "tagger" / "tagger.pt")]
     assert main(["demo", *files, "--rescore", str(folder)]) == 2  # not cut one at a time
     capsys.readouterr()
-    assert main(["demo", *files, "--single-signs", "--rescore", str(folder)]) == 0
+    assert main(["demo", *files, "--single-signs", "--probs", str(tmp_path / "p.npz")]) == 2
+    capsys.readouterr()
+    scored = ["--single-signs", "--rescore", str(folder), "--probs", str(tmp_path / "p.npz")]
+    assert main(["demo", *files, *scored]) == 0
     doc = json.loads(capsys.readouterr().out)
     (row,) = doc["attempts"]
     assert doc["hand"] == "right" and row["cuts"] == len(whole) and row["outcome"] == "answered"
     assert row["top"][0][0] == model.signs[model.glosses.index(said[0][0][0])]
     assert len(row["top"]) == min(5, len(model.signs))
+    with np.load(tmp_path / "p.npz") as kept:
+        assert kept["probs"].shape == (len(whole), len(model.signs))
+        assert kept["signs"].tolist() == model.signs
 
 
 def test_tagger_refuses_what_it_cannot_use(streams: Store, tmp_path: Path) -> None:

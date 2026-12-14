@@ -511,7 +511,8 @@ def test_the_tagger_recogniser_reports_a_sign_cut_in_two_once() -> None:
     # A test recording counts every cut, the repeats too, each with its first and last ms.
     cuts = live.take_cuts()
     assert [c[:2] for c in cuts[:3]] == [(0, 360), (400, 760), (800, 1160)]
-    assert [c[2][0][0] for c in cuts if c[2]] == ["A", "A", "A", "A", "B", "A"]
+    assert all(c[2] is not None and c[2].shape == (3,) for c in cuts)
+    assert [int(np.argmax(c[2])) for c in cuts if c[2] is not None] == [0, 0, 0, 0, 1, 0]
     assert live.take_cuts() == []
     live._clip = deque(np.full((99, 2), np.nan, np.float32) for _ in range(70))
     assert live._classify((0, 10)) is None  # no hand in the cut: written down all the same

@@ -43,7 +43,7 @@ from .model.segment import L_SHOULDER, POSE, R_SHOULDER, WRISTS, Segment, Segmen
 from .model.spot import Decoder, Detection, window_scores
 from .model.tagger import Cutter, Tagger, TagStream
 from .model.train import SignModel
-from .testset import CONSENT, NOT_CUT, RETAKE, UNKNOWN, Recording, with_ids
+from .testset import CONSENT, NOT_CUT, RETAKE, UNKNOWN, Recording, best_signs
 
 HANDS = ("auto", "right", "left")
 
@@ -589,8 +589,9 @@ class TagRecogniser:
     # The sign last reported with confidence and the frame at which its cut ended.
     _said: tuple[int, int] | None = field(default=None, init=False, repr=False)
     last_cut: tuple[int, int] | None = field(default=None, init=False, repr=False)
-    # Every cut of the tagger since take_cuts: first and last ms, and what it was named.
-    _cuts: deque[tuple[int, int, list[tuple[str, float]] | None]] = field(
+    # Every cut of the tagger since take_cuts: first and last ms, and the probability of
+    # every sign for it.
+    _cuts: deque[tuple[int, int, np.ndarray | None]] = field(
         default_factory=lambda: deque(maxlen=64), init=False, repr=False
     )
     hint = "make a sign"
@@ -665,9 +666,12 @@ class TagRecogniser:
         named = self._named((max(first, self._first), end))
         return None if named is None else named[1]
 
-    def _named(self, cut: tuple[int, int]) -> tuple[Segment, list[tuple[str, float]], int] | None:
+    def _named(
+        self, cut: tuple[int, int]
+    ) -> tuple[Segment, list[tuple[str, float]], int, np.ndarray] | None:
         """The frames [first, end) of the stream with a little context, the best signs for
-        them and the index of the best; None for a cut without hands."""
+        them, the index of the best and the probability of every sign; None for a cut
+        without hands."""
         lo = max(self._first, cut[0] - self.context)
         hi = min(self._first + len(self._clip), cut[1] + self.context)
         clip = np.stack([self._clip[i - self._first] for i in range(lo, hi)])
@@ -687,17 +691,18 @@ class TagRecogniser:
         if probs is None:
             return None
         order = np.argsort(-probs)[: self.top]
-        return segment, [(self.model.glosses[i], float(probs[i])) for i in order], int(order[0])
+        result = [(self.model.glosses[i], float(probs[i])) for i in order]
+        return segment, result, int(order[0]), probs
 
     def _classify(self, cut: tuple[int, int]) -> list[tuple[str, float]] | None:
         """Name a cut of the tagger; None for a cut without hands or a repeat."""
         named = self._named(cut)
         ms = 1000.0 / self.model.fps
         times = int(self._t0 + cut[0] * ms), int(self._t0 + (cut[1] - 1) * ms)
-        self._cuts.append((*times, None if named is None else named[1]))
+        self._cuts.append((*times, None if named is None else named[3]))
         if named is None:
             return None
-        segment, result, best = named
+        segment, result, best, _ = named
         if self.confident(result):
             # The tagger often cuts one sign in two: the sign just reported, again in the
             # cut that follows without a gap, is not a second sign (spot.repeats).
@@ -715,9 +720,10 @@ class TagRecogniser:
     def confident(self, result: list[tuple[str, float]]) -> bool:
         return bool(result) and result[0][1] >= self.min_confidence
 
-    def take_cuts(self) -> list[tuple[int, int, list[tuple[str, float]] | None]]:
+    def take_cuts(self) -> list[tuple[int, int, np.ndarray | None]]:
         """The cuts of the tagger since the last call (the newest 64 at most), each as its
-        first and last ms and its best signs, None for a cut without hands. Unlike what
+        first and last ms and the probability of every sign of the model (they sum to less
+        than 1 by the share of an "other sign" class), None for a cut without hands. Unlike what
         ``feed`` returns, this leaves no cut out: a test recording counts them all."""
         cuts = list(self._cuts)
         self._cuts.clear()
@@ -904,11 +910,13 @@ def run(
                 # the prompt answers it, and the signer is not shown what it was taken for.
                 assert guide is not None and isinstance(recogniser, TagRecogniser)
                 model = recogniser.model
-                for cut_ms, end_ms, top in recogniser.take_cuts():
+                for cut_ms, end_ms, probs in recogniser.take_cuts():
                     if guide.current is None:
                         break  # after the last prompt nothing is a cut of the programme
-                    if record.cut(cut_ms, end_ms, with_ids(top, model.signs, model.glosses)):
-                        previous = answer(guide.record(top or []), "recorded")
+                    top = best_signs(probs, model.signs, model.glosses)
+                    if record.cut(cut_ms, end_ms, top):
+                        named = [(gloss, p) for _, gloss, p in top or []]
+                        previous = answer(guide.record(named), "recorded")
                         if guide.current is None:
                             record.finished(t)
             elif new is not None:
