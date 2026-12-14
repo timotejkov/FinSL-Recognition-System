@@ -13,7 +13,7 @@ Under development; nothing is released yet.
 | Part | State |
 | --- | --- |
 | Data import, landmark extraction, data audit | Working |
-| Sign classifier: training and testing on signers it has never seen | Working, accepted at a 30-sign vocabulary |
+| Sign classifier: training and testing on signers it has never seen | Working; close to the accuracy target at 30 to 50 signs, see [Results so far](#results-so-far) |
 | Camera demo | Working, not yet formally tested with signers |
 | Finding where signs start and end in continuous signing | Built, accuracy not yet good enough |
 | Larger vocabulary, test set recorded with fluent signers | In progress |
@@ -73,7 +73,7 @@ The code is in [`src/finsl/model/segment.py`](src/finsl/model/segment.py), [`spo
 
 **No choices made on test data.** Decisions such as when to stop training or which learning rate to use are made on a few signers set aside from the training folds. The test fold is used once, for the final score.
 
-**Metric.** The main figure is class-balanced top-5 accuracy: for each sign, how often the right answer is among the model's five best guesses, averaged over the signs. Averaging over signs rather than tokens stops a few very frequent signs from dominating the score. Top-1 accuracy is reported beside it. A vocabulary size is accepted when this figure reaches 0.90.
+**Metric.** A caller acts on the first answer, so the main figure is how often the first answer is the sign that was made. The model may also give no answer when its confidence is below a cut-off fixed before the test. The target is that at least 95% of the answers given are right and that at least 90% of the signs get an answer. Accuracy among the five best guesses (top-5) is reported beside it; it describes a caller that offers the user a list. On corpus tokens the figures are averaged over the signs rather than over the tokens, which stops a few very frequent signs from dominating the score.
 
 **Variations during training.** Each training example is changed slightly every time it is shown: start and end shifted, played faster or slower, scaled, stretched, rotated and moved a little, with some frames and occasionally a hand removed. This makes the model tolerant of different cameras and signing styles.
 
@@ -87,16 +87,25 @@ The code is in [`src/finsl/model/segment.py`](src/finsl/model/segment.py), [`spo
 
 ## Results so far
 
-All figures are class-balanced top-5 accuracy on signers the models were not trained on.
+Single signs, measured the way the demo runs: a dictionary video of a signer the model was not trained on is played whole, the system finds the sign in it and names it. With a confidence cut-off of 0.3:
 
-| Test | 30 signs | 209 signs |
+| Vocabulary | Videos | First answer right, no cut-off | Signs answered | Answers right |
+| --- | --- | --- | --- | --- |
+| 30 signs | 69 | 0.93 | 0.87 | 0.97 |
+| 50 signs | 108 | 0.92 | 0.88 | 0.97 |
+| 100 signs | 216 | 0.85 | 0.91 | 0.90 |
+| 209 signs | 420 | 0.81 | 0.87 | 0.87 |
+
+The target (0.90 answered, 0.95 right) is close at 30 to 50 signs and not met beyond. With so few videos the 30-sign figures are uncertain by about 7 points either way. When an application listens for 20 of the signs and should ignore the rest, the answers for those 20 are right 98% of the time, but 6 to 8% of the other signs also get an answer; refusing signs outside the vocabulary is the open problem.
+
+Signs cut out of fluent signing in the corpus by the annotators' marks, on signers the models were not trained on (averaged over the signs, six models averaged):
+
+| | 30 signs | 209 signs |
 | --- | --- | --- |
-| Corpus tokens, single model | 0.91 | 0.77 |
-| Corpus tokens, six models averaged | 0.95 | |
-| Signbank dictionary videos, six models averaged | 0.96 | 0.90 |
-| Suvi dictionary videos, six models averaged | 0.93 | 0.89 |
+| First answer right | 0.78 | 0.52 |
+| Right answer among the five best | 0.95 | 0.78 |
 
-These are scores for signs that have already been cut out. The corpus figures are recorded in [#14](https://github.com/timotejkov/FinSL-Recognition-System/issues/14) and the dictionary figures in [#61](https://github.com/timotejkov/FinSL-Recognition-System/issues/61). The 30-sign dictionary sets are small: 97 Signbank videos, and Suvi videos for only 15 of the 30 signs. Finding the signs in continuous signing has no accepted figure yet ([#85](https://github.com/timotejkov/FinSL-Recognition-System/issues/85)), and accuracy with live users has not been measured.
+The corpus figures are recorded in [#14](https://github.com/timotejkov/FinSL-Recognition-System/issues/14) and the dictionary figures in [#61](https://github.com/timotejkov/FinSL-Recognition-System/issues/61). Finding the signs in continuous signing has no accepted figure yet ([#85](https://github.com/timotejkov/FinSL-Recognition-System/issues/85)), and accuracy with live users has not been measured.
 
 ## Getting started
 
