@@ -415,6 +415,40 @@ def cmd_model_store_gislr(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return EXIT_OK
 
 
+def cmd_model_store_letters(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from .io_utils import sha256_file
+    from .model.letters import build_letter_store
+    from .model.tagger import load_tagger
+
+    doc = build_letter_store(
+        args.sessions,
+        load_tagger(args.tagger),
+        args.out,
+        tagger_sha256=sha256_file(args.tagger),
+        progress=_progress(args),
+    )
+    _emit(doc)
+    return EXIT_OK
+
+
+def cmd_model_letters(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from .io_utils import write_json
+    from .model.letters import check, fit_letters
+    from .model.store import open_store
+    from .model.train import resolve_device
+
+    store = open_store(args.store)
+    device = resolve_device(args.device)
+    if args.letters_command == "check":
+        doc = check(store, seed=args.seed, device=device, log=_progress(args))
+        if args.out is not None:
+            write_json(args.out, doc)
+    else:
+        doc = fit_letters(store, args.out, seed=args.seed, device=device)
+    _emit(doc)
+    return EXIT_OK
+
+
 def cmd_model_pretrain(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     from .model.store import open_store
     from .model.train import load_train_config, pretrain
@@ -868,6 +902,35 @@ def build_parser() -> argparse.ArgumentParser:
     gislr.add_argument("--limit", type=_positive_int, help="first N sequences only")
     gislr.add_argument("--quiet", action="store_true")
     gislr.set_defaults(func=cmd_model_store_gislr)
+    letter_store = store_kinds.add_parser(
+        "letters", help="letter samples recorded with the demo's capture mode"
+    )
+    letter_store.add_argument(
+        "--sessions", type=Path, nargs="+", required=True, help="capture session folders"
+    )
+    letter_store.add_argument(
+        "--tagger", type=Path, required=True, help="tagger.pt that cuts each letter"
+    )
+    letter_store.add_argument("--out", type=Path, required=True, help="store directory")
+    letter_store.add_argument("--quiet", action="store_true")
+    letter_store.set_defaults(func=cmd_model_store_letters)
+    letters = model_commands.add_parser("letters", help="the classifier of fingerspelled letters")
+    letters_commands = letters.add_subparsers(dest="letters_command", required=True)
+    for name, helptext, out_help in (
+        (
+            "check",
+            "leave each person out in turn and name their letters with a model of the others",
+            "file for the report",
+        ),
+        ("fit", "train on every sample and save letters.pt", "directory for the model"),
+    ):
+        letters_cmd = letters_commands.add_parser(name, help=helptext)
+        letters_cmd.add_argument("--store", type=Path, required=True, help="letter store")
+        letters_cmd.add_argument("--out", type=Path, required=name == "fit", help=out_help)
+        letters_cmd.add_argument("--seed", type=_non_negative_int, default=0)
+        letters_cmd.add_argument("--device", default="auto", help="auto, cpu, mps or cuda")
+        letters_cmd.add_argument("--quiet", action="store_true")
+        letters_cmd.set_defaults(func=cmd_model_letters)
     pretrain = model_commands.add_parser(
         "pretrain", help="pretrain the backbone on a pretraining store"
     )
