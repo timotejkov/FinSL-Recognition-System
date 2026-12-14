@@ -30,6 +30,7 @@ from . import __version__
 from .errors import ConfigError, InputMissingError
 from .io_utils import sha256_file
 from .model import features
+from .model.letters import LetterModel, load_letters
 from .model.spot import answer
 from .model.tagger import Tagger, load_tagger
 from .model.train import SignModel, load_models
@@ -57,11 +58,17 @@ class Recognizer:
     A result is given for every movement the tagger cuts as a sign, so also for a reach or
     a scratch, and none for a sign it did not cut. A model fitted with an extra class for
     other signs can call such a movement ``unknown`` by itself; a model without one can
-    only by ``min_confidence``."""
+    only by ``min_confidence``.
+
+    With a letter model (:meth:`load_letters`) the same recogniser names fingerspelled
+    letters made one at a time: the results have ``task`` ``letters``, a candidate's
+    ``sign_id`` is ``letter:A`` and its ``gloss`` the letter, and ``vocabulary`` is a
+    number of letters from A or a list of such ids. A letter model has no class for
+    movements that are not letters."""
 
     def __init__(
         self,
-        model: SignModel,
+        model: SignModel | LetterModel,
         tagger: Tagger,
         vocabulary: int | list[str] | None = None,
         min_confidence: float = 0.5,
@@ -94,6 +101,15 @@ class Recognizer:
             raise ConfigError("at least one model file is needed")
         model, cutter = load_models(paths), load_tagger(Path(tagger))
         digest = "+".join(sha256_file(p)[:12] for p in [*paths, Path(tagger)])
+        return cls(model, cutter, model_id=digest, **settings)
+
+    @classmethod
+    def load_letters(cls, letters: str | Path, tagger: str | Path, **settings: Any) -> Recognizer:
+        """A recogniser of fingerspelled letters from files: a letter model (``finsl model
+        letters fit``) and a tagger."""
+        paths = [Path(letters), Path(tagger)]
+        model, cutter = load_letters(paths[0]), load_tagger(paths[1])
+        digest = "+".join(sha256_file(p)[:12] for p in paths)
         return cls(model, cutter, model_id=digest, **settings)
 
     def listen_for(self, vocabulary: int | list[str] | None) -> None:
@@ -228,7 +244,7 @@ class Recognizer:
                 "signs": len(model.signs),
                 "vocabulary": len(self._allowed),
             },
-            "task": "isolated",
+            "task": "letters" if isinstance(model, LetterModel) else "isolated",
             "segment": {"start_ms": int(first_ms), "end_ms": int(last_ms)},
             "status": "unknown" if said is None else "recognised",
             "candidates": ranked,
