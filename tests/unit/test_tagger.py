@@ -232,7 +232,8 @@ def test_cut_signs_are_named_by_the_classifier(
 
     from finsl import testset
 
-    record = testset.Recording(tmp_path / "sets", "S01", {"hand": "right"})
+    header = {"hand": "right", "programme": [[model.signs[0], model.glosses[0], "a.mp4"]]}
+    record = testset.Recording(tmp_path / "sets", "S01", header)
     folder = record.start()
     record.prompt(1, model.signs[0], model.glosses[0], "a.mp4", 0)
     save_stream(folder, [k * 40 for k in range(len(clip))], list(clip), 1.0, folder / "stream.npz")
@@ -273,6 +274,9 @@ def test_cut_signs_are_named_by_the_classifier(
     assert (one["signer"], two["session"]) == ("S01", "S01-002")
     assert one["attempts"] == two["attempts"] == [row]
     assert doc["pooled"]["last"]["signed"] == 2
+    # The programme of the session has one sign: one round each, counted apart as well.
+    assert one["heard"]["rounds"] == [{k: one["heard"][k] for k in ("last", "first")}]
+    assert [r["last"]["signed"] for r in doc["pooled"]["rounds"]] == [2]
     with np.load(tmp_path / "p" / "S01-001.npz") as kept:
         assert kept["probs"].shape == (len(whole), len(model.signs))
         assert kept["signs"].tolist() == model.signs

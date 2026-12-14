@@ -595,7 +595,10 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 "summary": summary(rows),
             }
             if allowed is not None:
-                doc["heard"] = heard(rows, probs, model.signs, allowed, a.min_confidence, a.strict)
+                size = len(session["programme"]) if session.get("programme") else None
+                doc["heard"] = heard(
+                    rows, probs, model.signs, allowed, a.min_confidence, a.strict, size
+                )
                 counts.append(doc["heard"])
             sessions.append({**doc, "attempts": rows})
         out: dict[str, Any] = {"sessions": sessions}

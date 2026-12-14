@@ -300,6 +300,7 @@ def heard(
     allowed: list[int],
     threshold: float,
     strict: bool = False,
+    round_size: int | None = None,
 ) -> dict[str, Any]:
     """The counts of a session for a caller that listens for the signs ``allowed`` (indices
     into the model's ``signs``) and takes an answer at ``threshold``
@@ -311,20 +312,50 @@ def heard(
     ``answered`` and how many answers were ``right``. A prompt without a cut and a first
     cut without hands are not answered. Prompts for other signs are ``outside`` what the
     caller listens for, and any answer to them is a wrong one (``outside_answered``). As
-    in :func:`summary`, for the ``last`` and the ``first`` appearance of each prompt."""
+    in :func:`summary`, for the ``last`` and the ``first`` appearance of each prompt.
+
+    A session goes through its signs several times. With ``round_size``, the number of
+    signs of the programme, the same counts are also given for each time through, as
+    ``rounds``: prompt ``n`` belongs to round ``(n - 1) // round_size``."""
     last, first = _tries(rows)
-    return {
-        "last": _heard(last, probs, signs, allowed, threshold, strict),
-        "first": _heard(first, probs, signs, allowed, threshold, strict),
-    }
+
+    def count(part: list[dict[str, Any]]) -> dict[str, int]:
+        return _heard(part, probs, signs, allowed, threshold, strict)
+
+    out: dict[str, Any] = {"last": count(last), "first": count(first)}
+    if round_size is not None:
+        if round_size < 1:
+            raise ValueError("round_size must be 1 or more")
+        n = max((r["n"] for r in rows), default=0)
+        out["rounds"] = [
+            {
+                "last": count([r for r in last if (r["n"] - 1) // round_size == k]),
+                "first": count([r for r in first if (r["n"] - 1) // round_size == k]),
+            }
+            for k in range(-(-n // round_size))
+        ]
+    return out
 
 
 def pooled(counts: list[dict[str, Any]]) -> dict[str, Any]:
-    """The counts of several sessions (:func:`heard`) added up."""
-    return {
-        which: {k: sum(c[which][k] for c in counts) for k in counts[0][which]}
-        for which in ("last", "first")
-    }
+    """The counts of several sessions (:func:`heard`) added up, and round by round where
+    the sessions give rounds: the first rounds of all together, the second, and so on (a
+    session that ended early adds nothing to the rounds it did not reach)."""
+
+    def add(parts: list[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            which: {k: sum(c[which][k] for c in parts) for k in parts[0][which]}
+            for which in ("last", "first")
+        }
+
+    out = add(counts)
+    rounds = max((len(c.get("rounds", [])) for c in counts), default=0)
+    if rounds:
+        out["rounds"] = [
+            add([c["rounds"][k] for c in counts if k < len(c.get("rounds", []))])
+            for k in range(rounds)
+        ]
+    return out
 
 
 class Cuts(Protocol):

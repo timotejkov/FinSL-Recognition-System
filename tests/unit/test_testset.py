@@ -261,3 +261,15 @@ def test_a_session_is_counted_for_a_caller_that_listens_for_some_signs() -> None
     assert S.heard(rows, probs, signs, [0, 1], 0.7)["last"]["answered"] == 1
     twice = S.pooled([got, got])
     assert twice["last"]["signed"] == 8 and twice["first"]["right"] == 2
+    # Round by round: the programme has three signs, so prompts 4 to 6 are the second time.
+    by_round = S.heard(rows, probs, signs, [0, 1], 0.3, round_size=3)
+    assert by_round["last"] == got["last"]
+    assert [r["last"] for r in by_round["rounds"]] == [
+        {"signed": 2, "answered": 2, "right": 1, "outside": 1, "outside_answered": 1},
+        {"signed": 2, "answered": 0, "right": 0, "outside": 0, "outside_answered": 0},
+    ]
+    # A session that stopped after its first round adds nothing to the second.
+    short = S.heard(rows[:3], probs, signs, [0, 1], 0.3, round_size=3)
+    both = S.pooled([by_round, short])
+    assert len(short["rounds"]) == 1 and [r["last"]["signed"] for r in both["rounds"]] == [4, 2]
+    assert both["last"]["signed"] == 6 and "rounds" not in twice
