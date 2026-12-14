@@ -527,7 +527,16 @@ def cmd_model_fit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
 
 def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    from .demo import Guide, Recogniser, Spotter, TagRecogniser, guide_items, replay, run
+    from .demo import (
+        Guide,
+        Recogniser,
+        Spotter,
+        TagRecogniser,
+        guide_items,
+        programme_items,
+        replay,
+        run,
+    )
     from .landmarks.backends import make_backend
     from .model.train import load_models
 
@@ -550,12 +559,71 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
             raise ConfigError("--replay goes with neither --guide nor --log")
         replay(recogniser, a.replay)
         return EXIT_OK
+    if a.rescore is not None:
+        from .testset import attempts, rescore, summary
+
+        if not isinstance(recogniser, TagRecogniser) or not recogniser.single:
+            raise ConfigError("--rescore needs --tagger with --single-signs")
+        header = a.rescore / "session.json"
+        if not header.is_file():
+            raise InputMissingError(f"no test recording at {a.rescore}")
+        # The signer's hand is a fact of the session, not a setting to measure with.
+        hand = json.loads(header.read_text(encoding="utf-8"))["hand"]
+        recogniser.hand, recogniser.top = hand, 5
+        rows = attempts(rescore(a.rescore, recogniser, model.signs, model.glosses, a.probs))
+        _emit({"session": a.rescore.name, "hand": hand, "summary": summary(rows), "attempts": rows})
+        return EXIT_OK
+    if a.probs is not None:
+        raise ConfigError("--probs goes with --rescore")
     guide = None
-    if a.guide is not None:
+    # A test recording goes through the signs three times unless told otherwise, each time
+    # in another order: one try per sign says little about a signer.
+    rounds = a.rounds or (3 if a.record is not None else 1)
+    if a.guide is not None and a.guide_file is not None:
+        raise ConfigError("give the signs as --guide or as --guide-file, not both")
+    if a.guide is not None or a.guide_file is not None:
         if a.videos is None:
-            raise ConfigError("--guide needs --videos, the folder of reference videos")
-        glosses = [g.strip() for g in a.guide.split(",") if g.strip()]
-        guide = Guide(guide_items(model, glosses, a.videos, a.rounds))
+            raise ConfigError("a guided test needs --videos, the folder of reference videos")
+        if a.guide_file is not None:
+            from .testset import read_programme
+
+            items = programme_items(model, read_programme(a.guide_file), a.videos)
+        else:
+            glosses = [g.strip() for g in a.guide.split(",") if g.strip()]
+            items = guide_items(model, glosses, a.videos)
+        guide = Guide(items * rounds)
+    record = None
+    if a.record is not None:
+        from .model.tagger import SINGLE_PAUSE_MS
+        from .testset import Recording, file_hashes, programme_seed, shuffled
+
+        if guide is None or not (a.tagger and a.single_signs) or a.signer is None:
+            raise ConfigError(
+                "--record needs --signer, the signs (--guide or --guide-file) and --tagger "
+                "with --single-signs"
+            )
+        if a.log is not None:
+            raise ConfigError("--record stores no pictures: it does not go with --log")
+        record = Recording(a.record, a.signer, {})
+        seed = programme_seed(a.signer, record.number())
+        guide = Guide(shuffled(items, rounds, seed))
+        assert isinstance(recogniser, TagRecogniser)
+        recogniser.top = 5
+        record.header = {
+            "hand": a.hand,
+            "min_confidence": a.min_confidence,
+            "prior_correction": not a.no_prior_correction,
+            "single_signs": True,
+            "pause_ms": SINGLE_PAUSE_MS,
+            "models": file_hashes(a.model),
+            "tagger": file_hashes([a.tagger])[0],
+            "programme_seed": seed,
+            "rounds": rounds,
+            "programme": [
+                [model.signs[model.glosses.index(gloss)], gloss, video.name]
+                for gloss, video in items
+            ],
+        }
     run(
         make_backend(cfg["landmarks"]),
         recogniser,
@@ -563,6 +631,7 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         video=a.video,
         log=a.log,
         guide=guide,
+        record=record,
     )
     return EXIT_OK
 
@@ -892,7 +961,40 @@ def build_parser() -> argparse.ArgumentParser:
         "the answers",
     )
     dm.add_argument("--videos", type=Path, help="folder of Signbank reference videos (--guide)")
-    dm.add_argument("--rounds", type=_positive_int, default=1, help="times through --guide")
+    dm.add_argument(
+        "--rounds",
+        type=_positive_int,
+        help="times through the signs of a guided test (default 1, with --record 3)",
+    )
+    dm.add_argument(
+        "--record",
+        type=Path,
+        metavar="DIR",
+        help="keep the guided session as a test recording in DIR/<signer>-NNN: landmarks, "
+        "prompts and cuts, no picture (personal data); the programme is in an order of "
+        "the signer's own",
+    )
+    dm.add_argument("--signer", help="a code for the signer of --record, not a name")
+    dm.add_argument(
+        "--guide-file",
+        type=Path,
+        metavar="TSV",
+        help="the signs of a guided test from a file instead of --guide: tab-separated "
+        "with the columns sign_id, gloss, video (file name of the reference video)",
+    )
+    dm.add_argument(
+        "--probs",
+        type=Path,
+        metavar="NPZ",
+        help="with --rescore: also write the probability of every sign for every cut to this file",
+    )
+    dm.add_argument(
+        "--rescore",
+        type=Path,
+        metavar="SESSION",
+        help="measure this model and tagger on a session folder of --record: its "
+        "landmarks are cut and named anew against the recorded prompts",
+    )
     dm.add_argument(
         "--no-prior-correction",
         action="store_true",
