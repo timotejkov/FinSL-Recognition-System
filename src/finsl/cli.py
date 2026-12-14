@@ -680,7 +680,12 @@ def build_parser() -> argparse.ArgumentParser:
     bsrc = bm.add_mutually_exclusive_group(required=True)
     bsrc.add_argument("--video", type=Path, help="video file to feed the backend")
     bsrc.add_argument("--camera", type=int, help="camera index to feed the backend")
-    bm.add_argument("--frames", type=_positive_int, default=300, help="frames to time (300)")
+    bm.add_argument(
+        "--frames",
+        type=_positive_int,
+        default=300,
+        help="frames to read (default 300); the first 10 warm the backend up and are not timed",
+    )
     bm.add_argument("--backend", choices=["mediapipe-holistic", "synthetic"])
     bm.add_argument("--model", help="Holistic Landmarker .task file")
     bm.add_argument("--out", type=Path, help="also write the report here")
