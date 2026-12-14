@@ -12,7 +12,7 @@ from finsl.demo import Recogniser, Spotter, hand_note, replay, save_stream
 from finsl.errors import ConfigError, DataFormatError, InputMissingError
 from finsl.model import train as T
 from finsl.model.segment import span_rule
-from finsl.model.spot import Decoder, spot, window_scores
+from finsl.model.spot import Decoder, answer, spot, window_scores
 from finsl.model.store import Store, StoreWriter, open_store
 
 from .test_demo import _stream
@@ -578,3 +578,23 @@ def test_a_sign_cut_in_two_is_reported_once() -> None:
         (0, 0, 20, 0.9), (0, 25, 35, 0.7), (1, 35, 45, 0.8), (1, 55, 75, 0.8),
     ]  # fmt: skip
     assert (found[0].start, found[0].at) == (10, 20)
+
+
+def test_an_answer_is_given_among_the_allowed_signs_only() -> None:
+    # Four signs and an extra class with what is left of 1 (0.1).
+    probs = np.array([0.5, 0.3, 0.06, 0.04])
+    # All signs allowed: the first guess with its own probability.
+    assert answer(probs, [0, 1, 2, 3], 0.3) == (0, pytest.approx(0.5))
+    # The likeliest sign is not listened for: the best allowed one answers, with its
+    # share among the allowed signs and the extra class (0.3 of 0.3 + 0.06 + 0.1).
+    sign, confidence = answer(probs, [1, 2], 0.3) or (-1, 0.0)
+    assert sign == 1 and confidence == pytest.approx(0.3 / 0.46)
+    assert answer(probs, [1, 2], 0.7) is None  # below the threshold
+    # The extra class is likelier than every allowed sign: unknown at any threshold.
+    assert answer(probs, [2, 3], 0.0) is None
+    # A cut the model gives wholly to the extra class.
+    assert answer(np.zeros(4), [0, 1], 0.0) is None
+    with pytest.raises(ValueError):
+        answer(probs, [], 0.3)
+    with pytest.raises(ValueError):
+        answer(probs, [1, 1], 0.3)

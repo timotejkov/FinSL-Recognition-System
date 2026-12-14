@@ -225,3 +225,24 @@ def merged(before: Detection, new: Detection) -> Detection:
     two, reaching over both cuts."""
     best = new if new.prob > before.prob else before
     return Detection(best.sign, best.prob, best.at, best.start, best.scores, before.first, new.last)
+
+
+def answer(probs: np.ndarray, allowed: list[int], threshold: float) -> tuple[int, float] | None:
+    """The answer for a cut sign when only the signs ``allowed`` (indices into the model's
+    signs) may be answered, or None for "unknown". ``probs`` are the probabilities of all
+    the model's signs; what they lack to 1 is the model's extra class (another sign, no
+    sign). The answer is the likeliest allowed sign with its probability among the allowed
+    signs and the extra class together, so that signs the caller does not listen for do
+    not take confidence from the ones it does. It is "unknown" when that probability is
+    below ``threshold`` or the extra class is likelier than every allowed sign."""
+    if not allowed or len(set(allowed)) != len(allowed):
+        raise ValueError("allowed must name at least one sign, each once")
+    p = np.asarray(probs, dtype=np.float64)
+    extra = max(0.0, 1.0 - float(p.sum()))
+    among = p[allowed]
+    best = int(np.argmax(among))
+    total = float(among.sum()) + extra
+    if total <= 0 or among[best] < extra:
+        return None
+    confidence = float(among[best]) / total
+    return (allowed[best], confidence) if confidence >= threshold else None
