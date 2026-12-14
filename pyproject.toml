@@ -64,7 +64,6 @@ path = "src/finsl/__init__.py"
 packages = ["src/finsl"]
 
 [tool.pytest.ini_options]
-# Acceptance tests run in their own workflow (acceptance.yml) with their own requirements.
 testpaths = ["tests/unit"]
 addopts = "-ra --strict-markers"
 markers = [
@@ -75,8 +74,6 @@ markers = [
 line-length = 100
 target-version = "py310"
 src = ["src", "tests"]
-# The acceptance harness has its own requirements and lint rules (acceptance.yml).
-extend-exclude = ["tests/acceptance"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
