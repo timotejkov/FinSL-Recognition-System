@@ -14,7 +14,7 @@ import pytest
 from finsl.errors import ConfigError, DataFormatError
 from finsl.landmarks.cache import cache_key, entry_path
 from finsl.landmarks.format import LandmarkSequence
-from finsl.model import features as F
+from finsl.model import features
 from finsl.model.segment import signing_span, span_rule
 from finsl.model.store import (
     build_cache_store,
@@ -51,7 +51,7 @@ def _signer_frames(
     for i in range(25):
         x, y = base.get(i, (0.5, 0.3 + 0.01 * i))
         pose[:, i, 0], pose[:, i, 1], pose[:, i, 2], pose[:, i, 3] = x, y, 0.0, 1.0
-    for k, p in enumerate(F.LIP_POINTS):
+    for k, p in enumerate(features.LIP_POINTS):
         face[:, p, :2] = (0.48 + 0.0005 * k, 0.30)
         face[:, p, 2] = 0
     t = np.linspace(0, 1, n)
@@ -73,9 +73,9 @@ def _signer_frames(
     return {"pose": pose, "face": face, **hands}
 
 
-def _raw(parts: dict[str, np.ndarray], fps: float = FPS) -> F.RawFrames:
+def _raw(parts: dict[str, np.ndarray], fps: float = FPS) -> features.RawFrames:
     n = len(parts["pose"])
-    return F.RawFrames(
+    return features.RawFrames(
         t_ms=(np.arange(n) * 1000 / fps).astype(np.int64),
         pose=parts["pose"],
         face=parts["face"],
@@ -88,61 +88,63 @@ def _raw(parts: dict[str, np.ndarray], fps: float = FPS) -> F.RawFrames:
 
 
 def test_mirror_index_is_an_involution_that_swaps_hands() -> None:
-    assert (F.MIRROR_INDEX[F.MIRROR_INDEX] == np.arange(F.N_POINTS)).all()
-    rh, lh = F.SLICES["right_hand"], F.SLICES["left_hand"]
-    assert (F.MIRROR_INDEX[rh] == np.arange(lh.start, lh.stop)).all()
-    pose0 = F.SLICES["pose"].start
-    ls, rs = pose0 + F.POSE_POINTS.index(11), pose0 + F.POSE_POINTS.index(12)
-    assert F.MIRROR_INDEX[ls] == rs
+    assert (features.MIRROR_INDEX[features.MIRROR_INDEX] == np.arange(features.N_POINTS)).all()
+    rh, lh = features.SLICES["right_hand"], features.SLICES["left_hand"]
+    assert (features.MIRROR_INDEX[rh] == np.arange(lh.start, lh.stop)).all()
+    pose0 = features.SLICES["pose"].start
+    ls, rs = pose0 + features.POSE_POINTS.index(11), pose0 + features.POSE_POINTS.index(12)
+    assert features.MIRROR_INDEX[ls] == rs
 
 
 def test_normalise_centres_on_shoulders_and_scales_by_their_width() -> None:
     rng = np.random.default_rng(0)
-    pts = F.select_points(_raw(_signer_frames(10, 0, rng)))
-    norm = F.normalise(pts)
+    pts = features.select_points(_raw(_signer_frames(10, 0, rng)))
+    norm = features.normalise(pts)
     assert norm is not None
-    pose0 = F.SLICES["pose"].start
-    ls = norm[:, pose0 + F.POSE_POINTS.index(11)]
-    rs = norm[:, pose0 + F.POSE_POINTS.index(12)]
+    pose0 = features.SLICES["pose"].start
+    ls = norm[:, pose0 + features.POSE_POINTS.index(11)]
+    rs = norm[:, pose0 + features.POSE_POINTS.index(12)]
     assert np.allclose((ls + rs) / 2, 0, atol=0.05)
     assert np.allclose(np.linalg.norm(ls - rs, axis=1), 1, atol=0.05)
 
 
 def test_normalise_needs_shoulders() -> None:
-    pts = np.full((5, F.N_POINTS, 2), np.nan, np.float32)
-    assert F.normalise(pts) is None
+    pts = np.full((5, features.N_POINTS, 2), np.nan, np.float32)
+    assert features.normalise(pts) is None
 
 
 def test_missing_points_stay_nan() -> None:
     rng = np.random.default_rng(0)
     parts = _signer_frames(8, 0, rng)
     parts["left_hand"][3:5] = np.nan
-    feats = F.featurise(_raw(parts), FPS, 1.0)
+    feats = features.featurise(_raw(parts), FPS, 1.0)
     assert feats is not None
-    assert np.isnan(feats[3:5, F.SLICES["left_hand"]]).all()
-    assert np.isfinite(feats[2, F.SLICES["left_hand"]]).all()
+    assert np.isnan(feats[3:5, features.SLICES["left_hand"]]).all()
+    assert np.isfinite(feats[2, features.SLICES["left_hand"]]).all()
 
 
 def test_resample_uses_timestamps_and_never_invents_frames() -> None:
-    pts = np.arange(7, dtype=np.float32)[:, None, None] * np.ones((1, F.N_POINTS, 2), np.float32)
+    pts = np.arange(7, dtype=np.float32)[:, None, None] * np.ones(
+        (1, features.N_POINTS, 2), np.float32
+    )
     t = np.array([0, 20, 40, 60, 80, 100, 120])  # 50 fps
-    out = F.resample(pts, t, 25.0)
+    out = features.resample(pts, t, 25.0)
     assert out.shape[0] == 4  # 0, 40, 80, 120 ms
     assert list(out[:, 0, 0]) == [0, 2, 4, 6]
 
 
 def test_left_dominant_signer_is_mirrored_to_right_dominant() -> None:
     rng = np.random.default_rng(1)
-    right_raw = F.featurise(_raw(_signer_frames(30, 1, rng)), FPS, 1.0)
-    left_raw = F.featurise(_raw(_signer_frames(30, 1, rng, left_dominant=True)), FPS, 1.0)
+    right_raw = features.featurise(_raw(_signer_frames(30, 1, rng)), FPS, 1.0)
+    left_raw = features.featurise(_raw(_signer_frames(30, 1, rng, left_dominant=True)), FPS, 1.0)
     assert right_raw is not None and left_raw is not None
-    right, left = F.prepare(right_raw), F.prepare(left_raw)
+    right, left = features.prepare(right_raw), features.prepare(left_raw)
     assert right is not None and left is not None
-    assert not F.left_dominant(F.normalise(right_raw))  # type: ignore[arg-type]
-    assert F.left_dominant(F.normalise(left_raw))  # type: ignore[arg-type]
+    assert not features.left_dominant(features.normalise(right_raw))  # type: ignore[arg-type]
+    assert features.left_dominant(features.normalise(left_raw))  # type: ignore[arg-type]
     # After mirroring, the moving hand is the right hand in both, on the same path.
-    rw = right[:, F.SLICES["right_hand"].start]
-    lw = left[:, F.SLICES["right_hand"].start]
+    rw = right[:, features.SLICES["right_hand"].start]
+    lw = left[:, features.SLICES["right_hand"].start]
     assert np.allclose(rw, lw, atol=0.1)
 
 
@@ -151,26 +153,28 @@ def test_mirroring_is_decided_on_the_window_only() -> None:
     left = _signer_frames(30, 1, rng, left_dominant=True)
     right = _signer_frames(30, 1, rng)
     both = {k: np.concatenate([left[k], right[k]]) for k in left}
-    pts = F.featurise(_raw(both), FPS, 1.0)
+    pts = features.featurise(_raw(both), FPS, 1.0)
     assert pts is not None
-    first, second = F.prepare(pts[:30]), F.prepare(pts[30:])
+    first, second = features.prepare(pts[:30]), features.prepare(pts[30:])
     assert first is not None and second is not None
     # Each window is shown right-dominant, whatever the neighbouring frames do.
     assert np.allclose(
-        first[:, F.SLICES["right_hand"].start], second[:, F.SLICES["right_hand"].start], atol=0.1
+        first[:, features.SLICES["right_hand"].start],
+        second[:, features.SLICES["right_hand"].start],
+        atol=0.1,
     )
 
 
 def test_aspect_puts_both_axes_in_image_height_units() -> None:
     rng = np.random.default_rng(5)
     parts = _signer_frames(10, 0, rng)
-    square = F.featurise(_raw(parts), FPS, 1.0)
-    wide = F.featurise(_raw(parts), FPS, 16 / 9)
+    square = features.featurise(_raw(parts), FPS, 1.0)
+    wide = features.featurise(_raw(parts), FPS, 16 / 9)
     assert square is not None and wide is not None
     assert np.allclose(wide[..., 0], square[..., 0] * 16 / 9, equal_nan=True)
     assert np.allclose(wide[..., 1], square[..., 1], equal_nan=True)
     with pytest.raises(ValueError):
-        F.featurise(_raw(parts), FPS, 0.0)
+        features.featurise(_raw(parts), FPS, 0.0)
 
 
 def _face(n: int, aspect: float) -> np.ndarray:
@@ -185,17 +189,17 @@ def _face(n: int, aspect: float) -> np.ndarray:
 
 
 def test_face_shape_ratio_reveals_the_image_aspect() -> None:
-    assert F.face_shape_ratio(_face(5, 1.0)) == pytest.approx(1.2)
-    assert F.face_shape_ratio(_face(5, 9 / 16)) == pytest.approx(1.2 * 9 / 16)
-    assert F.face_shape_ratio(np.full((3, 478, 2), np.nan)) is None
+    assert features.face_shape_ratio(_face(5, 1.0)) == pytest.approx(1.2)
+    assert features.face_shape_ratio(_face(5, 9 / 16)) == pytest.approx(1.2 * 9 / 16)
+    assert features.face_shape_ratio(np.full((3, 478, 2), np.nan)) is None
 
 
 def test_hand_side_agreement_detects_image_side_labels() -> None:
     rng = np.random.default_rng(2)
     parts = _signer_frames(20, 0, rng)
-    assert F.hand_side_agreement(_raw(parts)) == pytest.approx(1.0)
+    assert features.hand_side_agreement(_raw(parts)) == pytest.approx(1.0)
     swapped = dict(parts, left_hand=parts["right_hand"], right_hand=parts["left_hand"])
-    assert F.hand_side_agreement(_raw(swapped)) == pytest.approx(0.0)
+    assert features.hand_side_agreement(_raw(swapped)) == pytest.approx(0.0)
 
 
 # -------------------------------------------------------------------------------- stores
@@ -283,7 +287,7 @@ def test_corpus_store_holds_annotated_spans_with_context(tmp_path: Path) -> None
     assert first["span"] == [0, 25]  # no context before the first token
     later = next(it for it in st.items if it["clip_id"] == "cfinsl-p1:s0:0:1")
     assert later["span"] == [5, 30] and later["length"] == 35
-    assert st.clip(0).shape[1:] == (F.N_POINTS, 2)
+    assert st.clip(0).shape[1:] == (features.N_POINTS, 2)
     assert meta["report"]["face_ratio_median"] == pytest.approx(1.2, abs=0.01)
 
 
@@ -411,9 +415,11 @@ def test_network_ignores_padding() -> None:
     torch.manual_seed(0)
     net = SignNet(3, NetConfig(dim=32, blocks=1, heads=2, max_len=16)).eval()
     rng = np.random.default_rng(0)
-    clip = torch.from_numpy(F.prepare(F.featurise(_raw(_signer_frames(10, 0, rng)), FPS, 1.0)))  # type: ignore[arg-type]
+    clip = torch.from_numpy(
+        features.prepare(features.featurise(_raw(_signer_frames(10, 0, rng)), FPS, 1.0))
+    )  # type: ignore[arg-type]
     x1, m1 = clip[None], torch.ones(1, 10, dtype=torch.bool)
-    x2 = torch.full((1, 14, F.N_POINTS, 2), float("nan"))
+    x2 = torch.full((1, 14, features.N_POINTS, 2), float("nan"))
     x2[:, :10] = clip
     m2 = torch.zeros(1, 14, dtype=torch.bool)
     m2[:, :10] = True
@@ -549,7 +555,9 @@ def test_dictionary_span_is_the_signing_between_the_rests(tmp_path: Path) -> Non
 def _clip_features(segs: list[dict[str, np.ndarray]]) -> np.ndarray:
     for seg in segs:
         seg["face"] = _face(len(seg["pose"]), 1.0)
-    feats = F.featurise(_raw({k: np.concatenate([g[k] for g in segs]) for k in segs[0]}), FPS, 1.0)
+    feats = features.featurise(
+        _raw({k: np.concatenate([g[k] for g in segs]) for k in segs[0]}), FPS, 1.0
+    )
     assert feats is not None
     return feats
 
@@ -682,16 +690,16 @@ def test_train_view_is_centred_on_the_test_window(tmp_path: Path) -> None:
 
 def test_annotated_hand_decides_mirroring_over_motion() -> None:
     rng = np.random.default_rng(1)
-    pts = F.featurise(_raw(_signer_frames(30, 1, rng, left_dominant=True)), FPS, 1.0)
+    pts = features.featurise(_raw(_signer_frames(30, 1, rng, left_dominant=True)), FPS, 1.0)
     assert pts is not None
-    by_motion = F.prepare(pts)
+    by_motion = features.prepare(pts)
     assert by_motion is not None
     for hands, flipped in (("right", False), ("both", False), ("left", True)):
-        view = F.prepare(pts, mirrored=F.mirror_for_hands(hands))
+        view = features.prepare(pts, mirrored=features.mirror_for_hands(hands))
         assert view is not None
         same = np.allclose(view, by_motion, equal_nan=True)
         assert same == flipped  # the motion rule mirrors this clip
-    assert F.mirror_for_hands("unknown") is None and F.mirror_for_hands(None) is None
+    assert features.mirror_for_hands("unknown") is None and features.mirror_for_hands(None) is None
 
 
 @pytest.mark.parametrize(
@@ -765,7 +773,9 @@ def test_summary_weighs_every_sign_equally_across_folds(tmp_path: Path) -> None:
     root = tmp_path / "store"
     root.mkdir()
     (root / "store.json").write_text("{}")
-    store = Store(root, {"items": len(items)}, items, np.zeros((0, F.N_POINTS, 2), np.float16))
+    store = Store(
+        root, {"items": len(items)}, items, np.zeros((0, features.N_POINTS, 2), np.float16)
+    )
     # Sign 2 ranked last of eight, below five other signs.
     scores = np.array([0.4, 0.3, 0.01, 0.1, 0.08, 0.05, 0.04, 0.02], np.float32)
     fingerprint = {"vocabulary_sha256": _digest(vocab), "corpus_store_sha256": _sha(root)}
@@ -815,7 +825,9 @@ def test_summary_of_an_incomplete_arm_ignores_the_missing_runs(tmp_path: Path) -
     root = tmp_path / "store"
     root.mkdir()
     (root / "store.json").write_text("{}")
-    store = Store(root, {"items": len(items)}, items, np.zeros((0, F.N_POINTS, 2), np.float16))
+    store = Store(
+        root, {"items": len(items)}, items, np.zeros((0, features.N_POINTS, 2), np.float16)
+    )
     fingerprint = {"vocabulary_sha256": _digest(vocab), "corpus_store_sha256": _sha(root)}
     offset = 0
     for f in range(5):
@@ -1195,7 +1207,9 @@ def test_summary_reports_seed_averaged_and_frequency_adjusted_scores(tmp_path: P
     root = tmp_path / "store"
     root.mkdir()
     (root / "store.json").write_text("{}")
-    store = Store(root, {"items": len(items)}, items, np.zeros((0, F.N_POINTS, 2), np.float16))
+    store = Store(
+        root, {"items": len(items)}, items, np.zeros((0, features.N_POINTS, 2), np.float16)
+    )
     fingerprint = {"vocabulary_sha256": _digest(vocab), "corpus_store_sha256": _sha(root)}
     seed0 = [0.5, 0.4, 0.03, 0.03, 0.02, 0.02]
     seed1 = {0: [0.6, 0.3, 0.04, 0.03, 0.02, 0.01], 1: [0.3, 0.6, 0.04, 0.03, 0.02, 0.01]}

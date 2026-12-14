@@ -36,18 +36,18 @@ import numpy as np
 from .. import __version__
 from ..errors import DataFormatError, InputMissingError
 from ..io_utils import sha256_file, utc_now, write_json
-from . import features as F
+from . import features
 from .segment import signing_span, span_rule
 
 SCHEMA = "finsl.feature-store/1"
 LAYOUT = {
     "version": 3,
-    "points": F.N_POINTS,
+    "points": features.N_POINTS,
     "coords": ["x", "y"],
     "units": "image-height (x scaled by width/height)",
-    "slices": {k: [v.start, v.stop] for k, v in F.SLICES.items()},
-    "pose_points": F.POSE_POINTS,
-    "lip_points": F.LIP_POINTS,
+    "slices": {k: [v.start, v.stop] for k, v in features.SLICES.items()},
+    "pose_points": features.POSE_POINTS,
+    "lip_points": features.LIP_POINTS,
     "normalisation": "per-window shoulder-midpoint-centre/shoulder-width-scale",
     "dominant_hand": "per-window mirrored-to-right-by-wrist-motion",
 }
@@ -80,9 +80,9 @@ def open_store(root: Path) -> Store:
     items = [json.loads(x) for x in (root / "items.jsonl").read_text(encoding="utf-8").splitlines()]
     n = int(meta["frames"])
     frames = (
-        np.memmap(root / "frames.f16", dtype=np.float16, mode="r", shape=(n, F.N_POINTS, 2))
+        np.memmap(root / "frames.f16", dtype=np.float16, mode="r", shape=(n, features.N_POINTS, 2))
         if n
-        else np.zeros((0, F.N_POINTS, 2), np.float16)
+        else np.zeros((0, features.N_POINTS, 2), np.float16)
     )
     if len(items) != meta["items"]:
         raise DataFormatError(
@@ -152,8 +152,8 @@ def _cache_raw(npz: Path) -> tuple[np.ndarray, dict[str, np.ndarray], float]:
             "pose": z["pose"][:, :, :2],
             "left_hand": z["left_hand"][:, :, :2],
             "right_hand": z["right_hand"][:, :, :2],
-            "lips": face[:, F.LIP_POINTS, :2],
-            "face_ratio": face[:, list(F.FACE_RATIO_POINTS), :2],
+            "lips": face[:, features.LIP_POINTS, :2],
+            "face_ratio": face[:, list(features.FACE_RATIO_POINTS), :2],
         }
     return t, parts, aspect
 
@@ -161,9 +161,9 @@ def _cache_raw(npz: Path) -> tuple[np.ndarray, dict[str, np.ndarray], float]:
 def _face_ratio_of(points4: np.ndarray, aspect: float) -> float | None:
     """Face shape ratio from the four ratio points (T, 4, 2), x scaled by the aspect."""
     full = np.full((len(points4), 468, 2), np.nan, np.float32)
-    full[:, list(F.FACE_RATIO_POINTS)] = points4
+    full[:, list(features.FACE_RATIO_POINTS)] = points4
     full[..., 0] *= aspect
-    return F.face_shape_ratio(full)
+    return features.face_shape_ratio(full)
 
 
 def _check_hand_sides(agreement: list[float], what: str) -> float | None:
@@ -244,7 +244,7 @@ def build_cache_store(
                 end = int(r["end_ms"]) if r.get("end_ms") is not None else end_of_unit
                 lo = int(np.searchsorted(t_ms, start - context_ms, side="left"))
                 hi = int(np.searchsorted(t_ms, end + context_ms, side="left"))
-                raw = F.RawFrames(
+                raw = features.RawFrames(
                     t_ms=t_ms[lo:hi],
                     pose=parts["pose"][lo:hi],
                     face=parts["lips"][lo:hi],
@@ -252,7 +252,7 @@ def build_cache_store(
                     right_hand=parts["right_hand"][lo:hi],
                     face_is_lips=True,
                 )
-                feats = F.featurise(raw, fps, aspect)
+                feats = features.featurise(raw, fps, aspect)
                 if feats is None:
                     skipped += 1
                     continue
@@ -267,17 +267,21 @@ def build_cache_store(
                         continue
                     s0, s1 = signing
                     span_shares.append((s1 - s0) / len(feats))
-                view = F.normalise(feats[s0:s1], F.shoulder_frame(feats)) if s1 > s0 else None
+                view = (
+                    features.normalise(feats[s0:s1], features.shoulder_frame(feats))
+                    if s1 > s0
+                    else None
+                )
                 if view is None:
                     skipped += 1
                     continue
-                agr = F.hand_side_agreement(raw)
+                agr = features.hand_side_agreement(raw)
                 if agr is not None:
                     agreement.append(agr)
                 ratio = _face_ratio_of(parts["face_ratio"][lo:hi], aspect)
                 if ratio is not None:
                     ratios.append(ratio)
-                left_spans += int(F.left_dominant(view))
+                left_spans += int(features.left_dominant(view))
                 w.add(
                     feats,
                     {
@@ -363,7 +367,7 @@ def build_stream_store(
             last = max(int(r["end_ms"]) for r in unit_rows)
             lo = int(np.searchsorted(t_ms, first - margin_ms, side="left"))
             hi = int(np.searchsorted(t_ms, last + margin_ms, side="left"))
-            raw = F.RawFrames(
+            raw = features.RawFrames(
                 t_ms=t_ms[lo:hi],
                 pose=parts["pose"][lo:hi],
                 face=parts["lips"][lo:hi],
@@ -371,7 +375,7 @@ def build_stream_store(
                 right_hand=parts["right_hand"][lo:hi],
                 face_is_lips=True,
             )
-            feats = F.featurise(raw, fps, aspect)
+            feats = features.featurise(raw, fps, aspect)
             if feats is None:
                 skipped += len(unit_rows)
                 continue
@@ -498,7 +502,7 @@ def estimate_gislr_aspect(
     for row in rows[::step][:sample]:
         frames, parts = gislr_frames(s.read(row["path"]))
         if len(frames):
-            r = F.face_shape_ratio(parts["face"])
+            r = features.face_shape_ratio(parts["face"])
             if r is not None:
                 ratios.append(r)
     if not ratios:
@@ -544,22 +548,22 @@ def build_gislr_store(
                 skipped += 1
                 continue
             t_ms = np.round((frames - frames[0]) * 1000.0 / source_fps).astype(np.int64)
-            raw = F.RawFrames(
+            raw = features.RawFrames(
                 t_ms=t_ms,
                 pose=parts["pose"],
                 face=parts["face"],
                 left_hand=parts["left_hand"],
                 right_hand=parts["right_hand"],
             )
-            feats = F.featurise(raw, fps, float(aspect["aspect"]))
+            feats = features.featurise(raw, fps, float(aspect["aspect"]))
             if feats is None:
                 skipped += 1
                 continue
-            agr = F.hand_side_agreement(raw)
+            agr = features.hand_side_agreement(raw)
             if agr is not None:
                 agreement.append(agr)
-            view = F.normalise(feats)
-            left_spans += int(view is not None and F.left_dominant(view))
+            view = features.normalise(feats)
+            left_spans += int(view is not None and features.left_dominant(view))
             w.add(
                 feats,
                 {
