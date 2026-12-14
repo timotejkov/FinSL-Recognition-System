@@ -226,6 +226,7 @@ Each result is a dictionary: `status` is `recognised` or `unknown` (a model trai
 | Listen for a few signs only | `vocabulary=["signbank:1591", "signbank:1073"]`, or `rec.listen_for([...])` at any time |
 | Ignore other signs more firmly | `strict=True`: a movement the model takes for a sign outside your list is `unknown` |
 | Recognise a left-handed signer | `hand="left"` |
+| Recognise fingerspelled letters | `Recognizer.load_letters("letters.pt", tagger="tagger.pt")`: results have `task` `letters`, and a candidate's `gloss` is the letter |
 | Use landmarks you already have | `rec.feed(t_ms, points)` for each frame, then `rec.end()` |
 
 Nothing leaves the computer: landmarks and recognition run locally.
@@ -268,7 +269,7 @@ The corpus holds too few fingerspelled letters to learn them from (a few hundred
    finsl model letters fit --store work/store-letters --out work/letters
    ```
 
-The demo and `finsl.Recognizer` do not use the letter model yet. The code is in [`src/finsl/letters.py`](src/finsl/letters.py) (recording) and [`src/finsl/model/letters.py`](src/finsl/model/letters.py) (store, model, check).
+From your own program, `Recognizer.load_letters("work/letters/letters.pt", tagger="work/tagger/tagger.pt")` gives a recogniser that names letters made one at a time (see [Using it from your own program](#using-it-from-your-own-program)). The demo does not show letters yet. The code is in [`src/finsl/letters.py`](src/finsl/letters.py) (recording) and [`src/finsl/model/letters.py`](src/finsl/model/letters.py) (store, model, check).
 
 ### Signing without pauses
 
