@@ -520,6 +520,28 @@ def test_a_model_trained_on_both_views_is_never_mirrored(
                 T.cross_validate(corpus, VOCAB, cfg, tmp_path / "cv", seeds=[0], arms={"s": None})
 
 
+def test_dictionary_clips_can_be_shown_several_times_an_epoch(
+    stores: tuple[Store, Store], tmp_path: Path
+) -> None:
+    corpus, dictionary = stores
+    base = {**CFG.to_dict(), "background": 0.0, "epochs": 1}
+    once = T.fit(corpus, VOCAB, {}, T.TrainConfig.from_dict(base), tmp_path / "1", dictionary=dictionary)  # fmt: skip
+    cfg = T.TrainConfig.from_dict({**base, "dictionary_repeat": 5})
+    more = T.fit(corpus, VOCAB, {}, cfg, tmp_path / "5", dictionary=dictionary)
+    clips = once["dictionary_clips"]
+    assert clips > 0 and more["dictionary_clips"] == clips and more["dictionary_repeat"] == 5
+    assert more["train_clips"] == once["train_clips"] + 4 * clips
+    assert once["fingerprint"] != more["fingerprint"]
+    with pytest.raises(ConfigError, match="1 or more"):
+        T.TrainConfig.from_dict({"dictionary_repeat": 0})
+    for refused in (T.cross_validate, T.pretrain):
+        with pytest.raises(ConfigError, match="dictionary_repeat is for a final fit"):
+            if refused is T.pretrain:
+                T.pretrain(corpus, cfg, tmp_path / "p")
+            else:
+                T.cross_validate(corpus, VOCAB, cfg, tmp_path / "cv", seeds=[0], arms={"s": None})
+
+
 def test_the_status_line_names_the_hand_the_signer_is_taken_to_have(model: T.SignModel) -> None:
     assert hand_note(model, "right") == "right-handed"
     assert hand_note(model, "left") == "left-handed"

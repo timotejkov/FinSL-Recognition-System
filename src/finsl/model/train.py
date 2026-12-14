@@ -99,6 +99,13 @@ class TrainConfig:
     # needs no decision about the signer's dominant hand (which wrist motion gets wrong
     # for a third of signs, and a fixed right hand gets wrong for a left-handed signer).
     both_views: bool = False
+    # How many times an epoch shows each dictionary clip of a sign in the vocabulary, each
+    # time cut and augmented anew. Dictionary clips are the only signs made one at a time,
+    # as at a camera, and a few per sign: among the corpus tokens of 209 signs they are
+    # under 2% of the examples. A final fit (``fit``) only. The repeats are examples like
+    # any other: they count as training clips of their sign in the prior correction, and
+    # the "no sign" class (``background``, a share of the sign examples) grows with them.
+    dictionary_repeat: int = 1
     net: NetConfig = field(default_factory=NetConfig)
 
     def __post_init__(self) -> None:
@@ -111,6 +118,8 @@ class TrainConfig:
             raise ConfigError("backbone_lr_scale must be 0 or more")
         if not self.background >= 0:
             raise ConfigError("background must be 0 or more")
+        if self.dictionary_repeat < 1:
+            raise ConfigError("dictionary_repeat must be 1 or more")
         if self.spot_windows and not self.background:
             raise ConfigError("spot_windows needs the background setting above 0")
         if self.spot_windows and not self.background_windows:
@@ -563,6 +572,8 @@ def pretrain(
         raise ConfigError("background is for a final fit (`finsl model fit`)")
     if cfg.both_views:
         raise ConfigError("both_views is for a final fit (`finsl model fit`)")
+    if cfg.dictionary_repeat != 1:
+        raise ConfigError("dictionary_repeat is for a final fit (`finsl model fit`)")
     labels = sorted({it["label"] for it in store.items})
     lab = {k: i for i, k in enumerate(labels)}
     signers = sorted({it["signer_id"] for it in store.items})
@@ -751,7 +762,7 @@ def fit(
         if it["label"] in lab and it.get("fold") is not None
     ]
     dict_ex = dictionary_examples(dictionary, lab, set())
-    examples += dict_ex
+    examples += dict_ex * cfg.dictionary_repeat
     counts = np.bincount([e.label for e in examples], minlength=len(vocabulary))
     if (counts == 0).any():
         missing = [s for s, c in zip(vocabulary, counts, strict=True) if c == 0]
@@ -803,6 +814,7 @@ def fit(
         "signs": len(vocabulary),
         "train_clips": len(examples),
         "dictionary_clips": len(dict_ex),
+        "dictionary_repeat": cfg.dictionary_repeat,
         "background_clips": kinds,
         "background_store_sha256": sha256_file(background_store.root / "store.json")
         if background_store is not None
@@ -989,6 +1001,8 @@ def run_fingerprint(
         del learn["background_windows"]
     if not learn["both_views"]:
         del learn["both_views"]
+    if learn["dictionary_repeat"] == 1:
+        del learn["dictionary_repeat"]
     return {
         "vocabulary_sha256": _digest(vocabulary),
         "train_config_sha256": _digest(learn),
@@ -1112,6 +1126,8 @@ def cross_validate(
         raise ConfigError("background is for a final fit (`finsl model fit`)")
     if cfg.both_views:
         raise ConfigError("both_views is for a final fit (`finsl model fit`)")
+    if cfg.dictionary_repeat != 1:
+        raise ConfigError("dictionary_repeat is for a final fit (`finsl model fit`)")
     cit_idx: list[int] = []
     cit_ref: dict[str, Any] | None = None
     if citation is not None:
