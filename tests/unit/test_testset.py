@@ -310,3 +310,19 @@ def test_rounds_are_told_from_the_session_as_it_is_recorded(tmp_path: Path) -> N
     with pytest.raises(DataFormatError, match="once a round"):
         S.round_size({"programme": shown, "rounds": 1}, rows)
     assert S.round_size({}, rows) is None
+
+
+def test_a_last_answer_taken_back_reopens_the_programme() -> None:
+    events = [
+        _prompt(1, 1000),
+        _cut(1500, (9, 0.9)),  # a stray movement answered the last prompt
+        {"event": "finished", "t": 2000},
+        _key(S.RETAKE, 1, 2500),
+        _prompt(1, 2500),
+        _cut(3000, (1, 0.8)),  # and the session was closed before it was written as finished
+    ]
+    rows = S.attempts(events)
+    assert [(r["retaken"], r["outcome"], r["top"]) for r in rows] == [
+        (True, "answered", [["s:9", 0.9]]),
+        (False, "answered", [["s:1", 0.8]]),
+    ]
