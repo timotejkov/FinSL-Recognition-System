@@ -563,7 +563,7 @@ def test_the_guided_view_fills_a_screen_and_keeps_long_sign_names_whole() -> Non
     name, hint = lines(2 * tall)[1][1], lines(2 * tall)[-1][1]
     assert name >= 200 and name > 4 * hint and len(lines(100)) == 8
     # When a recording is through, the page says that the window closes by itself.
-    done = guide_lines(("valmis, kiitos / finished, thank you", ""), "", True, 900)
+    done = guide_lines(("valmis, kiitos / finished, thank you", ""), "", True, 900, closing=True)
     assert [text for text, _ in done][1] == "ikkuna sulkeutuu / the window closes"
     # A window of unknown size or a very wide one: text and video in a panel at the side.
     side = guided_view(cv2, picture, reference, lines, (0, 0))

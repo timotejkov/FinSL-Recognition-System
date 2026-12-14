@@ -394,7 +394,7 @@ ANSWER_PAUSE_MS = 600
 # that ends by closing the terminal leaves no chance to save then.
 STREAM_SAVED_MS = 30_000
 # How long the last page of a test recording is shown before the window closes.
-RECORD_CLOSES_MS = 4000
+RECORD_CLOSES_MS = 8000
 WINDOW = "FinSL demo (q: quit)"
 
 
@@ -502,13 +502,14 @@ def boxed(cv2: Any, frame: np.ndarray | None, width: int, height: int) -> np.nda
 
 
 def guide_lines(
-    heading: tuple[str, str], previous: str, recording: bool, unit: int
+    heading: tuple[str, str], previous: str, recording: bool, unit: int, closing: bool = False
 ) -> list[tuple[str, int]]:
     """The text of the guided view as (text, font size) for a unit of size: where the
-    programme is and the sign to make (or how it ended), the last answer, the keys."""
+    programme is and the sign to make (or how it ended), the last answer, the keys.
+    ``closing`` is the last page of a test recording, which closes by itself."""
     small, large = heading
     keys = ["u: take back the last answer", "n: not recognised, next sign"]
-    if recording and not small.startswith("sign"):  # the programme is through
+    if closing:
         return [(small, unit // 14), ("ikkuna sulkeutuu / the window closes", unit // 24)]
     if recording:  # a test signer reads Finnish first
         keys = [
@@ -1158,7 +1159,8 @@ def run(
                     if record is not None
                     else ("finished", guide.summary())
                 )
-                lines = partial(guide_lines, heading, previous, record is not None)
+                closing = record is not None and item is None
+                lines = partial(guide_lines, heading, previous, record is not None, closing=closing)
                 bgr = guided_view(cv2, bgr, frame, lines, window)
             cv2.imshow(WINDOW, fitted(bgr, window))
             key = cv2.waitKey(1) & 0xFF
@@ -1172,7 +1174,7 @@ def run(
                     finished_at = None
                 elif finished_at is None:
                     finished_at = t
-                elif t - finished_at >= RECORD_CLOSES_MS:
+                elif t - finished_at >= RECORD_CLOSES_MS and key != ord("u"):
                     break
             if key == ord("n") and guide is not None and guide.current is not None:
                 said, said_cuts = [], []
