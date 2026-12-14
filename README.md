@@ -15,6 +15,7 @@ Under development; nothing is released yet.
 | Data import, landmark extraction, data audit | Working |
 | Sign classifier: training and testing on signers it has never seen | Working; close to the accuracy target at 30 to 50 signs, see [Results so far](#results-so-far) |
 | Camera demo | Working, not yet formally tested with signers |
+| Interface for other programs (`finsl.Recognizer`) | Working for single signs |
 | Finding where signs start and end in continuous signing | Built, accuracy not yet good enough |
 | Larger vocabulary, test set recorded with fluent signers | In progress |
 | Speed benchmark on minimum-class hardware | Open ([#11](https://github.com/timotejkov/FinSL-Recognition-System/issues/11)) |
@@ -189,6 +190,39 @@ A window opens with the camera picture and the landmarks drawn over it. Stand so
 - With `--log DIR`, the session is saved in `DIR` (personal data: keep it out of the repository).
 - To record a test of single signs, add `--tagger T --single-signs --guide ... --videos DIR --record SETS --signer S01`. The signer agrees on the screen first and is then shown the signs in an order of their own, and never what the demo took a sign for, so that nobody adapts to the model. `SETS/S01-001` holds the landmarks of the session, the prompts and every cut with its five best signs, and no picture or video. The first cut after a prompt is the answer. `n` marks a sign that was made and not cut, `k` a sign the signer does not know (left out of the score), `u` shows the last sign again (both tries are kept). `--guide-file FILE` takes the programme from a tab-separated file with the columns `sign_id`, `gloss` and `video` instead of `--guide`. `finsl demo --model M --tagger T --single-signs --rescore SETS/S01-001 SETS/S02-001` scores recordings again with other models, without the signers. With `--vocabulary 30 --min-confidence 0.3` it also counts, for a caller that listens for the model's first 30 signs and takes an answer from a confidence of 0.3, how many of the signs were answered and how many answers were right, per recording and together, and for each time through the signs. Without `--rounds`, a recording goes through the signs three times, each time in another order. The recording is personal data: keep it out of the repository.
 
+### Using it from your own program
+
+The package gives your program a result for every sign a person makes, with a pause between signs. It finds the signs as `finsl demo --tagger T --single-signs` does, not by the rest position that the plain demo of step 7 uses. Every movement the sign finder takes for a sign gets a result, so a reach for a cup can come out as a sign, and a sign it misses gets none.
+
+1. Have two files ready: a sign model (`model.pt` from step 6) and a sign finder (`tagger.pt`, see [Signing without pauses](#signing-without-pauses)), which tells where a sign starts and ends.
+2. Load them and read results:
+
+```python
+from finsl import Recognizer
+
+rec = Recognizer.load(
+    models=["work/model/model.pt"],   # several fits of one model are averaged
+    tagger="work/tagger/tagger.pt",
+    vocabulary=30,                    # answer among the model's first 30 signs
+    min_confidence=0.3,               # below this the answer is "unknown"
+)
+for result in rec.stream(camera=0):   # or rec.recognize_video("clip.mp4")
+    if result["status"] == "recognised":
+        best = result["candidates"][0]
+        print(best["gloss"], best["p"])
+```
+
+Each result is a dictionary: `status` is `recognised` or `unknown` (a model trained with an "other sign" class can say `unknown` by itself; the model of step 6 can only by `min_confidence`), `candidates` holds up to five signs, best first, each with its Signbank id (`sign_id`), its `gloss` and a probability `p`, and `segment` gives the start and end of the sign in milliseconds. The full description is in [`result.schema.json`](src/finsl/schemas/result.schema.json).
+
+| You want to | Do this |
+| --- | --- |
+| Listen for a few signs only | `vocabulary=["signbank:1591", "signbank:1073"]`, or `rec.listen_for([...])` at any time |
+| Ignore other signs more firmly | `strict=True`: a movement the model takes for a sign outside your list is `unknown` |
+| Recognise a left-handed signer | `hand="left"` |
+| Use landmarks you already have | `rec.feed(t_ms, points)` for each frame, then `rec.end()` |
+
+Nothing leaves the computer: landmarks and recognition run locally.
+
 ### Measuring accuracy
 
 To find out how good a model with these settings is, run the cross-validation described under [Training and evaluation](#training-and-evaluation). It trains five models per seed, so it takes five times as long as step 6.
@@ -249,6 +283,7 @@ Nothing here is redistributed with the repository. Each source has its own terms
 src/finsl/data/        importers for CFinSL and dictionary exports, manifest, folds
 src/finsl/landmarks/   MediaPipe backend and the landmark cache
 src/finsl/model/       features, feature stores, classifier, sign finding, training and cross-validation
+src/finsl/recognizer.py the interface for other programs (`finsl.Recognizer`)
 src/finsl/demo.py      live camera demo
 src/finsl/benchmark.py speed benchmark of landmark extraction
 src/finsl/schemas/     formal descriptions (JSON Schema) of the files the tool reads and writes
