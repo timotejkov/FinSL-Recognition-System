@@ -38,6 +38,8 @@ from .train import resolve_device
 TAGGER_SCHEMA = "finsl.sign-tagger/1"
 BEGIN, INSIDE, OUTSIDE = 0, 1, 2
 N_INPUTS = 4 * F.N_POINTS + 2
+# Signs made one at a time: a sign is over after this long without signing.
+SINGLE_PAUSE_MS = 600
 
 
 @dataclass(frozen=True)
@@ -152,25 +154,35 @@ class TaggerNet(nn.Module):
         return self.out(h), state
 
 
-def decode(probs: np.ndarray, begin: float, min_frames: int = 3) -> list[tuple[int, int]]:
+def decode(
+    probs: np.ndarray, begin: float, min_frames: int = 3, pause: int = 1
+) -> list[tuple[int, int]]:
     """The signs in a stream of tag probabilities (T, 3), as [first frame, end frame): a
     sign runs while "no sign" is not the likelier half, and is split where the begin tag
-    peaks above ``begin``. Signs shorter than ``min_frames`` are dropped."""
-    signing = probs[:, OUTSIDE] < 0.5
+    peaks above ``begin``. It ends with the first of ``pause`` frames of no sign in a
+    row; a shorter stretch of no sign is part of the sign. Signs shorter than
+    ``min_frames`` are dropped."""
     b = probs[:, BEGIN]
     out: list[tuple[int, int]] = []
     start: int | None = None
+    gap: int | None = None  # where the stretch of no sign that the sign is in began
     for t in range(len(probs)):
+        signing = probs[t, OUTSIDE] < 0.5
         if start is None:
-            if signing[t]:
+            start, gap = (t, None) if signing else (None, None)
+        elif not signing:
+            gap = t if gap is None else gap
+            if t + 1 - gap >= pause:
+                out.append((start, gap))
+                start = gap = None
+        else:
+            gap = None
+            peak = b[t] > begin and b[t] > b[t - 1] and (t + 1 == len(b) or b[t] >= b[t + 1])
+            if peak and t - start >= min_frames:
+                out.append((start, t))
                 start = t
-            continue
-        peak = b[t] > begin and b[t] > b[t - 1] and (t + 1 == len(b) or b[t] >= b[t + 1])
-        if not signing[t] or (peak and t - start >= min_frames):
-            out.append((start, t))
-            start = t if signing[t] else None
     if start is not None:
-        out.append((start, len(probs)))
+        out.append((start, len(probs) if gap is None else gap))
     return [(s0, s1) for s0, s1 in out if s1 - s0 >= min_frames]
 
 
@@ -216,11 +228,24 @@ class Tagger:
         p = torch.softmax(logits[0].double(), dim=1).numpy()
         return np.asarray(p[self.delay :])
 
+    def cutting(self, single: bool = False) -> tuple[float, int]:
+        """The begin threshold and pause (frames) to cut with. ``single`` is for signs
+        made one at a time with a pause between them: such a sign is never split, and
+        ends only after :data:`SINGLE_PAUSE_MS` without signing. On dictionary clips the
+        rule for running signing cut a third of the signs in two; this one gives one cut
+        for 95% of them."""
+        return (math.inf, round(SINGLE_PAUSE_MS * self.fps / 1000)) if single else (self.begin, 1)
+
     def segments(
-        self, clip: np.ndarray, begin: float | None = None, min_frames: int = 3
+        self,
+        clip: np.ndarray,
+        begin: float | None = None,
+        min_frames: int = 3,
+        single: bool = False,
     ) -> list[tuple[int, int]]:
         """The signs in ``clip`` as [first frame, end frame)."""
-        return decode(self.probabilities(clip), begin or self.begin, min_frames)
+        threshold, pause = self.cutting(single)
+        return decode(self.probabilities(clip), begin or threshold, min_frames, pause)
 
 
 class TagStream:
@@ -267,12 +292,14 @@ class TagStream:
 
 class Cutter:
     """:func:`decode` for a stream: fed the tag probabilities frame by frame, it gives each
-    sign as soon as it has ended, which is one frame after its last (the begin peak that
-    splits two signs shows only with the frame after it)."""
+    sign as soon as it has ended: one frame after its last where a begin peak splits two
+    signs (the peak shows only with the frame after it), and with the last of the
+    ``pause`` frames of no sign that end it otherwise."""
 
-    def __init__(self, begin: float, min_frames: int = 3) -> None:
-        self.begin, self.min_frames = begin, min_frames
+    def __init__(self, begin: float, min_frames: int = 3, pause: int = 1) -> None:
+        self.begin, self.min_frames, self.pause = begin, min_frames, pause
         self._start: int | None = None
+        self._gap: int | None = None
         self._recent: list[np.ndarray] = []  # probabilities of the last two frames
         self._t = 0  # frames taken in
 
@@ -286,20 +313,26 @@ class Cutter:
         t = self._t - 1 if last else self._t - 2
         now = self._recent[-1] if last else self._recent[-2]
         signing = bool(now[OUTSIDE] < 0.5)
+        cut = None
         if self._start is None:
-            self._start = t if signing else None
-            return None
-        before = self._recent[-2] if last else self._recent[-3]
-        peak = (
-            now[BEGIN] > self.begin
-            and now[BEGIN] > before[BEGIN]
-            and (last or now[BEGIN] >= self._recent[-1][BEGIN])
-        )
-        if signing and not (peak and t - self._start >= self.min_frames):
-            return None
-        cut = (self._start, t)
-        self._start = t if signing else None
-        return cut if cut[1] - cut[0] >= self.min_frames else None
+            self._start, self._gap = (t, None) if signing else (None, None)
+        elif not signing:
+            self._gap = t if self._gap is None else self._gap
+            if t + 1 - self._gap >= self.pause:
+                cut = (self._start, self._gap)
+                self._start = self._gap = None
+        else:
+            self._gap = None
+            before = self._recent[-2] if last else self._recent[-3]
+            peak = (
+                now[BEGIN] > self.begin
+                and now[BEGIN] > before[BEGIN]
+                and (last or now[BEGIN] >= self._recent[-1][BEGIN])
+            )
+            if peak and t - self._start >= self.min_frames:
+                cut = (self._start, t)
+                self._start = t
+        return cut if cut is not None and cut[1] - cut[0] >= self.min_frames else None
 
     def step(self, probs: np.ndarray) -> tuple[int, int] | None:
         """Add the tag probabilities (3,) of the next frame; returns [first frame, end
@@ -315,8 +348,8 @@ class Cutter:
         self._recent = [self._recent[0], *self._recent] if len(self._recent) < 2 else self._recent
         out = [self._decide(last=True)]
         if self._start is not None:
-            out.append((self._start, self._t))
-            self._start = None
+            out.append((self._start, self._t if self._gap is None else self._gap))
+            self._start = self._gap = None
         self._t = 0
         return [c for c in out if c is not None and c[1] - c[0] >= self.min_frames]
 
