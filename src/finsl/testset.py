@@ -39,14 +39,19 @@ from .io_utils import sha256_file, utc_now, write_json
 from .model.spot import answer
 
 SESSION_SCHEMA = "finsl.test-session/1"
+# What the signer agrees to, as the privacy notice has it. Shown before anything is stored
+# and kept word for word in session.json.
 CONSENT = [
     "This records a test of the sign recogniser.",
     "Only the landmark points of your body, hands and face are stored,",
     "with a code for you instead of your name. No video and no picture.",
     "The recording is used to test the recogniser and for nothing else.",
-    "",
-    "space: I agree, start        q: quit, nothing is stored",
+    "It is not used for training and is not shared or published.",
+    "It is kept while the tested versions are maintained. You can withdraw",
+    "at any time: give your code to the person running the test, and the",
+    "recording is deleted.",
 ]
+CONSENT_KEYS = "space: I agree, start        q: quit, nothing is stored"
 # What a signer can say of a prompt instead of signing it.
 NOT_CUT = "not_cut"  # signed, and the recogniser cut nothing: a miss
 UNKNOWN = "unknown"  # does not know or use this sign: not a test of the recogniser
@@ -102,7 +107,7 @@ class Recording:
                 "schema": SESSION_SCHEMA,
                 "signer": self.signer,
                 "agreed_at": utc_now(),
-                "consent": " ".join(line for line in CONSENT[:4]),
+                "consent": " ".join(CONSENT),
                 "code_version": __version__,
                 "camera": camera,
                 **self.header,

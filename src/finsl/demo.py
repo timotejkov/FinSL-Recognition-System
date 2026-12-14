@@ -43,7 +43,7 @@ from .model.segment import L_SHOULDER, POSE, R_SHOULDER, WRISTS, Segment, Segmen
 from .model.spot import Decoder, Detection, window_scores
 from .model.tagger import Cutter, Tagger, TagStream
 from .model.train import SignModel
-from .testset import CONSENT, NOT_CUT, RETAKE, UNKNOWN, Recording, best_signs
+from .testset import CONSENT, CONSENT_KEYS, NOT_CUT, RETAKE, UNKNOWN, Recording, best_signs
 
 HANDS = ("auto", "right", "left")
 
@@ -598,16 +598,23 @@ def camera_rate(cap: Any, frames: int = 15) -> dict[str, Any]:  # pragma: no cov
     return {"picture": size, "fps": round(frames / (time.perf_counter() - t0), 1)}
 
 
-def agreed(cv2: Any) -> bool:  # pragma: no cover - needs a display
+def consent_page(signer: str) -> np.ndarray:
+    """The page a signer reads before a test recording: what is stored, and their code,
+    which they need to have the recording deleted later."""
+    lines = [
+        (f"Your code: {signer}", 56),
+        ("", 28),
+        *((line, 32) for line in CONSENT),
+        ("", 28),
+        (CONSENT_KEYS, 36),
+    ]
+    return guide_text(720, 1280, lines)
+
+
+def agreed(cv2: Any, signer: str) -> bool:  # pragma: no cover - needs a display
     """Show what a test recording stores and wait for the signer: True for space (agreed),
     False for q or Esc."""
-    from PIL import Image, ImageDraw
-
-    img = Image.new("RGB", (1280, 720))
-    draw = ImageDraw.Draw(img)
-    for k, line in enumerate(CONSENT):
-        draw.text((80, 180 + 60 * k), line, font=_font(34), fill=(255, 255, 255))
-    page = np.ascontiguousarray(np.asarray(img)[:, :, ::-1])
+    page = consent_page(signer)
     while True:
         cv2.imshow(WINDOW, fitted(page, window_size(cv2)))
         key = cv2.waitKey(50) & 0xFF
@@ -996,7 +1003,7 @@ def run(
     prompted = -1  # the place in the programme of the prompt last written to the record
     open_window(cv2)
     if record is not None:
-        if not agreed(cv2):
+        if not agreed(cv2, record.signer):
             cap.release()
             cv2.destroyAllWindows()
             return

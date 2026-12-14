@@ -568,3 +568,15 @@ def test_the_guided_view_fills_a_screen_and_keeps_long_sign_names_whole() -> Non
     # A line that is too long is set smaller, not cut off.
     narrow = guide_text(200, 150, [("NIIN-JUURI_ja_paljon_muuta", 60)])
     assert narrow.max() == 255 and not narrow[:, -4:].any()
+
+
+def test_the_consent_page_shows_the_signers_code_and_every_line() -> None:
+    from finsl.demo import consent_page
+    from finsl.testset import CONSENT
+
+    page = consent_page("S01")
+    assert page.shape == (720, 1280, 3) and page.max() == 255
+    assert not page[:, -24:].any() and not page[-24:].any()  # no line runs off the page
+    # The code is what a signer gives to have the recording deleted: it is on the page.
+    assert (consent_page("S02") != page).any()
+    assert any("withdraw" in line for line in CONSENT) and any("code" in line for line in CONSENT)
