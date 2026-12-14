@@ -115,7 +115,7 @@ These steps take you from nothing to a model running on your camera. Steps 3 to 
 
 ### Trying it without training
 
-The development models recognise 209 signs made one at a time. They are not a release. A first reading, from one fluent signer outside the training data who made each of 50 signs once: listening for all 209 signs, as the command in step 3 does, the first answer was right for 31 of the 50 signs. Listening only for the model's first 30 signs (`vocabulary=30` in `finsl.Recognizer`), 19 of the 30 got an answer and all 19 were correct, while 3 of the 20 other signs were wrongly given an answer. Expect wrong answers.
+The development models recognise 209 signs made one at a time. They are not a release. A first reading, from one fluent signer outside the training data who made each of 50 signs once: listening for all 209 signs with the confidence cut-off of 0.3, as the command below does, 34 of the 50 signs got an answer and 29 of those were correct. Listening only for the model's first 30 signs (`vocabulary=30` in `finsl.Recognizer`), 19 of the 30 got an answer and all 19 were correct, while 3 of the 20 other signs were wrongly given an answer. Expect wrong answers.
 
 1. Do step 1 below: it installs the package and fetches the landmark model.
 2. Download the four `.pt` files from the [development pre-release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-14) into one folder. Its model card says what they were trained on and how they were measured. They are under CC BY-NC-SA 4.0: non-commercial use only.
