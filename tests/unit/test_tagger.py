@@ -239,16 +239,41 @@ def test_cut_signs_are_named_by_the_classifier(
     files = ["--model", demo[2], "--tagger", str(tmp_path / "tagger" / "tagger.pt")]
     assert main(["demo", *files, "--rescore", str(folder)]) == 2  # not cut one at a time
     capsys.readouterr()
-    assert main(["demo", *files, "--single-signs", "--probs", str(tmp_path / "p.npz")]) == 2
+    assert main(["demo", *files, "--single-signs", "--probs", str(tmp_path / "p")]) == 2
+    assert main(["demo", *files, "--single-signs", "--vocabulary", "2"]) == 2
     capsys.readouterr()
-    scored = ["--single-signs", "--rescore", str(folder), "--probs", str(tmp_path / "p.npz")]
-    assert main(["demo", *files, *scored]) == 0
+    scored = ["--single-signs", "--rescore", str(folder), "--probs", str(tmp_path / "p")]
+    assert main(["demo", *files, *scored, "--vocabulary", "9"]) == 2  # more than the model has
+    capsys.readouterr()
+    listening = ["--vocabulary", str(len(model.signs)), "--min-confidence", "0"]
+    assert main(["demo", *files, *scored, *listening]) == 0
     doc = json.loads(capsys.readouterr().out)
-    (row,) = doc["attempts"]
-    assert doc["hand"] == "right" and row["cuts"] == len(whole) and row["outcome"] == "answered"
+    (session,) = doc["sessions"]
+    (row,) = session["attempts"]
+    assert session["hand"] == "right" and row["cuts"] == len(whole)
+    assert row["outcome"] == "answered"
     assert row["top"][0][0] == model.signs[model.glosses.index(said[0][0][0])]
     assert len(row["top"]) == min(5, len(model.signs))
-    with np.load(tmp_path / "p.npz") as kept:
+    # A caller that listens for every sign at any confidence hears the first guess.
+    right = int(row["top"][0][0] == model.signs[0])
+    assert doc["listening"] == {"vocabulary": len(model.signs), "threshold": 0.0, "strict": False}
+    assert doc["pooled"] == session["heard"]
+    assert session["heard"]["last"] == {
+        "signed": 1, "answered": 1, "right": right, "outside": 0, "outside_answered": 0,
+    }  # fmt: skip
+    # Two sessions in one call are each cut from their own beginning: the same landmarks
+    # give the same rows a second time, and the counts add up.
+    import shutil
+
+    shutil.copytree(folder, folder.with_name("S01-002"))
+    both = ["--single-signs", "--rescore", str(folder), str(folder.with_name("S01-002"))]
+    assert main(["demo", *files, *both, *listening]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    one, two = doc["sessions"]
+    assert (one["signer"], two["session"]) == ("S01", "S01-002")
+    assert one["attempts"] == two["attempts"] == [row]
+    assert doc["pooled"]["last"]["signed"] == 2
+    with np.load(tmp_path / "p" / "S01-001.npz") as kept:
         assert kept["probs"].shape == (len(whole), len(model.signs))
         assert kept["signs"].tolist() == model.signs
 

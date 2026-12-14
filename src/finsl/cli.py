@@ -560,21 +560,56 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         replay(recogniser, a.replay)
         return EXIT_OK
     if a.rescore is not None:
-        from .testset import attempts, rescore, summary
+        from .testset import attempts, heard, pooled, rescore, summary
 
         if not isinstance(recogniser, TagRecogniser) or not recogniser.single:
             raise ConfigError("--rescore needs --tagger with --single-signs")
-        header = a.rescore / "session.json"
-        if not header.is_file():
-            raise InputMissingError(f"no test recording at {a.rescore}")
-        # The signer's hand is a fact of the session, not a setting to measure with.
-        hand = json.loads(header.read_text(encoding="utf-8"))["hand"]
-        recogniser.hand, recogniser.top = hand, 5
-        rows = attempts(rescore(a.rescore, recogniser, model.signs, model.glosses, a.probs))
-        _emit({"session": a.rescore.name, "hand": hand, "summary": summary(rows), "attempts": rows})
+        if len({s.name for s in a.rescore}) != len(a.rescore):
+            raise ConfigError("--rescore: a session is named twice")
+        allowed = None
+        if a.vocabulary is not None:
+            if a.vocabulary > len(model.signs):
+                raise ConfigError(f"--vocabulary: the model has {len(model.signs)} signs")
+            allowed = list(range(a.vocabulary))
+        sessions, counts = [], []
+        for folder in a.rescore:
+            header = folder / "session.json"
+            if not header.is_file():
+                raise InputMissingError(f"no test recording at {folder}")
+            # The signer's hand is a fact of the session, not a setting to measure with.
+            session = json.loads(header.read_text(encoding="utf-8"))
+            hand = session["hand"]
+            # A recogniser of its own for every session: it keeps what it has seen.
+            again = {**settings, "hand": hand, "single": True, "top": 5}
+            fresh = TagRecogniser(model, recogniser.tagger, **again)
+            kept = None
+            if a.probs is not None:
+                a.probs.mkdir(parents=True, exist_ok=True)
+                kept = a.probs / f"{folder.name}.npz"
+            events, probs = rescore(folder, fresh, model.signs, model.glosses, kept)
+            rows = attempts(events)
+            doc = {
+                "session": folder.name,
+                "signer": session.get("signer"),
+                "hand": hand,
+                "summary": summary(rows),
+            }
+            if allowed is not None:
+                doc["heard"] = heard(rows, probs, model.signs, allowed, a.min_confidence, a.strict)
+                counts.append(doc["heard"])
+            sessions.append({**doc, "attempts": rows})
+        out: dict[str, Any] = {"sessions": sessions}
+        if allowed is not None:
+            out["listening"] = {
+                "vocabulary": a.vocabulary,
+                "threshold": a.min_confidence,
+                "strict": a.strict,
+            }
+            out["pooled"] = pooled(counts)
+        _emit(out)
         return EXIT_OK
-    if a.probs is not None:
-        raise ConfigError("--probs goes with --rescore")
+    if a.probs is not None or a.vocabulary is not None or a.strict:
+        raise ConfigError("--probs, --vocabulary and --strict go with --rescore")
     guide = None
     # A test recording goes through the signs three times unless told otherwise, each time
     # in another order: one try per sign says little about a signer.
@@ -985,15 +1020,29 @@ def build_parser() -> argparse.ArgumentParser:
     dm.add_argument(
         "--probs",
         type=Path,
-        metavar="NPZ",
-        help="with --rescore: also write the probability of every sign for every cut to this file",
+        metavar="DIR",
+        help="with --rescore: also write the probability of every sign for every cut, as "
+        "DIR/<session>.npz",
     )
     dm.add_argument(
         "--rescore",
         type=Path,
+        nargs="+",
         metavar="SESSION",
-        help="measure this model and tagger on a session folder of --record: its "
+        help="measure this model and tagger on session folders of --record: their "
         "landmarks are cut and named anew against the recorded prompts",
+    )
+    dm.add_argument(
+        "--vocabulary",
+        type=_positive_int,
+        metavar="N",
+        help="with --rescore: also count answered and right prompts for a caller that "
+        "listens for the model's first N signs and takes an answer at --min-confidence",
+    )
+    dm.add_argument(
+        "--strict",
+        action="store_true",
+        help="with --vocabulary: no answer either when a sign outside the N leads",
     )
     dm.add_argument(
         "--no-prior-correction",
