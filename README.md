@@ -8,7 +8,7 @@ The repository holds the recognition core: the tools that prepare the data, the 
 
 ## Status
 
-Under development. The code is public; no trained model has been published yet, so using it means training one from the sources listed under [Data](#data).
+Under development. The code is public, and the models the project is currently testing are published as a [development pre-release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-14). They do not meet the accuracy target yet and will be replaced; see [Trying it without training](#trying-it-without-training). To train your own, use the sources listed under [Data](#data).
 
 | Part | State |
 | --- | --- |
@@ -112,6 +112,22 @@ The corpus figures are recorded in [#14](https://github.com/timotejkov/FinSL-Rec
 ## Getting started
 
 These steps take you from nothing to a model running on your camera. Steps 3 to 6 need the data; allow several hours for step 4.
+
+### Trying it without training
+
+The development models recognise 209 signs made one at a time. They are not a release: with the first fluent signer outside the training data they gave an answer for 19 of 30 signs, all 19 correct.
+
+1. Do step 1 below: it installs the package and fetches the landmark model.
+2. Download the four `.pt` files from the [development pre-release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-14) into one folder. Its model card says what they were trained on and how they were measured. They are under CC BY-NC-SA 4.0: non-commercial use only.
+3. Start the demo from that folder:
+
+   ```bash
+   finsl demo --model sign-model-209-seed0.pt sign-model-209-seed1.pt sign-model-209-seed2.pt --tagger sign-finder.pt --single-signs --min-confidence 0.3
+   ```
+
+4. Sit so that your head, your shoulders and both hands are in the picture, also when your hands rest. Make one sign, lower your hands, wait for the answer.
+
+The same files work with `finsl.Recognizer` (see [Using it from your own program](#using-it-from-your-own-program)).
 
 ### What you need
 
