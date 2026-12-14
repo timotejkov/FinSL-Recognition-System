@@ -48,7 +48,7 @@ jobs:
             Check, and report only real problems:
             - Correctness bugs and missing error handling (the typed errors of src/finsl/errors.py).
             - Behaviour that contradicts the README or the JSON Schemas (src/finsl/schemas).
-            - Changed behaviour without matching tests; acceptance scenarios weakened, skipped or deleted.
+            - Changed behaviour without matching tests; tests weakened, skipped or deleted.
             - Corpus video, landmarks, manifests, personal data, secrets or model weights added to the repository.
             - Network calls in recognition code paths; code that can execute when loading a model.
             - Non-reproducible results: unseeded randomness, unpinned backend versions, outputs without input hashes.

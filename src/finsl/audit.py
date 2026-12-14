@@ -222,9 +222,9 @@ def _hands_detected(
     Only lexical tokens whose annotation names the active hand(s) are eligible. ``coverage``
     is the share of eligible tokens that were measured; tokens without a cache entry or with
     no frame inside their interval lower it, so a partial extraction cannot pass as a
-    corpus-wide measurement. ``overall`` counts a frame when all hands named by the token's annotation are present;
-    ``any_hand`` counts a frame when at least one hand is present. A large gap between the
-    two points to left/right confusion rather than tracking failure.
+    corpus-wide measurement. ``overall`` counts a frame when all hands named by the token's
+    annotation are present; ``any_hand`` counts a frame when at least one hand is present. A
+    large gap between the two points to left/right confusion rather than tracking failure.
     """
     per_signer_hit: Counter[str] = Counter()
     per_signer_n: Counter[str] = Counter()

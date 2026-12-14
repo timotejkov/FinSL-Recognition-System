@@ -1,6 +1,6 @@
 # Pretraining on the Google Isolated Sign Language Recognition data.
 # Read by `finsl model pretrain --train-config`. The network section must equal the one in
-# m1-cv.yaml, because the fine-tuning runs load this backbone.
+# cv.yaml, because the fine-tuning runs load this backbone.
 epochs: 40
 batch_size: 128
 lr: 0.001

@@ -2,12 +2,13 @@
 # Transfer-learning experiment: signer-independent cross-validation of the isolated-sign
 # model with and without ASL pretraining.
 #
-# Usage: scripts/m1-transfer-experiment.sh DATA_ROOT GISLR_ZIP WORK_DIR
+# Usage: scripts/transfer-experiment.sh DATA_ROOT GISLR_ZIP WORK_DIR
 #   DATA_ROOT  data root with manifest.jsonl and reports/audit.json (finsl import, audit)
 #   GISLR_ZIP  the Google Isolated Sign Language Recognition competition zip (or directory)
 #   WORK_DIR   output directory: stores, backbone, runs, cv-results.json
 # Environment: CACHE (landmark cache, default DATA_ROOT/../cache), SEEDS (default "0 1 2"),
-#   CV_CONFIG / PRETRAIN_CONFIG (training settings, default configs/m1-*.yaml).
+#   CV_CONFIG / PRETRAIN_CONFIG (training settings, default configs/cv.yaml and
+#   configs/pretrain.yaml).
 #
 # Every step resumes: a finished store, backbone or run is not recomputed.
 set -euo pipefail
@@ -15,8 +16,8 @@ ROOT=${1:?data root}; GISLR=${2:?GISLR zip}; WORK=${3:?work dir}
 CACHE=${CACHE:-$(dirname "$ROOT")/cache}
 SEEDS=${SEEDS:-"0 1 2"}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-CV_CONFIG=${CV_CONFIG:-$HERE/configs/m1-cv.yaml}
-PRETRAIN_CONFIG=${PRETRAIN_CONFIG:-$HERE/configs/m1-pretrain.yaml}
+CV_CONFIG=${CV_CONFIG:-$HERE/configs/cv.yaml}
+PRETRAIN_CONFIG=${PRETRAIN_CONFIG:-$HERE/configs/pretrain.yaml}
 mkdir -p "$WORK"
 seed_args=(); for s in $SEEDS; do seed_args+=(--seed "$s"); done
 

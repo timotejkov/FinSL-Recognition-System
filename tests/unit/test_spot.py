@@ -197,7 +197,7 @@ def test_rest_and_part_windows_do_not_show_the_sign(stores: tuple[Store, Store])
          "frame_drop": 0, "hand_drop": 0, "net": {"max_len": 32}}
     )  # fmt: skip
     clip = dictionary.clip(0)
-    wrist = T.F.SLICES["right_hand"].start
+    wrist = T.features.SLICES["right_hand"].start
     for seed in range(20):
         view = T.train_view(dictionary, 0, still, np.random.default_rng(seed), "rest")
         assert 12 <= len(view) <= REST
@@ -264,7 +264,7 @@ def test_the_model_gives_the_rest_of_the_probability_to_no_sign(model: T.SignMod
     assert (scores[[0, 3]].sum(axis=1) < 0.2).all() and scores[1, 0] < scores[2, 0]
     assert 26 <= lengths[2, 0] <= 36  # the window that holds the sign
     no_hands = stream.copy()
-    no_hands[:, : T.F.SLICES["pose"].start] = np.nan
+    no_hands[:, : T.features.SLICES["pose"].start] = np.nan
     assert not window_scores(model, no_hands, ends)[0].any()
     assert model.probabilities([]).shape == (0, 2)
 

@@ -168,10 +168,10 @@ The audit counts tokens and signers per sign and writes the ranked list of candi
 ```bash
 finsl model store corpus --manifest data/manifest.jsonl --cache cache --out work/store-corpus
 finsl model fit --store work/store-corpus --audit data/reports/audit.json \
-  --vocabulary-size 30 --train-config configs/m1-cv.yaml --out work/model
+  --vocabulary-size 30 --train-config configs/cv.yaml --out work/model
 ```
 
-The first command turns the landmarks of every token into features and packs them into one folder, so that training does not have to read the cache again. The second trains a classifier for the 30 most frequent candidate signs and saves it as `work/model/model.pt`. Training settings are in [`configs/m1-cv.yaml`](configs/m1-cv.yaml).
+The first command turns the landmarks of every token into features and packs them into one folder, so that training does not have to read the cache again. The second trains a classifier for the 30 most frequent candidate signs and saves it as `work/model/model.pt`. Training settings are in [`configs/cv.yaml`](configs/cv.yaml).
 
 ### Step 7: try it on the camera
 
@@ -195,9 +195,9 @@ To find out how good a model with these settings is, run the cross-validation de
 
 ```bash
 finsl model cv --store work/store-corpus --audit data/reports/audit.json \
-  --vocabulary-size 30 --train-config configs/m1-cv.yaml --seed 0 --out work/cv
+  --vocabulary-size 30 --train-config configs/cv.yaml --seed 0 --out work/cv
 finsl model summarise --store work/store-corpus --audit data/reports/audit.json \
-  --vocabulary-size 30 --train-config configs/m1-cv.yaml --seed 0 --out work/cv
+  --vocabulary-size 30 --train-config configs/cv.yaml --seed 0 --out work/cv
 ```
 
 The scores are written to `work/cv/cv-results.json`.
@@ -236,7 +236,7 @@ Nothing here is redistributed with the repository. Each source has its own terms
 | --- | --- | --- |
 | Corpus of Finnish Sign Language (CFinSL), narratives, parts 1 and 2 | Training and testing: recordings in which every sign is annotated | [Language Bank of Finland](https://www.kielipankki.fi/) |
 | Suomen Signbank | The list of signs and their labels; dictionary videos | [signbank.csc.fi](https://signbank.csc.fi/) |
-| Suvi, the dictionary of the Finnish Association of the Deaf | Further dictionary videos, so far used only for testing | [suvi.viittomat.net](https://suvi.viittomat.net/) |
+| Suvi, the dictionary of the Finnish Association of the Deaf (archived edition) | Further dictionary videos, so far used only for testing | [Arkisto-Suvi](https://aineisto.viittomakielinenkirjasto.fi/arkisto-suvi/) |
 | Google Isolated Sign Language Recognition (ASL landmarks) | Optional pretraining | [Kaggle `asl-signs`](https://www.kaggle.com/competitions/asl-signs) |
 
 - CFinSL video shows identifiable people and is personal data, as are the landmarks derived from it. The corpus terms include obligations for whoever processes it; read them before downloading.
@@ -253,8 +253,7 @@ src/finsl/demo.py      live camera demo
 src/finsl/benchmark.py speed benchmark of landmark extraction
 src/finsl/schemas/     formal descriptions (JSON Schema) of the files the tool reads and writes
 configs/               training settings
-tests/unit/            unit tests
-tests/acceptance/      acceptance tests against the command-line tool
+tests/unit/            tests, on synthetic data
 ```
 
 ## Development
@@ -271,7 +270,7 @@ ruff check src tests && ruff format --check src tests && mypy
 - Every change goes through a pull request that links an issue.
 - Commit messages follow the [Conventional Commits](https://www.conventionalcommits.org/) specification in full: a `type(scope): description` first line, then an optional body and footers.
 - A pull request is merged as a single commit that takes the pull request's title as its first line, so the title follows the same specification. CI checks it.
-- CI also runs lint, type check, the unit tests (Python 3.10, 3.11 and 3.12 on Linux, 3.12 on macOS and Windows), the acceptance tests and a package build.
+- CI also runs lint, type check, the tests (Python 3.10, 3.11 and 3.12 on Linux, 3.12 on macOS and Windows) and a package build.
 
 ## Licence
 

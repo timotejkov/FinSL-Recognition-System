@@ -5,8 +5,9 @@ import pytest
 
 from finsl.cli import main
 from finsl.data.manifest import read_manifest
+from finsl.io_utils import sha256_file
 
-from .conftest import PRIVACY, write_jsonl
+from .conftest import PRIVACY, write_eaf, write_jsonl, write_video
 
 
 def _import(c: dict[str, Path], *extra: str) -> int:
@@ -287,3 +288,45 @@ def test_folds_assign_regroups_and_keeps_links(corpus: dict[str, Path]) -> None:
     assert json.loads((root / "folds.json").read_text())["links"] == doc["links"]
     assert main(["folds", "assign", "--root", str(root), "--clear-links"]) == 0
     assert json.loads((root / "folds.json").read_text())["links"] == []
+
+
+def test_different_signs_on_the_two_hands_stay_separate(tmp_path: Path) -> None:
+    c = {"eaf": tmp_path / "eaf", "video": tmp_path / "video", "root": tmp_path / "data"}
+    write_eaf(
+        c["eaf"] / "CFINSL2014_011_01.eaf",
+        [
+            ("ID_1_oik", 1000, 1500, "TALO", None, None),
+            ("ID_1_vas", 1000, 1500, "OS:tuo", None, None),
+        ],
+        media=["CFINSL2014_011_01.mp4"],
+    )
+    write_video(c["video"] / "CFINSL2014_011_01.mp4", frames=50)
+    assert _import(c) == 0
+    rows = read_manifest(c["root"] / "manifest.jsonl")
+    assert sorted((r["gloss"], r["hands"]) for r in rows) == [("OS:tuo", "left"), ("TALO", "right")]
+
+
+def test_rows_name_their_video_by_content(corpus: dict[str, Path]) -> None:
+    assert _import(corpus) == 0
+    for r in read_manifest(corpus["root"] / "manifest.jsonl"):
+        assert r["video_sha256"] == sha256_file(corpus["video"] / r["video_path"])
+
+
+def test_signbank_reimport_replaces_its_rows(corpus: dict[str, Path]) -> None:
+    export = write_jsonl(
+        corpus["tmp"] / "signbank" / "export.jsonl",
+        [
+            {"id": 41, "gloss": "TALO", "language": "fse", "videos": [{"url": "https://x/a.mp4"}]},
+            {"id": 77, "gloss": "KOIRA", "language": "fse", "videos": [{"url": "https://x/b.mp4"}]},
+        ],
+    )
+    args = ["import", "signbank", "--source", str(export), "--out", str(corpus["root"])]
+    assert main(args) == 0
+    assert _import(corpus) == 0
+    assert main(args) == 0
+    rows = read_manifest(corpus["root"] / "manifest.jsonl")
+    assert [r["sign_id"] for r in rows if r["source"] == "signbank"] == [
+        "signbank:41",
+        "signbank:77",
+    ]
+    assert len({r["clip_id"] for r in rows}) == len(rows) == 10

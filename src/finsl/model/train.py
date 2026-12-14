@@ -35,7 +35,7 @@ from torch import nn
 from .. import __version__
 from ..errors import ConfigError, DataFormatError, InputMissingError
 from ..io_utils import json_text, read_json, sha256_file, sha256_text, utc_now, write_json
-from . import features as F
+from . import features
 from .net import NetConfig, SignNet
 from .segment import span_rule
 from .store import Store
@@ -164,9 +164,9 @@ def _fit_length(clip: np.ndarray, max_len: int) -> np.ndarray:
 def _window(clip: np.ndarray, lo: int, hi: int, mirrored: bool | None) -> np.ndarray:
     """Normalised, right-dominant view of ``clip[lo:hi]`` from that window's frames only.
     ``mirrored`` is as for :func:`features.prepare`."""
-    view = F.prepare(clip[lo:hi], mirrored=mirrored)
+    view = features.prepare(clip[lo:hi], mirrored=mirrored)
     if view is None:  # no frame of the window has both shoulders: use the whole clip's
-        view = F.prepare(clip[lo:hi], F.shoulder_frame(clip), mirrored)
+        view = features.prepare(clip[lo:hi], features.shoulder_frame(clip), mirrored)
     if view is None:
         raise DataFormatError("clip without a shoulder reference in a feature store")
     return view
@@ -187,7 +187,7 @@ def eval_view(store: Store, i: int, max_len: int, min_window: int) -> np.ndarray
     """A clip as seen at test time: its token window."""
     clip = store.clip(i)
     lo, hi = token_window(store.items[i]["span"], len(clip), min_window)
-    mirrored = F.mirror_for_hands(store.items[i].get("hands"))
+    mirrored = features.mirror_for_hands(store.items[i].get("hands"))
     return _fit_length(_window(clip, lo, hi, mirrored), max_len)
 
 
@@ -197,7 +197,7 @@ def live_view(
     """A segment of live input as the model sees test clips (:func:`eval_view`): ``clip``
     is in stored form (:func:`features.featurise`), ``span`` the frames of the sign in it
     and ``mirrored`` as for :func:`features.prepare`. None without a shoulder reference."""
-    if F.shoulder_frame(clip) is None:
+    if features.shoulder_frame(clip) is None:
         return None
     lo, hi = token_window(span, len(clip), min_window)
     return _fit_length(_window(clip, lo, hi, mirrored), max_len)
@@ -319,9 +319,9 @@ def train_view(
         j = int(math.floor(cfg.boundary_jitter * (w1 - w0)))
         lo = int(rng.integers(max(0, w0 - j), w0 + j + 1))
         hi = int(rng.integers(max(lo + 1, w1 - j), max(lo + 1, min(len(clip), w1 + j)) + 1))
-    clip = _window(clip, lo, hi, F.mirror_for_hands(store.items[i].get("hands")))
+    clip = _window(clip, lo, hi, features.mirror_for_hands(store.items[i].get("hands")))
     if cfg.both_views and rng.integers(2):
-        clip = F.mirror(clip)
+        clip = features.mirror(clip)
     speed = rng.uniform(*cfg.speed)
     m = max(1, int(round(len(clip) / speed)))
     clip = clip[np.minimum((np.arange(m) * speed).astype(np.int64), len(clip) - 1)]
@@ -338,13 +338,13 @@ def train_view(
     if cfg.hand_drop > 0:
         for part in ("right_hand", "left_hand"):
             drop = rng.random(len(clip)) < cfg.hand_drop
-            clip[drop, F.SLICES[part]] = np.nan
+            clip[drop, features.SLICES[part]] = np.nan
     return _fit_length(clip.astype(np.float32), cfg.net.max_len)
 
 
 def collate(clips: list[np.ndarray]) -> tuple[torch.Tensor, torch.Tensor]:
     t = max(len(c) for c in clips)
-    x = np.full((len(clips), t, F.N_POINTS, 2), np.nan, np.float32)
+    x = np.full((len(clips), t, features.N_POINTS, 2), np.nan, np.float32)
     mask = np.zeros((len(clips), t), bool)
     for k, c in enumerate(clips):
         x[k, : len(c)] = c

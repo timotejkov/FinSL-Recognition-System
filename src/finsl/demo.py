@@ -38,7 +38,7 @@ from typing import Any
 import numpy as np
 
 from .errors import BackendError, ConfigError, DataFormatError, InputMissingError
-from .model import features as F
+from .model import features
 from .model.segment import L_SHOULDER, POSE, R_SHOULDER, WRISTS, Segment, Segmenter
 from .model.spot import Decoder, Detection, window_scores
 from .model.tagger import Cutter, Tagger, TagStream
@@ -60,14 +60,14 @@ HANDS = ("auto", "right", "left")
 
 def frame_points(parts: dict[str, np.ndarray], aspect: float) -> np.ndarray:
     """One frame of backend output as stored features: (N_POINTS, 2), x in image heights."""
-    raw = F.RawFrames(
+    raw = features.RawFrames(
         t_ms=np.zeros(1, np.int64),
         pose=parts["pose"][None],
         face=parts["face"][None],
         left_hand=parts["left_hand"][None],
         right_hand=parts["right_hand"][None],
     )
-    pts = F.select_points(raw)[0]
+    pts = features.select_points(raw)[0]
     pts[:, 0] *= np.float32(aspect)
     return pts
 
@@ -145,11 +145,11 @@ class Recogniser:
         """The best signs for a segment, best first; empty when it cannot be classified
         (no hand detected in most of it, or no shoulders)."""
         fps = self.model.fps
-        clip = F.resample(seg.points, seg.t_ms, fps)
+        clip = features.resample(seg.points, seg.t_ms, fps)
         t0 = int(seg.t_ms[0])
         s0 = int((seg.start_ms - t0) * fps / 1000.0)
         s1 = min(len(clip), int((seg.end_ms - t0) * fps / 1000.0) + 1)
-        wrists = [F.SLICES["right_hand"].start, F.SLICES["left_hand"].start]
+        wrists = [features.SLICES["right_hand"].start, features.SLICES["left_hand"].start]
         hand = np.isfinite(clip[s0:s1, wrists, 0]).any(axis=1)
         if s1 <= s0 or hand.mean() < self.min_hand_share:
             return []
@@ -218,7 +218,7 @@ class Spotter:
         fps = self.model.fps
         since = t_ms - (max(self.model.spot_lengths) + 1) * 1000.0 / fps
         recent = [(t, p) for t, p in self._frames if t >= since]
-        clip = F.resample(
+        clip = features.resample(
             np.stack([p for _, p in recent]), np.array([t for t, _ in recent], np.int64), fps
         )
         scores, lengths = window_scores(
@@ -403,7 +403,7 @@ def draw_landmarks(cv2: Any, bgr: np.ndarray, points: np.ndarray, aspect: float)
     ok = np.isfinite(px).all(axis=1)
 
     def bones(part: str, pairs: list[tuple[int, int]]) -> None:
-        o = F.SLICES[part].start
+        o = features.SLICES[part].start
         for a, b in pairs:
             if ok[o + a] and ok[o + b]:
                 pa, pb = px[o + a].astype(int), px[o + b].astype(int)
@@ -412,7 +412,7 @@ def draw_landmarks(cv2: Any, bgr: np.ndarray, points: np.ndarray, aspect: float)
     bones("pose", ARM_BONES)
     bones("right_hand", HAND_BONES)
     bones("left_hand", HAND_BONES)
-    for part, sl in F.SLICES.items():
+    for part, sl in features.SLICES.items():
         r = 2 if part == "lips" else 4
         for p in px[sl][ok[sl]].astype(int):
             cv2.circle(bgr, tuple(p), r, COLOURS[part], -1, cv2.LINE_AA)
@@ -818,7 +818,7 @@ class TagRecogniser:
             int(self._t0 + (lo + s0) * ms),
             int(self._t0 + (cut[1] - 1) * ms),
         )
-        wrists = [F.SLICES["right_hand"].start, F.SLICES["left_hand"].start]
+        wrists = [features.SLICES["right_hand"].start, features.SLICES["left_hand"].start]
         if np.isfinite(clip[s0:s1, wrists, 0]).any(axis=1).mean() < self.min_hand_share:
             return None  # the tagger saw movement, but there is no hand to read a sign from
         mirrored = {"auto": None, "right": False, "left": True}[self.hand]
@@ -934,7 +934,8 @@ def trace_row(
         "wrists": [xy(w) for w in WRISTS],
         "rest": [None if r is None else [round(float(v), 3) for v in r] for r in segmenter.rest],
         "hands": [
-            bool(np.isfinite(points[F.SLICES[h].start, 0])) for h in ("left_hand", "right_hand")
+            bool(np.isfinite(points[features.SLICES[h].start, 0]))
+            for h in ("left_hand", "right_hand")
         ],
     }
 

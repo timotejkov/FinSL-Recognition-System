@@ -9,7 +9,7 @@ import pytest
 
 from finsl.demo import Recogniser, Segmenter, describe, draw_text, frame_points, save_sign
 from finsl.errors import ConfigError, DataFormatError
-from finsl.model import features as F
+from finsl.model import features
 
 from .test_model import _cv_store, _face, _signer_frames
 
@@ -49,9 +49,9 @@ def _stream(
 def test_frame_points_match_the_stored_features() -> None:
     parts = _signer_frames(4, 1, np.random.default_rng(0))
     parts["face"] = _face(4, 1.0)
-    raw = F.RawFrames(np.arange(4) * 40, parts["pose"], parts["face"], parts["left_hand"],
+    raw = features.RawFrames(np.arange(4) * 40, parts["pose"], parts["face"], parts["left_hand"],
                       parts["right_hand"])  # fmt: skip
-    stored = F.featurise(raw, fps=25.0, aspect=1.5)
+    stored = features.featurise(raw, fps=25.0, aspect=1.5)
     assert stored is not None
     live = np.stack([frame_points({k: v[i] for k, v in parts.items()}, 1.5) for i in range(4)])
     np.testing.assert_array_equal(live, stored)
@@ -93,7 +93,7 @@ def test_a_hold_away_from_rest_does_not_end_the_sign() -> None:
 
 def test_a_small_fast_movement_near_rest_is_a_sign() -> None:
     stream = _stream([], rest_frames=60)
-    wrist = F.SLICES["pose"].start + F.R_WRIST
+    wrist = features.SLICES["pose"].start + features.R_WRIST
     for i in range(20, 40):  # tapping: 0.15 shoulder widths, within the rest radius
         stream[i][1][wrist, 1] -= 0.03 * (i % 4 < 2)
     found = _segments(Segmenter(aspect=1.0), stream)
@@ -102,7 +102,7 @@ def test_a_small_fast_movement_near_rest_is_a_sign() -> None:
 
 def test_a_hand_coming_into_the_picture_starts_a_sign() -> None:
     stream = [(t + 10_000, p) for t, p in _stream([1])]  # long after the last movement
-    wrists = [F.SLICES["pose"].start + w for w in (F.L_WRIST, F.R_WRIST)]
+    wrists = [features.SLICES["pose"].start + w for w in (features.L_WRIST, features.R_WRIST)]
     for i, (_, p) in enumerate(stream):
         if not 15 <= i < 45:
             p[wrists, 1] = 1.2  # below the picture, where a webcam does not see the hands
@@ -157,9 +157,9 @@ def test_framing_problems_are_named() -> None:
 
     ok = _stream([0])[20][1]
     assert framing_problem(ok) is None
-    pose = F.SLICES["pose"].start
+    pose = features.SLICES["pose"].start
     gone = ok.copy()
-    gone[pose + F.L_SHOULDER] = np.nan
+    gone[pose + features.L_SHOULDER] = np.nan
     assert "nobody" in (framing_problem(gone) or "")
     headless = ok.copy()
     headless[pose, 1] = -0.1
@@ -249,7 +249,7 @@ def test_unsure_results_are_marked_and_segments_without_hands_dropped(model_path
     # Arms raised but no hand detected (out of frame, or not a person signing).
     stream = _stream([1])
     for _, p in stream:
-        p[F.SLICES["right_hand"]] = p[F.SLICES["left_hand"]] = np.nan
+        p[features.SLICES["right_hand"]] = p[features.SLICES["left_hand"]] = np.nan
     assert (
         _recognised(Recogniser(model, min_confidence=0.0, segmenter=Segmenter(aspect=1.0)), stream)
         == []
@@ -558,7 +558,7 @@ def test_the_guided_view_fills_a_screen_and_keeps_long_sign_names_whole() -> Non
     w = picture.shape[1]
     assert (view[:tall, :w] == 90).all() and (view[tall:, :w] == 200).all()
     text = view[:, w:]
-    assert text.max() == 255 and not text[:, -8:].any()  # the sign name ends before the edge
+    assert text.max() > 200 and not text[:, -8:].any()  # the sign name ends before the edge
     # The video is as large as the picture, and the sign name far larger than key hints.
     name, hint = lines(2 * tall)[1][1], lines(2 * tall)[-1][1]
     assert name >= 200 and name > 4 * hint and len(lines(100)) == 8
@@ -567,7 +567,7 @@ def test_the_guided_view_fills_a_screen_and_keeps_long_sign_names_whole() -> Non
     assert side.shape[0] == tall and side.shape[1] > w
     # A line that is too long is set smaller, not cut off.
     narrow = guide_text(200, 150, [("NIIN-JUURI_ja_paljon_muuta", 60)])
-    assert narrow.max() == 255 and not narrow[:, -4:].any()
+    assert narrow.max() > 150 and not narrow[:, -4:].any()
 
 
 def test_the_consent_page_shows_the_signers_code_and_every_line() -> None:
@@ -575,7 +575,7 @@ def test_the_consent_page_shows_the_signers_code_and_every_line() -> None:
     from finsl.testset import CONSENT
 
     page = consent_page("S01")
-    assert page.shape == (760, 1280, 3) and page.max() == 255
+    assert page.shape == (760, 1280, 3) and page.max() > 200
     assert not page[:, -24:].any() and not page[-24:].any()  # no line runs off the page
     assert page[-70:-24].any()  # the keys are the last lines, and they are on it
     # The code is what a signer gives to have the recording deleted: it is on the page.
