@@ -115,7 +115,7 @@ These steps take you from nothing to a model running on your camera. Steps 3 to 
 
 ### Trying it without training
 
-The development models recognise 209 signs made one at a time. They are not a release: with the first fluent signer outside the training data they gave an answer for 19 of 30 signs, all 19 correct.
+The development models recognise 209 signs made one at a time. They are not a release. A first reading, from one fluent signer outside the training data who made each of 50 signs once: listening for all 209 signs, as the command in step 3 does, the first answer was right for 31 of the 50 signs. Listening only for the model's first 30 signs (`vocabulary=30` in `finsl.Recognizer`), 19 of the 30 got an answer and all 19 were correct, while 3 of the 20 other signs were wrongly given an answer. Expect wrong answers.
 
 1. Do step 1 below: it installs the package and fetches the landmark model.
 2. Download the four `.pt` files from the [development pre-release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-14) into one folder. Its model card says what they were trained on and how they were measured. They are under CC BY-NC-SA 4.0: non-commercial use only.
@@ -125,7 +125,7 @@ The development models recognise 209 signs made one at a time. They are not a re
    finsl demo --model sign-model-209-seed0.pt sign-model-209-seed1.pt sign-model-209-seed2.pt --tagger sign-finder.pt --single-signs --min-confidence 0.3
    ```
 
-4. Sit so that your head, your shoulders and both hands are in the picture, also when your hands rest. Make one sign, lower your hands, wait for the answer.
+4. Sit so that your head, your shoulders and both hands are in the picture, also when your hands rest. Make one sign, lower your hands and keep them down: the answer comes about a second after the hands stop.
 
 The same files work with `finsl.Recognizer` (see [Using it from your own program](#using-it-from-your-own-program)).
 
