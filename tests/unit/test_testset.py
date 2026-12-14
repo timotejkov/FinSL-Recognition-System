@@ -54,7 +54,11 @@ def test_a_session_is_a_folder_of_its_own_without_pictures(tmp_path: Path) -> No
     assert folder.name == "S01-001"
     header = json.loads((folder / "session.json").read_text(encoding="utf-8"))
     assert header["schema"] == S.SESSION_SCHEMA and header["signer"] == "S01"
-    assert header["hand"] == "right" and "No video" in header["consent"]
+    assert header["hand"] == "right" and "No video" in header["consent"]["en"]
+    # The words the signer agreed to are kept with the session, in both languages shown.
+    assert "not used for training" in header["consent"]["en"]
+    assert "withdraw" in header["consent"]["en"] and "peruuttaa" in header["consent"]["fi"]
+    assert len(S.CONSENT_FI) == len(S.CONSENT)
     assert header["camera"] == {"picture": [1280, 720], "fps": 14.8}
     record.prompt(1, "s:1", "KOIRA", "KOIRA-1_vid2.mp4", 1000)
     assert not record.cut(900, 990, [["s:2", "VESI", 0.9]])  # began before the prompt
@@ -254,10 +258,55 @@ def test_a_session_is_counted_for_a_caller_that_listens_for_some_signs() -> None
     assert [r["cut_ms"] for r in rows] == [1500, 2500, 3500, 4500, None, None]
     got = S.heard(rows, probs, signs, [0, 1], 0.3)
     assert got["last"] == got["first"] == {
-        "signed": 4, "answered": 2, "right": 1, "outside": 1, "outside_answered": 1,
+        "signed": 4, "one_cut": 2, "answered": 2, "right": 1, "outside": 1, "outside_answered": 1,
     }  # fmt: skip
     # Strict: the sign that leads the outside prompt is not listened for, so no answer.
     assert S.heard(rows, probs, signs, [0, 1], 0.3, strict=True)["last"]["outside_answered"] == 0
     assert S.heard(rows, probs, signs, [0, 1], 0.7)["last"]["answered"] == 1
     twice = S.pooled([got, got])
     assert twice["last"]["signed"] == 8 and twice["first"]["right"] == 2
+    # Round by round: the programme has three signs, so prompts 4 to 6 are the second time.
+    by_round = S.heard(rows, probs, signs, [0, 1], 0.3, round_size=3)
+    assert by_round["last"] == got["last"]
+    assert [r["last"] for r in by_round["rounds"]] == [
+        {"signed": 2, "one_cut": 2, "answered": 2, "right": 1, "outside": 1, "outside_answered": 1},
+        {"signed": 2, "one_cut": 0, "answered": 0, "right": 0, "outside": 0, "outside_answered": 0},
+    ]
+    # A session that stopped after its first round adds nothing to the second.
+    short = S.heard(rows[:3], probs, signs, [0, 1], 0.3, round_size=3)
+    both = S.pooled([by_round, short])
+    assert len(short["rounds"]) == 1 and [r["last"]["signed"] for r in both["rounds"]] == [4, 2]
+    assert both["last"]["signed"] == 6 and "rounds" not in twice
+
+
+def test_rounds_are_told_from_the_session_as_it_is_recorded(tmp_path: Path) -> None:
+    # A session as the demo writes it: the programme once in the header, its signs shown
+    # in three rounds of their own order, prompts counted from 1.
+    signs = ["s:1", "s:2", "s:3", "s:4"]
+    programme = [[s, f"G{k}", f"{k}.mp4"] for k, s in enumerate(signs)]
+    record = S.Recording(tmp_path, "S01", {"programme": programme, "rounds": 3})
+    folder = record.start()
+    shown = S.shuffled(programme, 3, S.programme_seed("S01", record.number()))
+    probs: dict[int, np.ndarray | None] = {}
+    for k, (sign, gloss, video) in enumerate(shown):
+        record.prompt(k + 1, sign, gloss, video, k * 1000)
+        row = np.eye(4)[signs.index(sign)] * 0.9
+        assert record.cut(k * 1000 + 100, k * 1000 + 500, S.best_signs(row, signs, signs))
+        probs[k * 1000 + 100] = row
+    record.finished(12000)
+    session = json.loads((folder / "session.json").read_text(encoding="utf-8"))
+    rows = S.attempts(S.read_events(folder))
+    size = S.round_size(session, rows)
+    assert size == 4
+    got = S.heard(rows, probs, signs, [0, 1, 2], 0.3, round_size=size)
+    # Every round holds every sign once: three listened for and one outside, each time.
+    assert [
+        (r["last"]["signed"], r["last"]["right"], r["last"]["outside"]) for r in got["rounds"]
+    ] == [(3, 3, 1)] * 3
+    assert sorted(r["sign"] for r in rows[4:8]) == signs
+    # A header that does not fit the prompts cannot tell the rounds apart.
+    with pytest.raises(DataFormatError, match="once a round"):
+        S.round_size({**session, "rounds": 2}, rows)
+    with pytest.raises(DataFormatError, match="once a round"):
+        S.round_size({"programme": shown, "rounds": 1}, rows)
+    assert S.round_size({}, rows) is None

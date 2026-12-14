@@ -31,7 +31,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +43,17 @@ from .model.segment import L_SHOULDER, POSE, R_SHOULDER, WRISTS, Segment, Segmen
 from .model.spot import Decoder, Detection, window_scores
 from .model.tagger import Cutter, Tagger, TagStream
 from .model.train import SignModel
-from .testset import CONSENT, NOT_CUT, RETAKE, UNKNOWN, Recording, best_signs
+from .testset import (
+    CONSENT,
+    CONSENT_FI,
+    CONSENT_KEYS,
+    CONSENT_KEYS_FI,
+    NOT_CUT,
+    RETAKE,
+    UNKNOWN,
+    Recording,
+    best_signs,
+)
 
 HANDS = ("auto", "right", "left")
 
@@ -347,18 +357,19 @@ def programme_items(
     model: SignModel, rows: list[tuple[str, str, str]], videos: Path
 ) -> list[tuple[str, Path]]:
     """The programme for the (sign id, gloss, video file name) rows of a programme file
-    (:func:`finsl.testset.read_programme`): every sign must be one of the model's under
-    that gloss, and its video a file under ``videos``."""
+    (:func:`finsl.testset.read_programme`): every sign must be one of the model's and its
+    video a file under ``videos``. The sign id decides; the gloss shown is the model's,
+    whatever the file calls the sign (a gloss can be written in more than one way)."""
     if not videos.is_dir():
         raise InputMissingError(f"no reference videos at {videos}")
     items = []
     for sign, gloss, video in rows:
-        if sign not in model.signs or model.glosses[model.signs.index(sign)] != gloss:
+        if sign not in model.signs:
             raise ConfigError(f"{sign} ({gloss}) is not a sign of this model")
         found = sorted(videos.rglob(video))
         if not found:
             raise InputMissingError(f"reference video {video} of {gloss} is not in {videos}")
-        items.append((gloss, found[0]))
+        items.append((model.glosses[model.signs.index(sign)], found[0]))
     return items
 
 
@@ -457,25 +468,139 @@ def draw_text(
     return np.ascontiguousarray(out[:, :, ::-1])
 
 
+def guide_text(height: int, width: int, lines: list[tuple[str, int]]) -> np.ndarray:
+    """Text lines (text, font size) on black, each set smaller where it would not fit the
+    width: sign names differ much in length and must not be cut off."""
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (width, height))
+    draw = ImageDraw.Draw(img)
+    margin = max(4, height // 30 if height < width else width // 20)
+    y = margin
+    for text, size in lines:
+        font = _font(size)
+        if text and font.getlength(text) > width - 2 * margin:
+            size = max(8, int(size * (width - 2 * margin) / font.getlength(text)))
+            font = _font(size)
+        draw.text((margin, y), text, font=font, fill=(255, 255, 255))
+        y += size * 3 // 2
+    return np.ascontiguousarray(np.asarray(img)[:, :, ::-1])
+
+
+def boxed(cv2: Any, frame: np.ndarray | None, width: int, height: int) -> np.ndarray:
+    """``frame`` as large as fits in a black picture of this size, in its middle."""
+    out = np.zeros((height, width, 3), np.uint8)
+    if frame is None:
+        return out
+    scale = min(width / frame.shape[1], height / frame.shape[0])
+    w, h = max(1, round(frame.shape[1] * scale)), max(1, round(frame.shape[0] * scale))
+    y, x = (height - h) // 2, (width - w) // 2
+    out[y : y + h, x : x + w] = cv2.resize(frame, (w, h))
+    return out
+
+
+def guide_lines(
+    heading: tuple[str, str], previous: str, recording: bool, unit: int
+) -> list[tuple[str, int]]:
+    """The text of the guided view as (text, font size) for a unit of size: where the
+    programme is and the sign to make (or how it ended), the last answer, the keys."""
+    small, large = heading
+    keys = ["u: take back the last answer", "n: not recognised, next sign"]
+    if recording:  # a test signer reads Finnish first
+        keys = [
+            "n: viittoin, mutta mitään ei tunnistettu",
+            "    signed, nothing was recognised",
+            "k: en tunne tätä viittomaa",
+            "    I do not know this sign",
+            "u: uudestaan / again",
+        ]
+    return [
+        (small, unit // 24),
+        (large, unit // 6 if small.startswith("sign") else unit // 14),
+        (previous, unit // 24),
+        *((key, unit // 30) for key in keys),
+    ]
+
+
 def guide_panel(
     cv2: Any, height: int, reference: np.ndarray | None, lines: list[tuple[str, int]]
 ) -> np.ndarray:
-    """The right half of the guided view: text lines (text, font size) above the frame of
-    the reference video, on black."""
-    from PIL import Image, ImageDraw
-
-    width = height * 8 // 9
-    panel = np.zeros((height, width, 3), np.uint8)
+    """The side panel of the guided view in a wide window: text lines (text, font size)
+    above the frame of the reference video, on black."""
+    width = round(height * PANEL_WIDTH)
+    panel = guide_text(height, width, lines)
     if reference is not None:
         rh = min(height // 2, reference.shape[0] * width // reference.shape[1])
         panel[height - rh :] = cv2.resize(reference, (width, rh))
-    img = Image.fromarray(panel[:, :, ::-1])
-    draw = ImageDraw.Draw(img)
-    y = height // 30
-    for text, size in lines:
-        draw.text((height // 30, y), text, font=_font(size), fill=(255, 255, 255))
-        y += size * 3 // 2
-    return np.ascontiguousarray(np.asarray(img)[:, :, ::-1])
+    return panel
+
+
+def guided_view(
+    cv2: Any,
+    picture: np.ndarray,
+    reference: np.ndarray | None,
+    lines: Callable[[int], list[tuple[str, int]]],
+    window: tuple[int, int],
+) -> np.ndarray:
+    """The guided view: the camera picture with what to sign. In a window of the usual
+    screen proportions the reference video is below the picture at the same size and the
+    text fills a column beside the two, so that a signer standing back from the screen can
+    follow the video and read the sign; in a very wide window (or one of unknown size) the
+    text and a smaller video are in a panel beside the picture. ``lines`` gives the text
+    lines for a unit of font size."""
+    h, w = picture.shape[:2]
+    if not stacked(window):
+        return np.hstack([picture, guide_panel(cv2, h, reference, lines(h))])
+    column = max(h // 2, round(2 * h * window[0] / window[1]) - w)
+    text = guide_text(2 * h, column, lines(min(2 * h, column * 2)))
+    return np.hstack([np.vstack([picture, boxed(cv2, reference, w, h)]), text])
+
+
+def stacked(window: tuple[int, int]) -> bool:
+    """Whether the guided view puts the reference video below the camera picture."""
+    return min(window) > 0 and window[0] / window[1] < 2.2
+
+
+PANEL_WIDTH = 8 / 9  # of the guided view's side panel, in picture heights
+
+
+def view_height(window: tuple[int, int], aspect: float) -> int:
+    """The height to draw a view of width ``aspect`` heights at, so that it is as large
+    as fits in a window of (width, height): what is drawn smaller than the window is
+    blown up by it and blurred, and a signer two metres from the screen cannot read it."""
+    w, h = window
+    if w <= 0 or h <= 0:
+        return 720
+    return max(240, min(1440, h, int(w / aspect)))
+
+
+def fitted(image: np.ndarray, window: tuple[int, int]) -> np.ndarray:
+    """``image`` in the middle of a black picture with the proportions of the window, so
+    that a window that stretches its picture to fill itself does not distort it."""
+    h, w = image.shape[:2]
+    if min(window) <= 0:
+        return image
+    ratio = window[0] / window[1]
+    full_w, full_h = max(w, round(h * ratio)), max(h, round(w / ratio))
+    out = np.zeros((full_h, full_w, 3), np.uint8)
+    y, x = (full_h - h) // 2, (full_w - w) // 2
+    out[y : y + h, x : x + w] = image
+    return out
+
+
+def window_size(cv2: Any) -> tuple[int, int]:  # pragma: no cover - needs a display
+    """The size of the demo's window, (0, 0) when it cannot be told."""
+    try:
+        _, _, w, h = cv2.getWindowImageRect(WINDOW)
+    except cv2.error:
+        return 0, 0
+    return int(w), int(h)
+
+
+def open_window(cv2: Any) -> None:  # pragma: no cover - needs a display
+    """A window the user can enlarge or make full screen; the view follows its size."""
+    cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(WINDOW, 1600, 900)
 
 
 def camera_rate(cap: Any, frames: int = 15) -> dict[str, Any]:  # pragma: no cover
@@ -489,18 +614,28 @@ def camera_rate(cap: Any, frames: int = 15) -> dict[str, Any]:  # pragma: no cov
     return {"picture": size, "fps": round(frames / (time.perf_counter() - t0), 1)}
 
 
-def agreed(cv2: Any) -> bool:  # pragma: no cover - needs a display
+def consent_page(signer: str) -> np.ndarray:
+    """The page a signer reads before a test recording: what is stored, and their code,
+    which they need to have the recording deleted later."""
+    lines = [
+        (f"Koodisi / Your code: {signer}", 40),
+        ("", 8),
+        *((line, 22) for line in CONSENT_FI),
+        ("", 8),
+        *((line, 22) for line in CONSENT),
+        ("", 8),
+        (CONSENT_KEYS_FI, 26),
+        (CONSENT_KEYS, 26),
+    ]
+    return guide_text(760, 1280, lines)
+
+
+def agreed(cv2: Any, signer: str) -> bool:  # pragma: no cover - needs a display
     """Show what a test recording stores and wait for the signer: True for space (agreed),
     False for q or Esc."""
-    from PIL import Image, ImageDraw
-
-    img = Image.new("RGB", (1280, 720))
-    draw = ImageDraw.Draw(img)
-    for k, line in enumerate(CONSENT):
-        draw.text((80, 180 + 60 * k), line, font=_font(34), fill=(255, 255, 255))
-    page = np.ascontiguousarray(np.asarray(img)[:, :, ::-1])
+    page = consent_page(signer)
     while True:
-        cv2.imshow(WINDOW, page)
+        cv2.imshow(WINDOW, fitted(page, window_size(cv2)))
         key = cv2.waitKey(50) & 0xFF
         if key == ord(" "):
             return True
@@ -886,8 +1021,9 @@ def run(
         log.mkdir(parents=True, exist_ok=True)
         trace = open(log / "trace.jsonl", "a", encoding="utf-8")  # noqa: SIM115
     prompted = -1  # the place in the programme of the prompt last written to the record
+    open_window(cv2)
     if record is not None:
-        if not agreed(cv2):
+        if not agreed(cv2, record.signer):
             cap.release()
             cv2.destroyAllWindows()
             return
@@ -900,6 +1036,17 @@ def run(
             bgr = shown[0]
             h, w = bgr.shape[:2]
             aspect = w / h
+            # Drawn at the size of the window, so that text and landmarks stay sharp and
+            # large when the window is.
+            window = window_size(cv2)
+            if guide is not None and stacked(window):
+                # Two pictures above each other and at least a third of the width for text.
+                tall = view_height((window[0] * 2 // 3, window[1] // 2), aspect)
+            else:
+                tall = view_height(window, aspect + (PANEL_WIDTH if guide is not None else 0))
+            if tall != h:
+                bgr = cv2.resize(bgr, (round(tall * aspect), tall))
+                h, w = bgr.shape[:2]
             recogniser.frame_size(aspect)
             points = frame_points(parts, aspect)
             if log is not None or record is not None:
@@ -999,22 +1146,16 @@ def run(
                         ok, frame = reference.read()
                     frame = frame if ok else None
                 n, total = len(guide.attempts), len(guide.items)
-                lines = (
-                    [(f"sign {n + 1} of {total}", h // 24), (item[0], h // 9)]
+                heading = (
+                    (f"sign {n + 1} of {total}", item[0])
                     if item is not None
-                    else [("finished", h // 24), (guide.summary(), h // 18)]
+                    else ("", "finished, thank you")
+                    if record is not None
+                    else ("finished", guide.summary())
                 )
-                if record is not None and item is None:
-                    lines = [("finished, thank you", h // 18)]
-                keys = [
-                    ("u: take back the last answer", h // 36),
-                    ("n: not recognised, next sign", h // 36),
-                ]
-                if record is not None:
-                    keys.append(("k: I do not know this sign", h // 36))
-                panel = guide_panel(cv2, h, frame, [*lines, (previous, h // 24), *keys])
-                bgr = np.hstack([bgr, panel])
-            cv2.imshow(WINDOW, bgr)
+                lines = partial(guide_lines, heading, previous, record is not None)
+                bgr = guided_view(cv2, bgr, frame, lines, window)
+            cv2.imshow(WINDOW, fitted(bgr, window))
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
                 break

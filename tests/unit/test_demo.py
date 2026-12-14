@@ -406,8 +406,11 @@ def test_guide_finds_reference_videos_and_scores_answers(tmp_path: Path, model_p
     ]
     listed = programme_items(model, rows, videos)
     assert [(g, v.name) for g, v in listed] == [(g, v) for _, g, v in rows]
+    # The sign id decides: a gloss written another way in the file is shown as the model's.
+    other = programme_items(model, [("s:1", "KOIRA_testi", "KOIRA-100_vid7.mp4")], videos)
+    assert other[0][0] == "KOIRA"
     with pytest.raises(ConfigError, match="not a sign of this model"):
-        programme_items(model, [("s:1", "TULLA(B)", "KOIRA-100_vid7.mp4")], videos)
+        programme_items(model, [("s:9", "KOIRA", "KOIRA-100_vid7.mp4")], videos)
     with pytest.raises(InputMissingError, match="is not in"):
         programme_items(model, [("s:1", "KOIRA", "KOIRA-100_vid9.mp4")], videos)
 
@@ -517,3 +520,64 @@ def test_the_tagger_recogniser_reports_a_sign_cut_in_two_once() -> None:
     live._clip = deque(np.full((99, 2), np.nan, np.float32) for _ in range(70))
     assert live._classify((0, 10)) is None  # no hand in the cut: written down all the same
     assert live.take_cuts() == [(0, 360, None)]
+
+
+def test_the_view_is_drawn_as_large_as_the_window_allows() -> None:
+    from finsl.demo import PANEL_WIDTH, fitted, view_height
+
+    guided = 16 / 9 + PANEL_WIDTH
+    # A wide view fills the width of a full laptop screen, not 567 lines of it.
+    assert view_height((2380, 1547), guided) == int(2380 / guided) == 892
+    assert view_height((2380, 1547), 16 / 9) == 1338  # without the panel
+    assert view_height((4000, 3000), 16 / 9) == 1440  # no larger than is of use
+    assert view_height((300, 200), 16 / 9) == 240 and view_height((0, 0), 16 / 9) == 720
+    # The view keeps its proportions in a window of other proportions: black around it.
+    view = np.full((90, 240, 3), 255, np.uint8)
+    full = fitted(view, (1000, 750))
+    assert full.shape == (180, 240, 3) and (full[45:135] == 255).all() and not full[:45].any()
+    assert fitted(view, (1000, 100)).shape == (90, 900, 3)
+    assert fitted(view, (0, 0)) is view
+
+
+def test_the_guided_view_fills_a_screen_and_keeps_long_sign_names_whole() -> None:
+    from functools import partial
+
+    import cv2
+
+    from finsl.demo import fitted, guide_lines, guide_text, guided_view, stacked, view_height
+
+    window = (2380, 1547)  # a laptop screen: the reference video goes below the picture
+    assert stacked(window) and not stacked((3000, 1000)) and not stacked((0, 0))
+    tall = view_height((window[0] * 2 // 3, window[1] // 2), 16 / 9)
+    picture = np.full((tall, round(tall * 16 / 9), 3), 90, np.uint8)
+    reference = np.full((360, 640, 3), 200, np.uint8)
+    lines = partial(guide_lines, ("sign 2 of 50", "KATSOA(O_eteen)"), "1. LUMI: recorded", True)
+    view = guided_view(cv2, picture, reference, lines, window)
+    assert view.shape[0] == 2 * tall and abs(view.shape[1] / view.shape[0] - 2380 / 1547) < 0.01
+    assert fitted(view, window).shape[0] == view.shape[0]  # nothing left black around it
+    w = picture.shape[1]
+    assert (view[:tall, :w] == 90).all() and (view[tall:, :w] == 200).all()
+    text = view[:, w:]
+    assert text.max() > 200 and not text[:, -8:].any()  # the sign name ends before the edge
+    # The video is as large as the picture, and the sign name far larger than key hints.
+    name, hint = lines(2 * tall)[1][1], lines(2 * tall)[-1][1]
+    assert name >= 200 and name > 4 * hint and len(lines(100)) == 8
+    # A window of unknown size or a very wide one: text and video in a panel at the side.
+    side = guided_view(cv2, picture, reference, lines, (0, 0))
+    assert side.shape[0] == tall and side.shape[1] > w
+    # A line that is too long is set smaller, not cut off.
+    narrow = guide_text(200, 150, [("NIIN-JUURI_ja_paljon_muuta", 60)])
+    assert narrow.max() > 150 and not narrow[:, -4:].any()
+
+
+def test_the_consent_page_shows_the_signers_code_and_every_line() -> None:
+    from finsl.demo import consent_page
+    from finsl.testset import CONSENT
+
+    page = consent_page("S01")
+    assert page.shape == (760, 1280, 3) and page.max() > 200
+    assert not page[:, -24:].any() and not page[-24:].any()  # no line runs off the page
+    assert page[-70:-24].any()  # the keys are the last lines, and they are on it
+    # The code is what a signer gives to have the recording deleted: it is on the page.
+    assert (consent_page("S02") != page).any()
+    assert any("withdraw" in line for line in CONSENT) and any("code" in line for line in CONSENT)

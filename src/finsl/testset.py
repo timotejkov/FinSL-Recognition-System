@@ -39,14 +39,30 @@ from .io_utils import sha256_file, utc_now, write_json
 from .model.spot import answer
 
 SESSION_SCHEMA = "finsl.test-session/1"
+# What the signer agrees to, as the privacy notice has it, in Finnish and in English. Shown
+# before anything is stored and kept word for word in session.json.
+CONSENT_FI = [
+    "Tämä on viittomien tunnistimen testitallennus.",
+    "Tallennetaan vain kehosi, käsiesi ja kasvojesi maamerkkipisteet",
+    "sekä koodi nimesi sijasta. Videota tai kuvaa ei tallenneta.",
+    "Tallennetta käytetään vain tunnistimen testaamiseen.",
+    "Sitä ei käytetä mallien kouluttamiseen, eikä sitä jaeta tai julkaista.",
+    "Tallenne säilytetään niin kauan kuin testattuja versioita ylläpidetään.",
+    "Voit peruuttaa suostumuksesi milloin tahansa: ilmoita koodisi testin",
+    "vetäjälle, niin tallenne poistetaan.",
+]
 CONSENT = [
     "This records a test of the sign recogniser.",
     "Only the landmark points of your body, hands and face are stored,",
     "with a code for you instead of your name. No video and no picture.",
     "The recording is used to test the recogniser and for nothing else.",
-    "",
-    "space: I agree, start        q: quit, nothing is stored",
+    "It is not used for training and is not shared or published.",
+    "It is kept while the tested versions are maintained. You can withdraw",
+    "at any time: give your code to the person running the test, and the",
+    "recording is deleted.",
 ]
+CONSENT_KEYS_FI = "välilyönti: suostun, aloita        q: lopeta, mitään ei tallenneta"
+CONSENT_KEYS = "space: I agree, start        q: quit, nothing is stored"
 # What a signer can say of a prompt instead of signing it.
 NOT_CUT = "not_cut"  # signed, and the recogniser cut nothing: a miss
 UNKNOWN = "unknown"  # does not know or use this sign: not a test of the recogniser
@@ -102,7 +118,7 @@ class Recording:
                 "schema": SESSION_SCHEMA,
                 "signer": self.signer,
                 "agreed_at": utc_now(),
-                "consent": " ".join(line for line in CONSENT[:4]),
+                "consent": {"fi": " ".join(CONSENT_FI), "en": " ".join(CONSENT)},
                 "code_version": __version__,
                 "camera": camera,
                 **self.header,
@@ -277,7 +293,10 @@ def _heard(
     strict: bool,
 ) -> dict[str, int]:
     listened = {signs[i] for i in allowed}
-    out = {"signed": 0, "answered": 0, "right": 0, "outside": 0, "outside_answered": 0}
+    out = {
+        "signed": 0, "one_cut": 0, "answered": 0, "right": 0,
+        "outside": 0, "outside_answered": 0,
+    }  # fmt: skip
     for r in rows:
         if r["outcome"] not in ("answered", NOT_CUT):
             continue  # not known to the signer, or the session ended first
@@ -285,6 +304,7 @@ def _heard(
         said = None if row is None else answer(row, allowed, threshold, strict)
         if r["sign"] in listened:
             out["signed"] += 1
+            out["one_cut"] += r["cuts"] == 1
             out["answered"] += said is not None
             out["right"] += said is not None and signs[said[0]] == r["sign"]
         else:
@@ -300,6 +320,7 @@ def heard(
     allowed: list[int],
     threshold: float,
     strict: bool = False,
+    round_size: int | None = None,
 ) -> dict[str, Any]:
     """The counts of a session for a caller that listens for the signs ``allowed`` (indices
     into the model's ``signs``) and takes an answer at ``threshold``
@@ -307,24 +328,70 @@ def heard(
     :func:`attempts` of a session scored again and ``probs`` the probabilities of every
     sign for its cuts by the ms at which they began, both from :func:`rescore`.
 
-    Of the prompts for an allowed sign that the signer ``signed``: how many were
-    ``answered`` and how many answers were ``right``. A prompt without a cut and a first
+    Of the prompts for an allowed sign that the signer ``signed``: for how many exactly one
+    sign was cut (``one_cut``), how many were ``answered`` and how many answers were
+    ``right``. A prompt without a cut and a first
     cut without hands are not answered. Prompts for other signs are ``outside`` what the
     caller listens for, and any answer to them is a wrong one (``outside_answered``). As
-    in :func:`summary`, for the ``last`` and the ``first`` appearance of each prompt."""
+    in :func:`summary`, for the ``last`` and the ``first`` appearance of each prompt.
+
+    A session goes through its signs several times. With ``round_size``, the number of
+    signs of the programme, the same counts are also given for each time through, as
+    ``rounds``: prompt ``n`` belongs to round ``(n - 1) // round_size``."""
     last, first = _tries(rows)
-    return {
-        "last": _heard(last, probs, signs, allowed, threshold, strict),
-        "first": _heard(first, probs, signs, allowed, threshold, strict),
-    }
+
+    def count(part: list[dict[str, Any]]) -> dict[str, int]:
+        return _heard(part, probs, signs, allowed, threshold, strict)
+
+    out: dict[str, Any] = {"last": count(last), "first": count(first)}
+    if round_size is not None:
+        if round_size < 1:
+            raise ValueError("round_size must be 1 or more")
+        n = max((r["n"] for r in rows), default=0)
+        out["rounds"] = [
+            {
+                "last": count([r for r in last if (r["n"] - 1) // round_size == k]),
+                "first": count([r for r in first if (r["n"] - 1) // round_size == k]),
+            }
+            for k in range(-(-n // round_size))
+        ]
+    return out
+
+
+def round_size(session: dict[str, Any], rows: list[dict[str, Any]]) -> int | None:
+    """The number of prompts in one round of a session, from its ``session.json``: the
+    ``programme`` there lists every sign once, and the session went through it ``rounds``
+    times. None when the header has no programme; refused when the session holds more
+    prompts than that makes, because the rounds could then not be told apart."""
+    programme = session.get("programme")
+    if not programme:
+        return None
+    signs = [row[0] for row in programme]
+    prompts = max((r["n"] for r in rows), default=0)
+    if len(set(signs)) != len(signs) or prompts > len(signs) * int(session.get("rounds", 1)):
+        raise DataFormatError("session.json: the programme does not list each sign once a round")
+    return len(signs)
 
 
 def pooled(counts: list[dict[str, Any]]) -> dict[str, Any]:
-    """The counts of several sessions (:func:`heard`) added up."""
-    return {
-        which: {k: sum(c[which][k] for c in counts) for k in counts[0][which]}
-        for which in ("last", "first")
-    }
+    """The counts of several sessions (:func:`heard`) added up, and round by round where
+    the sessions give rounds: the first rounds of all together, the second, and so on (a
+    session that ended early adds nothing to the rounds it did not reach)."""
+
+    def add(parts: list[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            which: {k: sum(c[which][k] for c in parts) for k in parts[0][which]}
+            for which in ("last", "first")
+        }
+
+    out = add(counts)
+    rounds = max((len(c.get("rounds", [])) for c in counts), default=0)
+    if rounds:
+        out["rounds"] = [
+            add([c["rounds"][k] for c in counts if k < len(c.get("rounds", []))])
+            for k in range(rounds)
+        ]
+    return out
 
 
 class Cuts(Protocol):
