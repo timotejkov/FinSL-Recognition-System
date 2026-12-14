@@ -34,4 +34,4 @@ finsl model cv --store "$WORK/store-corpus" --audit "$ROOT/reports/audit.json" \
   "${seed_args[@]}" --out "$WORK/cv" > /dev/null
 finsl model summarise --store "$WORK/store-corpus" --audit "$ROOT/reports/audit.json" \
   --train-config "$CV_CONFIG" "${seed_args[@]}" --out "$WORK/cv" > /dev/null
-finsl check transfer --results "$WORK/cv/cv-results.json" --out "$ROOT/reports/transfer.json"
+echo "Scores are in $WORK/cv/cv-results.json"

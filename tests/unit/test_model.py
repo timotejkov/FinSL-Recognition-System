@@ -467,7 +467,7 @@ def test_cross_validation_end_to_end(tmp_path: Path) -> None:
     sizes = {(r["arm"], r["vocabulary_size"]) for r in doc["runs"]}
     assert ("scratch", 2) in sizes and ("pretrained", 3) in sizes
     assert all(len(r["top5_folds"]) == 2 for r in doc["runs"])
-    # Two of five folds: the results say so, and the gate check will not decide on them.
+    # Two of five folds: the results say so.
     assert not any(r["complete"] for r in doc["runs"])
     assert "seed0-fold1" in doc["arms"]["scratch"]["missing_runs"]
     # Tokens per sign count only the training folds: 6 tokens per signer, 4 of 5 signers.
@@ -712,40 +712,6 @@ def test_model_cli_refuses_bad_arguments(args: list[str]) -> None:
     assert e.value.code == 2
 
 
-def test_transfer_check_reads_cv_results(tmp_path: Path) -> None:
-    from finsl.phase0.checks import check_transfer
-
-    doc = {
-        "schema": "finsl.cv-results/2",
-        "runs": [
-            {
-                "arm": "a",
-                "vocabulary_size": 30,
-                "pretrained": True,
-                "top5": 0.95,
-                "top5_folds": [0.95] * 5,
-                "fold_ids": [0, 1, 2, 3, 4],
-                "seeds": 3,
-                "complete": True,
-            },
-            {
-                "arm": "b",
-                "vocabulary_size": 30,
-                "pretrained": False,
-                "top5": 0.85,
-                "top5_folds": [0.85] * 5,
-                "fold_ids": [0, 1, 2, 3, 4],
-                "seeds": 3,
-                "complete": True,
-            },
-        ],
-    }
-    p = tmp_path / "cv.json"
-    p.write_text(json.dumps(doc))
-    res = check_transfer(p, 0.9, 30)
-    assert res.status == "pass"
-
-
 def test_training_does_not_depend_on_worker_processes(tmp_path: Path) -> None:
     from finsl.model.train import Example, TrainConfig, train_model
 
@@ -830,43 +796,6 @@ def _sha(root: Path) -> str:
     from finsl.io_utils import sha256_file
 
     return sha256_file(root / "store.json")
-
-
-def test_transfer_check_reports_the_paired_effect_of_pretraining(tmp_path: Path) -> None:
-    from finsl.phase0.checks import check_transfer
-
-    def row(pretrained: bool, folds: list[float], ids: list[int]) -> dict[str, Any]:
-        return {
-            "arm": "pretrained" if pretrained else "scratch",
-            "vocabulary_size": 30,
-            "pretrained": pretrained,
-            "top5": sum(folds) / len(folds),
-            "fold_ids": ids,
-            "top5_folds": folds,
-            "seeds": 3,
-            "complete": True,
-        }
-
-    # The pretrained row lists its folds in another order; pairs are matched by fold ID.
-    doc = {
-        "schema": "finsl.cv-results/2",
-        "runs": [
-            row(True, [0.97, 0.88, 0.9, 0.95, 0.92], [4, 3, 2, 1, 0]),
-            row(False, [0.9, 0.9, 0.9, 0.9, 0.9], [0, 1, 2, 3, 4]),
-        ],
-    }
-    p = tmp_path / "cv.json"
-    p.write_text(json.dumps(doc))
-    (effect,) = check_transfer(p, 0.9, 30).metrics["pretraining_effect"]
-    assert effect["vocabulary_size"] == 30
-    assert effect["top5_difference"] == pytest.approx(0.024)
-    assert effect["fold_difference_min"] == pytest.approx(-0.02)
-    assert effect["fold_difference_max"] == pytest.approx(0.07)
-    assert effect["folds_improved"] == 3
-    doc["runs"].append(row(True, [0.9] * 5, [0, 1, 2, 3, 4]))
-    p.write_text(json.dumps(doc))
-    with pytest.raises(DataFormatError, match="two complete rows"):
-        check_transfer(p, 0.9, 30)
 
 
 def test_summary_of_an_incomplete_arm_ignores_the_missing_runs(tmp_path: Path) -> None:

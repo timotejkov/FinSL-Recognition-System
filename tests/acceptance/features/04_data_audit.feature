@@ -2,7 +2,7 @@
 Feature: Audit the imported data and rank candidate signs
   As the maintainer
   I want an audit of tokens, signers, video properties and landmark quality
-  So that the phase 0 decisions rest on measured numbers
+  So that the choice of vocabulary rests on measured numbers
   (FR-DAT-03, PRD 8.4, 9.3)
 
   Scenario: Candidate signs need at least 20 tokens from at least 5 signers

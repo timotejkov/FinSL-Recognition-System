@@ -1,13 +1,12 @@
-"""Machine specification and the minimum-hardware benchmark.
+"""Speed benchmark of the landmark backend, with a description of the machine it ran on.
 
-The benchmark measures the landmark backend on a video file or camera: sustained frames per
-second and the 95th-percentile time to process one frame. In phase 0 no recogniser exists
-yet, so the response time measured is the landmark stage only; the recogniser's time is
-added when the benchmark is repeated in M2.
+The benchmark feeds frames from a video file or camera to the backend one by one and
+reports the sustained frames per second and the time per frame. Landmark extraction is by
+far the slowest stage of recognition, so its speed decides whether a machine can follow a
+camera in real time.
 
-A machine below the minimum cannot decide the check. Whether a machine that meets the
-minimum is also no faster than the minimum class cannot be judged from software; the result
-records the machine, and the person reading it decides.
+The report also says whether the machine meets the minimum the project aims to support:
+a 64-bit CPU with four physical cores (x86-64 with AVX2, or ARM64) and 8 GB of memory.
 """
 
 from __future__ import annotations
@@ -23,7 +22,7 @@ from typing import Any
 import numpy as np
 import psutil
 
-from ..errors import DataFormatError, InputMissingError
+from .errors import InputMissingError
 
 MIN_PHYSICAL_CORES = 4
 MIN_RAM_GB = 8.0
@@ -78,6 +77,7 @@ def has_avx2() -> bool | None:
 
 
 def machine_spec(backend_version: str | None = None) -> dict[str, Any]:
+    """CPU, memory, operating system and Python of this machine."""
     arch = platform.machine().lower()
     is_arm64 = arch in ("arm64", "aarch64")
     avx2 = None if is_arm64 else has_avx2()
@@ -118,12 +118,14 @@ def benchmark(
         )
 
     def timed() -> Iterable[tuple[int, np.ndarray]]:
-        nonlocal_t = [time.perf_counter()]
+        # The backend pulls frames one at a time, so the time between two pulls is the
+        # time it spent on a frame.
+        last = time.perf_counter()
         for item in frame_list:
             yield item
             now = time.perf_counter()
-            lat.append((now - nonlocal_t[0]) * 1000.0)
-            nonlocal_t[0] = now
+            lat.append((now - last) * 1000.0)
+            last = now
 
     t0 = time.perf_counter()
     backend.process(timed())
@@ -139,42 +141,3 @@ def benchmark(
         "total_s": round(total, 3),
         "rss_peak_mb": round(psutil.Process().memory_info().rss / 2**20, 1),
     }
-
-
-def meets_minimum(spec: dict[str, Any]) -> bool:
-    """Recompute the minimum-hardware test from a recorded machine spec."""
-    cores, ram = spec.get("physical_cores"), spec.get("ram_gb")
-    return (
-        isinstance(cores, int)
-        and not isinstance(cores, bool)
-        and cores >= MIN_PHYSICAL_CORES
-        and isinstance(ram, (int, float))
-        and not isinstance(ram, bool)
-        and ram >= MIN_RAM_GB - 0.5
-        and spec.get("instruction_set") in ("arm64", "x86-64-avx2")
-    )
-
-
-def _number(x: Any) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x
-
-
-def read_evidence(ev: Any, source: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Validate benchmark evidence recorded on another machine.
-
-    Returns ``(machine, benchmark)``. The machine counts as meeting the minimum only when its
-    recorded fields do, whatever its ``meets_minimum`` flag says.
-    """
-    if not isinstance(ev, dict):
-        raise DataFormatError(f"{source}: hardware evidence must be a JSON object")
-    machine, bench = ev.get("machine"), ev.get("benchmark")
-    if not isinstance(machine, dict) or not isinstance(bench, dict):
-        raise DataFormatError(f"{source}: evidence needs 'machine' and 'benchmark' objects")
-    for key in ("fps_sustained", "frame_ms_p95"):
-        if not _number(bench.get(key)):
-            raise DataFormatError(f"{source}: benchmark.{key} must be a number")
-    declared = machine.get("meets_minimum")
-    if not isinstance(declared, bool):
-        raise DataFormatError(f"{source}: machine.meets_minimum must be true or false")
-    machine = {**machine, "meets_minimum": declared and meets_minimum(machine)}
-    return machine, bench

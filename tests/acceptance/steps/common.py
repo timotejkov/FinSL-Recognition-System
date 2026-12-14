@@ -9,7 +9,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 from pytest_bdd import parsers, then
 
-from ..finsl_cli import EXIT_CHECK_FAILED, EXIT_MISSING_INPUT, EXIT_OK, Result
+from ..finsl_cli import EXIT_MISSING_INPUT, EXIT_OK, Result
 
 CONTRACTS = Path(__file__).resolve().parent.parent / "contracts"
 
@@ -62,12 +62,6 @@ def parse_bool(text: str) -> bool:
 def exits_success(ctx: dict) -> None:
     r = last(ctx)
     assert r.code == EXIT_OK, r.describe()
-
-
-@then("the command exits with the check-failed code")
-def exits_check_failed(ctx: dict) -> None:
-    r = last(ctx)
-    assert r.code == EXIT_CHECK_FAILED, r.describe()
 
 
 @then("the command exits with the missing-input code")

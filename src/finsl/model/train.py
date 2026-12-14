@@ -6,9 +6,9 @@
   signers, once from random initialisation and once from the pretrained backbone, for each
   seed. No setting is chosen on a test fold: the schedule is fixed in the configuration.
 * :func:`summarise` turns the saved per-run predictions into the ``finsl.cv-results/2``
-  document read by ``finsl check transfer``: top-5 against vocabulary size (the first N
-  candidates of the token-count ranking, in steps of 10, each scored with the model's
-  answers restricted to those N signs) and against tokens per sign, with and without pretraining.
+  document: top-5 against vocabulary size (the first N candidates of the token-count
+  ranking, in steps of 10, each scored with the model's answers restricted to those N
+  signs) and against tokens per sign, with and without pretraining.
 
 Everything that decides a result (configuration, store, vocabulary and backbone hashes,
 code and torch versions, device, seeds) is written next to it, so a run can be repeated from

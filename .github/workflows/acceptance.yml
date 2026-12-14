@@ -34,7 +34,7 @@ jobs:
           PY
       - name: Every Gherkin step has a definition
         run: |
-          pytest tests/acceptance -m "contract or gate" -q -p no:cacheprovider \
+          pytest tests/acceptance -m contract -q -p no:cacheprovider \
             --finsl-cmd "python -c 'import sys; sys.exit(2)'" 2>&1 | tee run.log || true
           if grep -q StepDefinitionNotFoundError run.log; then
             grep StepDefinitionNotFoundError run.log; exit 1
@@ -62,7 +62,7 @@ jobs:
             pip install build
             python -m build --wheel --outdir dist
             whl=$(ls dist/*.whl)
-            pip install "${whl}[landmarks,compat]"
+            pip install "${whl}[landmarks]"
             echo "impl=true" >> "$GITHUB_OUTPUT"
           else
             echo "impl=false" >> "$GITHUB_OUTPUT"
