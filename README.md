@@ -87,7 +87,7 @@ The code is in [`src/finsl/model/segment.py`](src/finsl/model/segment.py), [`spo
 
 ## Results so far
 
-Single signs, measured the way the demo runs: a dictionary video of a signer the model was not trained on is played whole, the system finds the sign in it and names it. With a confidence cut-off of 0.3:
+Single signs from dictionary videos that the model was not trained on: the 105 checked Suvi videos, which are never used in training and show other signers, and Signbank videos held out of the fit that is tested on them (other videos of the same Signbank signers stay in training). Each video is played whole through the frame tagger in its mode for signs made one at a time (`finsl demo --tagger T --single-signs`), the first cut is the answer, and one classifier fit with 209 signs and an "other sign" class names it, with its answers restricted to the first N signs. With a confidence cut-off of 0.3:
 
 | Vocabulary | Videos | First answer right, no cut-off | Signs answered | Answers right |
 | --- | --- | --- | --- | --- |
@@ -96,9 +96,9 @@ Single signs, measured the way the demo runs: a dictionary video of a signer the
 | 100 signs | 216 | 0.85 | 0.91 | 0.90 |
 | 209 signs | 420 | 0.81 | 0.87 | 0.87 |
 
-The target (0.90 answered, 0.95 right) is close at 30 to 50 signs and not met beyond. With so few videos the 30-sign figures are uncertain by about 7 points either way. When an application listens for 20 of the signs and should ignore the rest, the answers for those 20 are right 98% of the time, but 6 to 8% of the other signs also get an answer; refusing signs outside the vocabulary is the open problem.
+The target (0.90 answered, 0.95 right) is close at 30 to 50 signs and not met beyond. With so few videos the share answered at 30 signs is uncertain by about 8 points either way. When an application listens for 20 of the signs and should ignore the rest, the answers for those 20 are right 98% of the time, but 6 to 8% of the other signs also get an answer; refusing signs outside the vocabulary is the open problem.
 
-Signs cut out of fluent signing in the corpus by the annotators' marks, on signers the models were not trained on (averaged over the signs, six models averaged):
+Signs cut out of fluent signing in the corpus by the annotators' marks, on signers the models were not trained on (averaged over the signs, six cross-validation models averaged; these models are trained on the corpus only and are not the model of the table above):
 
 | | 30 signs | 209 signs |
 | --- | --- | --- |
