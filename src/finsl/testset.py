@@ -92,6 +92,11 @@ class Recording:
     """Writes one session. ``start`` makes the folder, so a signer who does not agree
     leaves nothing behind."""
 
+    # What session.json says the session is and what its signer agreed to. A recording
+    # for another purpose (:mod:`finsl.letters`) has its own.
+    schema = SESSION_SCHEMA
+    consent = {"fi": " ".join(CONSENT_FI), "en": " ".join(CONSENT)}  # noqa: RUF012
+
     root: Path
     signer: str
     header: dict[str, Any]  # what the caller knows of the session (hand, files, programme)
@@ -116,10 +121,10 @@ class Recording:
         write_json(
             self.folder / "session.json",
             {
-                "schema": SESSION_SCHEMA,
+                "schema": self.schema,
                 "signer": self.signer,
                 "agreed_at": utc_now(),
-                "consent": {"fi": " ".join(CONSENT_FI), "en": " ".join(CONSENT)},
+                "consent": self.consent,
                 "code_version": __version__,
                 "camera": camera,
                 **self.header,
