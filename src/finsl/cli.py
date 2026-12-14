@@ -5,8 +5,8 @@ document to ``--out`` where it has one, so scripts and agents can consume result
 parsing prose. Diagnostics go to standard error. ``finsl demo`` is the exception: it opens a
 window and prints each recognised sign as a line of text.
 
-Exit codes: 0 success or check passed, 1 check failed, 2 usage or input format error,
-3 required input missing (check blocked).
+Exit codes: 0 success, 1 the command ran but part of its work failed, 2 usage or input
+format error, 3 a required input is missing.
 """
 
 from __future__ import annotations
@@ -21,7 +21,14 @@ from typing import Any
 
 from . import __version__
 from .config import load_config, override
-from .errors import EXIT_OK, ConfigError, DataFormatError, FinslError, InputMissingError
+from .errors import (
+    EXIT_FAILED,
+    EXIT_OK,
+    ConfigError,
+    DataFormatError,
+    FinslError,
+    InputMissingError,
+)
 from .io_utils import read_json, write_json
 
 
@@ -210,7 +217,7 @@ def cmd_landmarks_extract(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     )
     summary["skipped_no_video"] = no_video
     _emit(summary, a.out)
-    return EXIT_OK if summary["failed"] == 0 else 1
+    return EXIT_OK if summary["failed"] == 0 else EXIT_FAILED
 
 
 def cmd_landmarks_fetch_model(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
@@ -243,67 +250,17 @@ def cmd_audit(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return EXIT_OK
 
 
-# ------------------------------------------------------------------------------ checks
+# --------------------------------------------------------------------------- benchmark
 
 
-def cmd_check(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    from .phase0 import checks as C
-
-    k = cfg["checks"]
-    name = a.check_name
-    if name == "data-audit":
-        res = C.check_data_audit(
-            a.audit,
-            int(override(k, min_candidate_signs=a.min_candidates)["min_candidate_signs"]),
-            {kk: int(v) for kk, v in cfg["audit"].items()},
-        )
-    elif name == "landmark-quality":
-        res = C.check_landmark_quality(
-            a.audit,
-            float(override(k, min_hands_detected_share=a.threshold)["min_hands_detected_share"]),
-            float(k["min_landmark_coverage"]),
-        )
-    elif name == "hardware-benchmark":
-        res = _hardware(a, cfg)
-    elif name == "landmark-compat":
-        res = C.check_landmark_compat(a.reference)
-    elif name == "transfer":
-        res = C.check_transfer(
-            a.results,
-            float(k["transfer_min_top5"]),
-            int(k["min_candidate_signs"]),
-            folds=int(k["transfer_folds"]),
-            min_seeds=int(k["transfer_min_seeds"]),
-        )
-    elif name == "test-signers":
-        res = C.check_test_signers(a.roster, int(k["min_test_signers"]))
-    else:  # pragma: no cover - argparse restricts choices
-        raise FinslError(f"unknown check {name}")
-    doc = res.to_dict()
-    _emit(doc, a.out)
-    return res.exit_code
-
-
-def _hardware(a: argparse.Namespace, cfg: dict[str, Any]) -> Any:
-    from .phase0 import checks as C
-    from .phase0.hardware import benchmark, machine_spec
-
-    k = cfg["checks"]
-    min_fps, max_ms = float(k["min_fps"]), float(k["max_response_ms_p95"])
-    if a.evidence is not None:
-        from .phase0.hardware import read_evidence
-
-        spec, bench = read_evidence(read_json(a.evidence), str(a.evidence))
-        return C.check_hardware(spec, bench, min_fps, max_ms, a.evidence)
-    if a.video is None and a.camera is None:
-        return C.check_hardware(None, None, min_fps, max_ms)
+def cmd_benchmark(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from .benchmark import benchmark, machine_spec
     from .landmarks.backends import make_backend
 
     backend = make_backend(override(cfg["landmarks"], backend=a.backend, model_path=a.model))
-    frames = _benchmark_frames(a, int(a.frames or k["benchmark_frames"]))
-    bench = benchmark(backend, frames)
-    spec = machine_spec(backend.version)
-    return C.check_hardware(spec, bench, min_fps, max_ms)
+    result = benchmark(backend, _benchmark_frames(a, a.frames))
+    _emit({"machine": machine_spec(backend.version), "benchmark": result}, a.out)
+    return EXIT_OK
 
 
 def _benchmark_frames(a: argparse.Namespace, n: int) -> list[tuple[int, Any]]:
@@ -622,7 +579,6 @@ def cmd_model_summarise(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         _vocabulary(a),
         a.out,
         seeds=a.seed or [0, 1, 2],
-        min_size=int(cfg["checks"]["min_candidate_signs"]),
         config=config,
     )
     _emit(doc)
@@ -718,42 +674,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     au.set_defaults(func=cmd_audit)
 
-    ck = sub.add_parser("check", help="run one pass-or-fail check")
-    csub = ck.add_subparsers(dest="check_name", required=True)
-    for name, helptext in [
-        ("data-audit", "candidate signs and corpus video properties"),
-        ("landmark-quality", "share of token frames with the signing hands detected"),
-        ("hardware-benchmark", "landmark stage speed on the minimum hardware"),
-        ("landmark-compat", "landmark subset shared with the pretraining files"),
-        ("transfer", "cross-validated top-5 against vocabulary size"),
-        ("test-signers", "eligible signers for the live test set"),
-    ]:
-        sp = csub.add_parser(name, help=helptext)
-        sp.add_argument("--out", type=Path, required=True)
-        if name in ("data-audit", "landmark-quality"):
-            sp.add_argument("--audit", type=Path, help="finsl.audit/1 report")
-        if name == "data-audit":
-            sp.add_argument("--min-candidates", type=int)
-        if name == "landmark-quality":
-            sp.add_argument("--threshold", type=float)
-        if name == "hardware-benchmark":
-            sp.add_argument("--video", type=Path, help="video to feed the backend")
-            sp.add_argument("--camera", type=int, help="camera index to feed the backend")
-            sp.add_argument("--frames", type=int)
-            sp.add_argument("--backend", choices=["mediapipe-holistic", "synthetic"])
-            sp.add_argument("--model")
-            sp.add_argument(
-                "--evidence",
-                type=Path,
-                help="re-evaluate a saved benchmark (finsl.check/1 metrics)",
-            )
-        if name == "landmark-compat":
-            sp.add_argument("--reference", type=Path, help="GISLR landmark Parquet file")
-        if name == "transfer":
-            sp.add_argument("--results", type=Path, help="finsl.cv-results/2 document")
-        if name == "test-signers":
-            sp.add_argument("--roster", type=Path, help="finsl.test-signers/1 document")
-        sp.set_defaults(func=cmd_check)
+    bm = sub.add_parser(
+        "benchmark", help="measure the speed of landmark extraction on this machine"
+    )
+    bsrc = bm.add_mutually_exclusive_group(required=True)
+    bsrc.add_argument("--video", type=Path, help="video file to feed the backend")
+    bsrc.add_argument("--camera", type=int, help="camera index to feed the backend")
+    bm.add_argument("--frames", type=_positive_int, default=300, help="frames to time (300)")
+    bm.add_argument("--backend", choices=["mediapipe-holistic", "synthetic"])
+    bm.add_argument("--model", help="Holistic Landmarker .task file")
+    bm.add_argument("--out", type=Path, help="also write the report here")
+    bm.set_defaults(func=cmd_benchmark)
 
     md = sub.add_parser("model", help="feature stores, pretraining and cross-validation")
     msub = md.add_subparsers(dest="model_command", required=True)

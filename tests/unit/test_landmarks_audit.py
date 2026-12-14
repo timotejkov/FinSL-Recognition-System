@@ -133,13 +133,7 @@ def _audit(corpus: dict[str, Path], cfg: Path, out: Path) -> dict:
     return json.loads(out.read_text())
 
 
-def _check(cfg: Path | None, *args: str) -> tuple[int, dict]:
-    out = Path(args[args.index("--out") + 1])
-    rc = main([*(["--config", str(cfg)] if cfg else []), "check", *args])
-    return rc, json.loads(out.read_text())
-
-
-def test_audit_and_checks(corpus: dict[str, Path], capsys: pytest.CaptureFixture[str]) -> None:
+def test_audit(corpus: dict[str, Path], capsys: pytest.CaptureFixture[str]) -> None:
     _setup(corpus)
     _extract(corpus, capsys)
     reports = corpus["root"] / "reports"
@@ -148,10 +142,8 @@ def test_audit_and_checks(corpus: dict[str, Path], capsys: pytest.CaptureFixture
     _reimport(corpus, cfg)
     doc = _audit(corpus, cfg, audit)
     assert validation_errors("finsl.audit/1", doc) == []
-    # Placeholder PARTICIPANT attributes give session-derived signer IDs: data-audit blocks.
+    # Placeholder PARTICIPANT attributes give session-derived signer IDs, which the audit counts.
     assert doc["signer_id_session_fallback_tokens"] > 0
-    rc, da = _check(cfg, "data-audit", "--audit", str(audit), "--out", str(reports / "da.json"))
-    assert rc == 3 and da["status"] == "blocked" and "signer_map" in da["pending_on"]
 
     # Re-import with a signer map: IDs come from the map, the cache stays valid.
     cfg = _cfg(corpus, signer_map=True)
@@ -172,32 +164,8 @@ def test_audit_and_checks(corpus: dict[str, Path], capsys: pytest.CaptureFixture
     assert 0 < h["overall"] <= 1
     assert doc["cache_bytes"] > 0
 
-    rc, da = _check(cfg, "data-audit", "--audit", str(audit), "--out", str(reports / "da.json"))
-    assert rc == 1 and da["status"] == "fail" and da["metrics"]["candidate_signs"] == 2
-    assert "S-pot" in da["decision"]
-    rc, da = _check(
-        cfg,
-        "data-audit",
-        "--audit",
-        str(audit),
-        "--min-candidates",
-        "2",
-        "--out",
-        str(reports / "da.json"),
-    )
-    assert rc == 0 and da["metrics"]["proposed_model_fps"] == 25.0
-    # The same audit cannot decide the check under the default 20-token, 5-signer rule.
-    rc, da = _check(None, "data-audit", "--audit", str(audit), "--out", str(reports / "da.json"))
-    assert rc == 3 and da["status"] == "blocked" and "thresholds" in da["decision"]
 
-    lq_out = reports / "landmark-quality.json"
-    rc, lq = _check(cfg, "landmark-quality", "--audit", str(audit), "--out", str(lq_out))
-    assert validation_errors("finsl.check/1", lq) == []
-    assert lq["metrics"]["hands_detected_share"] == h["overall"]
-    assert rc == (0 if h["overall"] >= 0.8 else 1)
-
-
-def test_landmark_quality_blocks_on_partial_coverage(
+def test_audit_reports_partial_landmark_coverage(
     corpus: dict[str, Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
     _setup(corpus)
@@ -226,15 +194,6 @@ def test_landmark_quality_blocks_on_partial_coverage(
     doc = _audit(corpus, cfg, reports / "audit.json")
     h = doc["hands_detected_share"]
     assert 0 < h["coverage"] < 0.95 and h["overall"] is not None
-    rc, lq = _check(
-        cfg,
-        "landmark-quality",
-        "--audit",
-        str(reports / "audit.json"),
-        "--out",
-        str(reports / "lq.json"),
-    )
-    assert rc == 3 and lq["status"] == "blocked" and "cover" in lq["decision"]
 
 
 def test_hands_share_exact(tmp_path: Path) -> None:

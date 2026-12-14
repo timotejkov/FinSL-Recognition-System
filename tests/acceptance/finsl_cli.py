@@ -21,28 +21,6 @@ EXIT_CHECK_FAILED = 1
 EXIT_USAGE = 2
 EXIT_MISSING_INPUT = 3
 
-CHECK_NAMES = (
-    "data-audit",
-    "landmark-quality",
-    "hardware-benchmark",
-    "landmark-compat",
-    "transfer",
-    "test-signers",
-)
-
-
-# Keyword arguments of Finsl.check() mapped to CLI flags.
-CHECK_INPUT_FLAGS = {
-    "audit": "--audit",
-    "video": "--video",
-    "camera": "--camera",
-    "frames": "--frames",
-    "reference": "--reference",
-    "results": "--results",
-    "roster": "--roster",
-}
-
-
 @dataclass
 class Result:
     args: list[str]
@@ -132,18 +110,3 @@ class Finsl:
         if min_signers is not None:
             args += ["--min-signers", str(min_signers)]
         return self.run(*args)
-
-    # Phase 0 checks (PRD 9.3)
-    def check(self, name: str, out: Path, **inputs: Any) -> Result:
-        if name not in CHECK_NAMES:
-            raise ValueError(f"unknown check {name!r}")
-        args: list[str | Path] = ["check", name, "--out", out]
-        for key, value in inputs.items():
-            if value is None:
-                continue
-            args += [CHECK_INPUT_FLAGS[key], str(value)]
-        return self.run(*args)
-
-
-def report_path(reports: Path, check: str) -> Path:
-    return reports / f"{check}.json"

@@ -2,13 +2,13 @@
 
 Every recogniser sees the same per-frame representation, whatever the source:
 
-* **Landmark subset.** Both hands (21 points each), pose points 0-16 (face,
-  shoulders, elbows, wrists) and the 40 lip points of the face mesh, all within the subset
-  shared by the Holistic Landmarker and the legacy Holistic files of the pretraining data
-  (``phase0.compat``). Pose 17-22 repeat the hand landmarks at lower precision, and the hips
-  (23, 24) are usually outside a webcam or phone frame, where MediaPipe still outputs
-  guessed positions. Only x and y are used; MediaPipe's z is not trained for depth and
-  differs between the two backends.
+* **Landmark subset.** Both hands (21 points each), pose points 0-16 (face, shoulders,
+  elbows, wrists) and the 40 lip points of the face mesh. The pretraining data was made
+  with the legacy MediaPipe Holistic solution (468 face points, no iris) and has all of
+  these points at the same indices. Pose 17-22 repeat the hand landmarks at lower
+  precision, and the hips (23, 24) are usually outside a webcam or phone frame, where
+  MediaPipe still outputs guessed positions. Only x and y are used; MediaPipe's z is not
+  trained for depth and differs between the two backends.
 * **Hand labels.** ``left_hand`` and ``right_hand`` are the signer's anatomical hands, in
   both the corpus cache and the pretraining files: each lies at the pose wrist of the same
   name (pose 15 is the left wrist, 16 the right). :func:`hand_side_agreement` measures this
@@ -40,8 +40,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-
-from ..phase0.compat import LIPS
 
 N_HAND = 21
 # Pairs of mirror-image points, used to swap sides when a sequence is mirrored.
@@ -77,7 +75,13 @@ LIP_MIRROR_PAIRS = [
 ]
 
 POSE_POINTS = list(range(17))
-LIP_POINTS = list(LIPS)
+# Outer and inner lip contour of the 468-point face mesh.
+# fmt: off
+LIP_POINTS = [
+    61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 185, 40, 39, 37, 0, 267, 269, 270, 409,
+    78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 191, 80, 81, 82, 13, 312, 311, 310, 415,
+]
+# fmt: on
 # Feature layout: right hand, left hand, pose subset, lips.
 SLICES = {
     "right_hand": slice(0, N_HAND),

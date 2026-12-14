@@ -231,23 +231,3 @@ def write_jsonl(path: Path, rows: list[dict]) -> Path:
 def read_jsonl(path: Path) -> list[dict]:
     with path.open(encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
-
-
-# --------------------------------------------------------------------------- pretraining landmarks
-
-
-def write_gislr_reference(path: Path, frames: int = 3) -> Path:
-    """A landmark file laid out like the Google Isolated Sign Language
-    Recognition (Kaggle) parquet files: 543 points per frame
-    (468 face, 21 left hand, 33 pose, 21 right hand)."""
-    import pandas as pd  # imported lazily: only the compatibility check needs it
-
-    rows = []
-    for frame in range(frames):
-        for kind, n in (("face", 468), ("left_hand", 21), ("pose", 33), ("right_hand", 21)):
-            for i in range(n):
-                rows.append({"frame": frame, "row_id": f"{frame}-{kind}-{i}", "type": kind,
-                             "landmark_index": i, "x": 0.5, "y": 0.5, "z": 0.0})
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows).to_parquet(path)
-    return path

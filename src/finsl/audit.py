@@ -7,7 +7,7 @@ Reports, from the manifest and the landmark cache:
 * tokens per category, including fingerspelled tokens;
 * frame rate, resolution and camera view of the corpus videos;
 * the share of token frames in which the annotated (signing) hands were detected, overall
-  and per signer (input to the landmark-quality check);
+  and per signer;
 * the size of the landmark cache.
 
 Only corpus tokens count towards candidates; dictionary clips are reported per sign but do

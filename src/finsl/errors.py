@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 EXIT_OK = 0
-EXIT_CHECK_FAILED = 1
+EXIT_FAILED = 1
 EXIT_USAGE = 2
 EXIT_INPUT_MISSING = 3
 

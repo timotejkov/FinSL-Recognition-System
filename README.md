@@ -213,10 +213,10 @@ Every command explains its options with `--help`, for example `finsl model fit -
 | `finsl model store dictionary` | Prepare dictionary videos for training or testing, as `store corpus` does for the corpus |
 | `finsl model store gislr`, `finsl model pretrain` | Pretrain on the American Sign Language dataset |
 | `finsl folds assign` | Divide the signers into folds again |
-| `finsl check NAME` | Pass-or-fail checks on the data, the landmarks, the speed of the machine and the cross-validation scores |
+| `finsl benchmark --video FILE` | Measure how many frames per second landmark extraction reaches on this machine, and describe the machine |
 | `finsl schema [NAME]` | Print the formal description of a file format the tool reads or writes |
 
-Apart from the demo, every command prints its result as JSON and ends with exit code `0` (success), `1` (a check failed), `2` (wrong usage or unreadable input) or `3` (a required input is missing).
+Apart from the demo, every command prints its result as JSON and ends with exit code `0` (success), `1` (the command ran, but part of its work failed), `2` (wrong usage or unreadable input) or `3` (a required input is missing).
 
 ## Data
 
@@ -240,7 +240,7 @@ src/finsl/data/        importers for CFinSL and dictionary exports, manifest, fo
 src/finsl/landmarks/   MediaPipe backend and the landmark cache
 src/finsl/model/       features, feature stores, classifier, sign finding, training and cross-validation
 src/finsl/demo.py      live camera demo
-src/finsl/phase0/      the checks behind `finsl check`
+src/finsl/benchmark.py speed benchmark of landmark extraction
 src/finsl/schemas/     formal descriptions (JSON Schema) of the files the tool reads and writes
 configs/               training settings
 tests/unit/            unit tests
@@ -250,7 +250,7 @@ tests/acceptance/      acceptance tests against the command-line tool
 ## Development
 
 ```bash
-pip install -e ".[train,demo,compat,dev]"
+pip install -e ".[train,demo,dev]"
 pre-commit install
 pytest
 ruff check src tests && ruff format --check src tests && mypy

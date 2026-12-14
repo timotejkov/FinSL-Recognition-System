@@ -43,3 +43,10 @@ def test_unclear_fingerspelling_stays_fingerspelling_but_uncertain() -> None:
     info = classify("zzz_sa")
     assert info.category == "fingerspelling"
     assert info.uncertain
+
+
+def test_uncertain_pointing_is_other() -> None:
+    from finsl.data.glosses import classify
+
+    assert classify("OS:minä", ("@epä",)).category == "other"
+    assert classify("zzz_sa").category == "fingerspelling"

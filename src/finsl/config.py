@@ -1,7 +1,7 @@
 """Configuration: packaged defaults, an optional YAML file, then command-line overrides.
 
 Every command reads one section of the configuration (``cfinsl``, ``signbank``,
-``landmarks``, ``audit``, ``checks``). A value given on the command line wins over the file,
+``landmarks``, ``audit``, ``model``). A value given on the command line wins over the file,
 which wins over the defaults below.
 """
 
@@ -99,20 +99,6 @@ DEFAULTS: dict[str, Any] = {
         "context_ms": 200,
         # Frame rate assumed for GISLR files, which carry frame numbers but no timestamps.
         "gislr_source_fps": 30.0,
-    },
-    "checks": {
-        "min_candidate_signs": 30,
-        "min_hands_detected_share": 0.80,
-        "min_landmark_coverage": 0.95,
-        "min_fps": 20.0,
-        "max_response_ms_p95": 1000.0,
-        "benchmark_frames": 300,
-        "transfer_min_top5": 0.90,
-        # The transfer check decides only on complete experiments: every signer fold, and
-        # at least this many training seeds per fold.
-        "transfer_folds": 5,
-        "transfer_min_seeds": 3,
-        "min_test_signers": 3,
     },
 }
 

@@ -38,8 +38,6 @@ dependencies = [
 landmarks = [
   "mediapipe>=0.10.14",
 ]
-# Reading the pretraining landmark files for the landmark compatibility check.
-compat = ["pyarrow>=14"]
 # Training and evaluation of the sign models. On CPU-only machines install torch from
 # https://download.pytorch.org/whl/cpu first to avoid the CUDA wheels.
 train = ["torch>=2.4", "pyarrow>=14"]
