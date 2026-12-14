@@ -556,6 +556,33 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
             raise ConfigError("--guide needs --videos, the folder of reference videos")
         glosses = [g.strip() for g in a.guide.split(",") if g.strip()]
         guide = Guide(guide_items(model, glosses, a.videos, a.rounds))
+    record = None
+    if a.record is not None:
+        from .testset import Recording, file_hashes, programme_seed, shuffled
+
+        if guide is None or not (a.tagger and a.single_signs) or a.signer is None:
+            raise ConfigError("--record needs --signer, --guide and --tagger with --single-signs")
+        if a.log is not None:
+            raise ConfigError("--record stores no pictures: it does not go with --log")
+        seed = programme_seed(a.signer)
+        once = guide.items[: len(guide.items) // a.rounds]
+        guide = Guide(shuffled(once, a.rounds, seed))
+        assert isinstance(recogniser, TagRecogniser)
+        recogniser.top = 5
+        record = Recording(
+            a.record,
+            a.signer,
+            {
+                "hand": a.hand,
+                "min_confidence": a.min_confidence,
+                "prior_correction": not a.no_prior_correction,
+                "models": file_hashes(a.model),
+                "tagger": file_hashes([a.tagger])[0],
+                "programme_seed": seed,
+                "rounds": a.rounds,
+                "programme": [[gloss, video.name] for gloss, video in once],
+            },
+        )
     run(
         make_backend(cfg["landmarks"]),
         recogniser,
@@ -563,6 +590,7 @@ def cmd_demo(a: argparse.Namespace, cfg: dict[str, Any]) -> int:
         video=a.video,
         log=a.log,
         guide=guide,
+        record=record,
     )
     return EXIT_OK
 
@@ -893,6 +921,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     dm.add_argument("--videos", type=Path, help="folder of Signbank reference videos (--guide)")
     dm.add_argument("--rounds", type=_positive_int, default=1, help="times through --guide")
+    dm.add_argument(
+        "--record",
+        type=Path,
+        metavar="DIR",
+        help="keep the guided session as a test recording in DIR/<signer>-NNN: landmarks, "
+        "prompts and cuts, no picture (personal data); the programme is in an order of "
+        "the signer's own",
+    )
+    dm.add_argument("--signer", help="a code for the signer of --record, not a name")
     dm.add_argument(
         "--no-prior-correction",
         action="store_true",

@@ -409,6 +409,9 @@ def test_guide_finds_reference_videos_and_scores_answers(tmp_path: Path, model_p
     missed = guide.skip()  # made, and not recognised
     assert missed["expected"] == "KOIRA" and not missed["top1"] and not missed["top3"]
     assert guide.current is None and guide.summary() == "1 of 2 right, 1 of 2 in the top 3"
+    guide.undo()
+    assert guide.unknown()["unknown"]  # a sign the signer does not know is no miss
+    assert guide.current is None and guide.summary() == "1 of 1 right, 1 of 1 in the top 3"
 
     import cv2
 
@@ -422,6 +425,17 @@ def test_guide_needs_the_reference_videos(tmp_path: Path, model_path: Path) -> N
     from finsl.cli import main
 
     assert main(["demo", "--model", str(model_path), "--guide", "KOIRA"]) == 2
+
+
+def test_a_test_recording_needs_a_guide_for_single_signs(tmp_path: Path, model_path: Path) -> None:
+    from finsl.cli import main
+
+    videos = tmp_path / "videos"
+    videos.mkdir()
+    for more in ([], ["--signer", "S01"]):
+        args = ["demo", "--model", str(model_path), "--videos", str(videos), "--record", "r"]
+        assert main([*args, *more]) == 2
+    assert not Path("r").exists()
 
 
 def test_trace_rows_record_what_the_segmenter_saw() -> None:

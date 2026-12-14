@@ -178,6 +178,7 @@ A window opens with the camera picture and the landmarks drawn over it. Stand so
 - To run on a video file instead of the camera, add `--video FILE`.
 - For a guided test, add `--guide KOIRA,VESI,MIES --videos DIR` (`DIR` holds the Signbank videos): the window shows which sign to make, with its reference video, and scores the answers. An answer is what the demo recognised until your hands pause (with `--tagger T --single-signs`, every sign that is cut, sure or not); `n` marks a sign that was not recognised, `u` takes the last answer back. `KOIRA@vid3706` names the reference video where an entry holds several forms.
 - With `--log DIR`, the session is saved in `DIR` (personal data: keep it out of the repository).
+- To record a test of single signs, add `--tagger T --single-signs --guide ... --videos DIR --record SETS --signer S01`. The signer agrees on the screen first. `SETS/S01-001` then holds the landmarks of the session, the prompts in the signer's own order and every cut with its five best signs, and no picture or video. `n` marks a sign that was made and not cut, `k` a sign the signer does not know (left out of the score), `u` takes the last answer back. The recording is personal data: keep it out of the repository.
 
 ### Measuring accuracy
 
