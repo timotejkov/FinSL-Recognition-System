@@ -406,8 +406,11 @@ def test_guide_finds_reference_videos_and_scores_answers(tmp_path: Path, model_p
     ]
     listed = programme_items(model, rows, videos)
     assert [(g, v.name) for g, v in listed] == [(g, v) for _, g, v in rows]
+    # The sign id decides: a gloss written another way in the file is shown as the model's.
+    other = programme_items(model, [("s:1", "KOIRA_testi", "KOIRA-100_vid7.mp4")], videos)
+    assert other[0][0] == "KOIRA"
     with pytest.raises(ConfigError, match="not a sign of this model"):
-        programme_items(model, [("s:1", "TULLA(B)", "KOIRA-100_vid7.mp4")], videos)
+        programme_items(model, [("s:9", "KOIRA", "KOIRA-100_vid7.mp4")], videos)
     with pytest.raises(InputMissingError, match="is not in"):
         programme_items(model, [("s:1", "KOIRA", "KOIRA-100_vid9.mp4")], videos)
 

@@ -347,18 +347,19 @@ def programme_items(
     model: SignModel, rows: list[tuple[str, str, str]], videos: Path
 ) -> list[tuple[str, Path]]:
     """The programme for the (sign id, gloss, video file name) rows of a programme file
-    (:func:`finsl.testset.read_programme`): every sign must be one of the model's under
-    that gloss, and its video a file under ``videos``."""
+    (:func:`finsl.testset.read_programme`): every sign must be one of the model's and its
+    video a file under ``videos``. The sign id decides; the gloss shown is the model's,
+    whatever the file calls the sign (a gloss can be written in more than one way)."""
     if not videos.is_dir():
         raise InputMissingError(f"no reference videos at {videos}")
     items = []
     for sign, gloss, video in rows:
-        if sign not in model.signs or model.glosses[model.signs.index(sign)] != gloss:
+        if sign not in model.signs:
             raise ConfigError(f"{sign} ({gloss}) is not a sign of this model")
         found = sorted(videos.rglob(video))
         if not found:
             raise InputMissingError(f"reference video {video} of {gloss} is not in {videos}")
-        items.append((gloss, found[0]))
+        items.append((model.glosses[model.signs.index(sign)], found[0]))
     return items
 
 

@@ -277,7 +277,10 @@ def _heard(
     strict: bool,
 ) -> dict[str, int]:
     listened = {signs[i] for i in allowed}
-    out = {"signed": 0, "answered": 0, "right": 0, "outside": 0, "outside_answered": 0}
+    out = {
+        "signed": 0, "one_cut": 0, "answered": 0, "right": 0,
+        "outside": 0, "outside_answered": 0,
+    }  # fmt: skip
     for r in rows:
         if r["outcome"] not in ("answered", NOT_CUT):
             continue  # not known to the signer, or the session ended first
@@ -285,6 +288,7 @@ def _heard(
         said = None if row is None else answer(row, allowed, threshold, strict)
         if r["sign"] in listened:
             out["signed"] += 1
+            out["one_cut"] += r["cuts"] == 1
             out["answered"] += said is not None
             out["right"] += said is not None and signs[said[0]] == r["sign"]
         else:
@@ -308,8 +312,9 @@ def heard(
     :func:`attempts` of a session scored again and ``probs`` the probabilities of every
     sign for its cuts by the ms at which they began, both from :func:`rescore`.
 
-    Of the prompts for an allowed sign that the signer ``signed``: how many were
-    ``answered`` and how many answers were ``right``. A prompt without a cut and a first
+    Of the prompts for an allowed sign that the signer ``signed``: for how many exactly one
+    sign was cut (``one_cut``), how many were ``answered`` and how many answers were
+    ``right``. A prompt without a cut and a first
     cut without hands are not answered. Prompts for other signs are ``outside`` what the
     caller listens for, and any answer to them is a wrong one (``outside_answered``). As
     in :func:`summary`, for the ``last`` and the ``first`` appearance of each prompt.

@@ -254,7 +254,7 @@ def test_a_session_is_counted_for_a_caller_that_listens_for_some_signs() -> None
     assert [r["cut_ms"] for r in rows] == [1500, 2500, 3500, 4500, None, None]
     got = S.heard(rows, probs, signs, [0, 1], 0.3)
     assert got["last"] == got["first"] == {
-        "signed": 4, "answered": 2, "right": 1, "outside": 1, "outside_answered": 1,
+        "signed": 4, "one_cut": 2, "answered": 2, "right": 1, "outside": 1, "outside_answered": 1,
     }  # fmt: skip
     # Strict: the sign that leads the outside prompt is not listened for, so no answer.
     assert S.heard(rows, probs, signs, [0, 1], 0.3, strict=True)["last"]["outside_answered"] == 0
@@ -265,8 +265,8 @@ def test_a_session_is_counted_for_a_caller_that_listens_for_some_signs() -> None
     by_round = S.heard(rows, probs, signs, [0, 1], 0.3, round_size=3)
     assert by_round["last"] == got["last"]
     assert [r["last"] for r in by_round["rounds"]] == [
-        {"signed": 2, "answered": 2, "right": 1, "outside": 1, "outside_answered": 1},
-        {"signed": 2, "answered": 0, "right": 0, "outside": 0, "outside_answered": 0},
+        {"signed": 2, "one_cut": 2, "answered": 2, "right": 1, "outside": 1, "outside_answered": 1},
+        {"signed": 2, "one_cut": 0, "answered": 0, "right": 0, "outside": 0, "outside_answered": 0},
     ]
     # A session that stopped after its first round adds nothing to the second.
     short = S.heard(rows[:3], probs, signs, [0, 1], 0.3, round_size=3)
