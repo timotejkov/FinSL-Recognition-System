@@ -102,8 +102,9 @@ class TrainConfig:
     # How many times an epoch shows each dictionary clip of a sign in the vocabulary, each
     # time cut and augmented anew. Dictionary clips are the only signs made one at a time,
     # as at a camera, and a few per sign: among the corpus tokens of 209 signs they are
-    # under 2% of the examples. A final fit (``fit``) only; the repeats count as training
-    # clips of their sign in the prior correction.
+    # under 2% of the examples. A final fit (``fit``) only. The repeats are examples like
+    # any other: they count as training clips of their sign in the prior correction, and
+    # the "no sign" class (``background``, a share of the sign examples) grows with them.
     dictionary_repeat: int = 1
     net: NetConfig = field(default_factory=NetConfig)
 
