@@ -311,6 +311,12 @@ class Cutter:
         """A sign is in progress."""
         return self._start is not None
 
+    @property
+    def pausing(self) -> bool:
+        """The sign in progress has stopped, and ends unless signing goes on within the
+        pause."""
+        return self._gap is not None
+
     def _decide(self, last: bool) -> tuple[int, int] | None:
         """Handle the frame before the newest one (the newest itself when ``last``)."""
         t = self._t - 1 if last else self._t - 2
