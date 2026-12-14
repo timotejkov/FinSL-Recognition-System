@@ -572,7 +572,7 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         replay(recogniser, args.replay)
         return EXIT_OK
     if args.rescore is not None:
-        from .testset import attempts, heard, pooled, rescore, summary
+        from .testset import attempts, heard, pooled, rescore, round_size, summary
 
         if not isinstance(recogniser, TagRecogniser) or not recogniser.single:
             raise ConfigError("--rescore needs --tagger with --single-signs")
@@ -607,8 +607,9 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 "summary": summary(rows),
             }
             if allowed is not None:
+                size = round_size(session, rows)
                 doc["heard"] = heard(
-                    rows, probs, model.signs, allowed, args.min_confidence, args.strict
+                    rows, probs, model.signs, allowed, args.min_confidence, args.strict, size
                 )
                 counts.append(doc["heard"])
             sessions.append({**doc, "attempts": rows})
