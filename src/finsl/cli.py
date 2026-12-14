@@ -686,6 +686,24 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return EXIT_OK
 
 
+def cmd_letters(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    from .landmarks.backends import make_backend
+    from .letters import LETTERS, Programme, Session, run
+    from .testset import programme_seed, shuffled
+
+    session = Session(args.out, args.signer, {}, hand=args.hand)
+    seed = programme_seed(args.signer, session.number())
+    session.header = {
+        **session.header,
+        "programme_seed": seed,
+        "rounds": args.rounds,
+        "programme": LETTERS,
+    }
+    programme = Programme(shuffled(LETTERS, args.rounds, seed))
+    run(make_backend(cfg["landmarks"]), session, programme, camera=args.camera)
+    return EXIT_OK
+
+
 def cmd_model_summarise(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     from .model.store import open_store
     from .model.train import load_train_config, summarise
@@ -1083,6 +1101,37 @@ def build_parser() -> argparse.ArgumentParser:
         help="keep the model's bias towards signs that were frequent in training",
     )
     demo.set_defaults(func=cmd_demo)
+
+    letters = commands.add_parser(
+        "letters",
+        help="record samples of the letters of the manual alphabet from one person at the "
+        "camera, to train a letter recogniser",
+    )
+    letters.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help="keep the session in DIR/<signer>-NNN: landmarks and prompts, no picture "
+        "(personal data)",
+    )
+    letters.add_argument("--signer", required=True, help="a code for the person, not a name")
+    letters.add_argument(
+        "--hand",
+        choices=["right", "left"],
+        default="right",
+        help="the hand the person makes the letters with (default right)",
+    )
+    letters.add_argument(
+        "--rounds",
+        type=_positive_int,
+        default=3,
+        help="times through the alphabet, each in another order (default 3)",
+    )
+    letters.add_argument(
+        "--camera", type=_non_negative_int, default=0, help="camera number (default 0)"
+    )
+    letters.set_defaults(func=cmd_letters)
 
     folds = commands.add_parser("folds", help="cross-validation folds")
     folds_commands = folds.add_subparsers(dest="folds_command", required=True)

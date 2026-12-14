@@ -619,15 +619,18 @@ def camera_rate(cap: Any, frames: int = 15) -> dict[str, Any]:  # pragma: no cov
     return {"picture": size, "fps": round(frames / (time.perf_counter() - t0), 1)}
 
 
-def consent_page(signer: str) -> np.ndarray:
-    """The page a signer reads before a test recording: what is stored, and their code,
-    which they need to have the recording deleted later."""
+def consent_page(
+    signer: str, texts: tuple[list[str], list[str]] = (CONSENT_FI, CONSENT)
+) -> np.ndarray:
+    """The page a signer reads before a recording: what is stored (``texts``, in Finnish
+    and in English; a test recording's by default), and their code, which they need to
+    have the recording deleted later."""
     lines = [
         (f"Koodisi / Your code: {signer}", 40),
         ("", 8),
-        *((line, 22) for line in CONSENT_FI),
+        *((line, 22) for line in texts[0]),
         ("", 8),
-        *((line, 22) for line in CONSENT),
+        *((line, 22) for line in texts[1]),
         ("", 8),
         (CONSENT_KEYS_FI, 26),
         (CONSENT_KEYS, 26),
@@ -635,10 +638,12 @@ def consent_page(signer: str) -> np.ndarray:
     return guide_text(760, 1280, lines)
 
 
-def agreed(cv2: Any, signer: str) -> bool:  # pragma: no cover - needs a display
-    """Show what a test recording stores and wait for the signer: True for space (agreed),
+def agreed(
+    cv2: Any, signer: str, texts: tuple[list[str], list[str]] = (CONSENT_FI, CONSENT)
+) -> bool:  # pragma: no cover - needs a display
+    """Show what a recording stores and wait for the signer: True for space (agreed),
     False for q or Esc."""
-    page = consent_page(signer)
+    page = consent_page(signer, texts)
     while True:
         cv2.imshow(WINDOW, fitted(page, window_size(cv2)))
         key = cv2.waitKey(50) & 0xFF
