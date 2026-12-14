@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from finsl import letters as L
+from finsl.errors import ConfigError
 from finsl.testset import programme_seed, shuffled
 
 
@@ -73,7 +76,7 @@ def test_the_programme_moves_on_keys_and_back_on_again() -> None:
 
 
 def test_a_session_says_what_it_is_for_and_what_was_agreed(tmp_path: Path) -> None:
-    session = L.Session(tmp_path, "L01", {"purpose": L.PURPOSE, "hand": "left"})
+    session = L.Session(tmp_path, "L01", {"rounds": 3}, hand="left")
     seed = programme_seed("L01", session.number())
     order = shuffled(L.LETTERS, 3, seed)
     assert len(order) == 87 and sorted(order[:29]) == sorted(L.LETTERS)
@@ -85,7 +88,11 @@ def test_a_session_says_what_it_is_for_and_what_was_agreed(tmp_path: Path) -> No
     header = json.loads((folder / "session.json").read_text(encoding="utf-8"))
     assert folder.name == "L01-001"
     assert (header["schema"], header["purpose"]) == ("finsl.letter-session/1", "letter-samples")
+    assert (header["hand"], header["rounds"]) == ("left", 3)
+    with pytest.raises(ConfigError, match="right or left"):
+        L.Session(tmp_path, "L02", {}, hand="auto")
     assert "koulutetaan" in header["consent"]["fi"] and "train" in header["consent"]["en"]
+    assert "test" not in header["consent"]["en"]
     assert "testaamiseen" not in header["consent"]["fi"]  # not the test recording's text
     events = [json.loads(x) for x in (folder / "events.jsonl").read_text("utf-8").splitlines()]
     assert L.samples(events) == [{"n": 1, "letter": order[0], "start_ms": 40, "end_ms": 1500}]
@@ -95,6 +102,7 @@ def test_the_page_shows_the_letter_large_and_closes_when_through() -> None:
     lines = L.page_lines("Ä", 5, 87, "move back: your shoulders fill the picture", 900)
     assert ("Ä", 300) in lines and lines[0][0].endswith("5 / 87")
     assert any("move back" in text for text, _ in lines)
+    assert any("lower your hand" in text for text, _ in lines)
     done = L.page_lines(None, 88, 87, None, 900)
     assert len(done) == 2 and "sulkeutuu" in done[1][0]
 

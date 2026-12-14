@@ -688,14 +688,13 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
 def cmd_letters(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     from .landmarks.backends import make_backend
-    from .letters import LETTERS, PURPOSE, Programme, Session, run
+    from .letters import LETTERS, Programme, Session, run
     from .testset import programme_seed, shuffled
 
-    session = Session(args.out, args.signer, {})
+    session = Session(args.out, args.signer, {}, hand=args.hand)
     seed = programme_seed(args.signer, session.number())
     session.header = {
-        "purpose": PURPOSE,
-        "hand": args.hand,
+        **session.header,
         "programme_seed": seed,
         "rounds": args.rounds,
         "programme": LETTERS,

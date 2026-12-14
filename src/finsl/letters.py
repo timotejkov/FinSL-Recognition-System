@@ -8,7 +8,7 @@ No labelled FinSL letter data exists, so the samples are recorded. A session is 
   the letters are made with, the programme and its seed, the code version and what the
   person agreed to;
 - ``events.jsonl``: each letter as it appeared (``prompt``), each key (``done``: the letter
-  is being held now; ``again``: the letter before is made again; ``cannot``: the person
+  is made; ``again``: the letter before is made again; ``cannot``: the person
   cannot make this letter), ``finished`` and ``end``;
 - ``stream.npz``: the landmarks of every frame (:func:`finsl.demo.save_stream`).
 
@@ -16,8 +16,9 @@ No picture and no video is stored, and no model runs. Unlike a test recording, t
 samples are training data, and the person is told so before anything is stored.
 
 :func:`samples` says which stretch of the stream is a sample of which letter: from the
-moment the letter appeared until ``done``. The hand reaches its shape somewhere in that
-stretch and holds it at the end.
+moment the letter appeared until ``done``. The person lowers the hand after every letter,
+so the hand comes up, makes the letter (some letters have a movement) and is still up at
+the end of the stretch.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from typing import Any
 
 import numpy as np
 
-from .errors import BackendError, InputMissingError
+from .errors import BackendError, ConfigError, InputMissingError
 from .testset import Recording
 
 SESSION_SCHEMA = "finsl.letter-session/1"
@@ -38,10 +39,10 @@ CONSENT_FI = [
     "Tämä tallentaa näytteitä sormiaakkosista.",
     "Tallennetaan vain kehosi, käsiesi ja kasvojesi maamerkkipisteet",
     "sekä koodi nimesi sijasta. Videota tai kuvaa ei tallenneta.",
-    "Näytteillä koulutetaan ja testataan kirjainten tunnistinta.",
+    "Näytteillä koulutetaan kirjainten tunnistin.",
     "Koulutettu malli julkaistaan; näytteitä ei jaeta eikä julkaista.",
-    "Näytteet säilytetään niin kauan kuin tunnistinta ylläpidetään.",
-    "Voit peruuttaa suostumuksesi milloin tahansa: ilmoita koodisi",
+    "Näytteet säilytetään, kunnes peruutat suostumuksesi tai projekti",
+    "päättyy. Voit peruuttaa milloin tahansa: ilmoita koodisi",
     "tallennuksen vetäjälle, niin näytteesi poistetaan eikä niitä",
     "käytetä uusissa malleissa.",
 ]
@@ -49,14 +50,14 @@ CONSENT = [
     "This records samples of the letters of the manual alphabet.",
     "Only the landmark points of your body, hands and face are stored,",
     "with a code for you instead of your name. No video and no picture.",
-    "The samples are used to train and to test a letter recogniser.",
+    "The samples are used to train a letter recogniser.",
     "The trained model is published; the samples are not shared or published.",
-    "They are kept while the recogniser is maintained. You can withdraw",
+    "They are kept until you withdraw or the project ends. You can withdraw",
     "at any time: give your code to the person running the recording, and",
     "your samples are deleted and left out of models trained after that.",
 ]
 # What a key says of a letter.
-DONE = "done"  # the letter is being held now: the sample ends here
+DONE = "done"  # the letter is made: the sample ends here
 AGAIN = "again"  # the letter before was not right: it is made again
 CANNOT = "cannot"  # the person cannot make this letter: no sample
 # A key held down repeats: a letter that has only just appeared is not done yet.
@@ -67,10 +68,19 @@ KEYS = {ord(" "): DONE, ord("u"): AGAIN, ord("k"): CANNOT}
 @dataclass
 class Session(Recording):
     """Writes one session of letter samples; the folder and the stream are those of a
-    test recording, the header and the events are its own."""
+    test recording, the header and the events are its own. ``hand`` is the hand the
+    person makes the letters with."""
 
     schema = SESSION_SCHEMA
     consent = {"fi": " ".join(CONSENT_FI), "en": " ".join(CONSENT)}  # noqa: RUF012
+
+    hand: str = "right"
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.hand not in ("right", "left"):
+            raise ConfigError("the hand of letter samples is right or left")
+        self.header = {**self.header, "purpose": PURPOSE, "hand": self.hand}
 
     def letter(self, n: int, letter: str, t_ms: int) -> None:
         """Letter ``n`` of the programme appeared on the screen."""
@@ -142,8 +152,10 @@ def page_lines(
         (f"kirjain / letter {n} / {total}", unit // 24),
         (letter, unit // 3),
         (problem or "", unit // 30),
-        ("välilyönti: kirjain on nyt kädessä", unit // 30),
-        ("    space: the hand holds the letter now", unit // 30),
+        ("laske käsi jokaisen kirjaimen jälkeen", unit // 30),
+        ("    lower your hand after every letter", unit // 30),
+        ("välilyönti: kirjain on tehty", unit // 30),
+        ("    space: the letter is made", unit // 30),
         ("u: edellinen uudestaan / the one before again", unit // 30),
         ("k: en osaa tätä kirjainta", unit // 30),
         ("    I cannot make this letter", unit // 30),
