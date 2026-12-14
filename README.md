@@ -192,7 +192,7 @@ A window opens with the camera picture and the landmarks drawn over it. Stand so
 
 ### Using it from your own program
 
-The package gives your program one result for every sign a person makes, with a pause between signs.
+The package gives your program a result for every sign a person makes, with a pause between signs. It finds the signs as `finsl demo --tagger T --single-signs` does, not by the rest position that the plain demo of step 7 uses. Every movement the sign finder takes for a sign gets a result, so a reach for a cup can come out as a sign, and a sign it misses gets none.
 
 1. Have two files ready: a sign model (`model.pt` from step 6) and a sign finder (`tagger.pt`, see [Signing without pauses](#signing-without-pauses)), which tells where a sign starts and ends.
 2. Load them and read results:
@@ -212,7 +212,7 @@ for result in rec.stream(camera=0):   # or rec.recognize_video("clip.mp4")
         print(best["gloss"], best["p"])
 ```
 
-Each result is a dictionary: `status` is `recognised` or `unknown`, `candidates` holds up to five signs, best first, each with its Signbank id (`sign_id`), its `gloss` and a probability `p`, and `segment` gives the start and end of the sign in milliseconds. The full description is in [`result.schema.json`](src/finsl/schemas/result.schema.json).
+Each result is a dictionary: `status` is `recognised` or `unknown` (a model trained with an "other sign" class can say `unknown` by itself; the model of step 6 can only by `min_confidence`), `candidates` holds up to five signs, best first, each with its Signbank id (`sign_id`), its `gloss` and a probability `p`, and `segment` gives the start and end of the sign in milliseconds. The full description is in [`result.schema.json`](src/finsl/schemas/result.schema.json).
 
 | You want to | Do this |
 | --- | --- |

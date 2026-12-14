@@ -49,8 +49,15 @@ class Recognizer:
     with :meth:`listen_for`; the model is not retrained. With ``strict``, a movement the
     model takes for a sign outside the vocabulary is ``unknown`` even when a sign of the
     vocabulary would pass ``min_confidence``: for a caller that listens for a few signs
-    while others are made too. ``hand`` is the signer's signing hand, ``right`` or
-    ``left``. ``model_id`` names the files the model came from in every result."""
+    while others are made too. ``min_confidence`` and ``strict`` can be set at any time.
+    ``hand`` is the signer's signing hand, ``right`` or ``left``; a change to it takes
+    effect at the next :meth:`reset`. ``model_id`` names the files the model came from
+    in every result.
+
+    A result is given for every movement the tagger cuts as a sign, so also for a reach or
+    a scratch, and none for a sign it did not cut. A model fitted with an extra class for
+    other signs can call such a movement ``unknown`` by itself; a model without one can
+    only by ``min_confidence``."""
 
     def __init__(
         self,
@@ -68,6 +75,8 @@ class Recognizer:
             raise ConfigError("min_confidence must be between 0 and 1")
         if candidates < 1:
             raise ConfigError("candidates must be 1 or more")
+        if hand not in ("right", "left"):
+            raise ConfigError(f"hand must be right or left, not {hand!r}")
         self.model, self.tagger = model, tagger
         self.min_confidence, self.strict, self.hand = min_confidence, strict, hand
         self.candidates, self.model_id = candidates, model_id
@@ -158,6 +167,8 @@ class Recognizer:
         cap = cv2.VideoCapture(camera)
         if not cap.isOpened():
             raise InputMissingError(f"camera {camera} cannot be opened")
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)  # as the demo asks of the camera
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
         self.reset()
         try:
             rgb = ((t, cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)) for t, bgr in _frames(cv2, cap, True))
@@ -221,5 +232,8 @@ class Recognizer:
             "segment": {"start_ms": int(first_ms), "end_ms": int(last_ms)},
             "status": "unknown" if said is None else "recognised",
             "candidates": ranked,
+            # What the model gives to everything the caller does not listen for: its
+            # other signs and its extra class. High with status unknown says why.
+            "other_p": None if probs is None else round(max(0.0, 1.0 - float(among.sum())), 4),
             "quality": {"hands_visible": round(sum(during) / len(during), 3) if during else None},
         }

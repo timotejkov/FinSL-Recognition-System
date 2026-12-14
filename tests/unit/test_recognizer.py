@@ -103,8 +103,42 @@ def test_the_caller_chooses_what_is_answered(files: tuple[Path, Path, Store]) ->
     blind[:, : features.SLICES["pose"].start] = np.nan
     for r in rec.recognize_points(times, blind):
         validate(RESULT_SCHEMA, r)
-        assert r["status"] == "unknown" and r["candidates"] == []
+        assert r["status"] == "unknown" and r["candidates"] == [] and r["other_p"] is None
         assert r["quality"]["hands_visible"] == 0.0
+
+
+def test_the_library_answers_as_a_recorded_test_is_scored(
+    files: tuple[Path, Path, Store], tmp_path: Path
+) -> None:
+    from finsl import testset
+    from finsl.demo import TagRecogniser, save_stream
+    from finsl.model.spot import answer
+
+    model_path, tagger_path, streams = files
+    clip = streams.clip(1)
+    times = [k * 40 for k in range(len(clip))]
+    rec = Recognizer.load([model_path], tagger_path)
+    record = testset.Recording(tmp_path, "S01", {})
+    folder = record.start()
+    record.prompt(1, rec.model.signs[0], rec.model.glosses[0], "a.mp4", 0)
+    save_stream(folder, times, list(clip), 1.0, folder / "stream.npz")
+    again = TagRecogniser(rec.model, rec.tagger, single=True)
+    _, probs = testset.rescore(folder, again, rec.model.signs, rec.model.glosses)
+    assert probs
+    for vocabulary, threshold, strict in [(3, 0.0, False), (2, 0.5, False), (2, 0.3, True)]:
+        rec.listen_for(vocabulary)
+        rec.min_confidence, rec.strict = threshold, strict
+        results = rec.recognize_points(times, clip)
+        assert [r["segment"]["start_ms"] for r in results] == sorted(probs)
+        for r in results:
+            row = probs[r["segment"]["start_ms"]]
+            assert row is not None
+            said = answer(row, list(range(vocabulary)), threshold, strict)
+            assert r["status"] == ("unknown" if said is None else "recognised")
+            assert abs(r["other_p"] - (1 - row[:vocabulary].sum())) < 1e-3
+            if said is not None:
+                assert r["candidates"][0]["sign_id"] == rec.model.signs[said[0]]
+                assert r["candidates"][0]["p"] == pytest.approx(said[1], abs=1e-4)
 
 
 def test_pictures_go_through_the_landmark_backend(files: tuple[Path, Path, Store]) -> None:
