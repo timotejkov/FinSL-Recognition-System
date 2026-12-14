@@ -6,7 +6,7 @@ A session is a folder ``<signer>-NNN`` with
 - ``session.json``: who (a code, never a name) and with what: the hand, the programme and
   its seed, the code version and the model and tagger files by SHA-256;
 - ``events.jsonl``: in order, each prompt as it appeared, each cut the recogniser made with
-  its best signs, and each key the signer pressed;
+  its best signs (sign id, gloss, probability), and each key the signer pressed;
 - ``stream.npz``: the landmarks of every frame (:func:`finsl.demo.save_stream`).
 
 No picture and no video is stored. The landmarks are personal data all the same.
@@ -15,7 +15,11 @@ No picture and no video is stored. The landmarks are personal data all the same.
 which cut answers which prompt, so the live programme and a later measurement agree: a cut
 belongs to the prompt that was on the screen when the cut began, and the first cut of a
 prompt is the answer. Nothing the recogniser makes of a sign decides what is stored or when
-the programme moves on.
+the programme moves on, and the signer is not shown what the recogniser answered.
+
+The cuts in ``events.jsonl`` are those of the recogniser that ran at the recording.
+:func:`rescore` plays the stored landmarks to another recogniser and measures that one
+against the same prompts and keys.
 """
 
 from __future__ import annotations
@@ -25,10 +29,12 @@ import json
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
+
+import numpy as np
 
 from . import __version__
-from .errors import ConfigError
+from .errors import ConfigError, DataFormatError, InputMissingError
 from .io_utils import sha256_file, utc_now, write_json
 
 SESSION_SCHEMA = "finsl.test-session/1"
@@ -76,7 +82,8 @@ class Recording:
         if not self.signer or not all(c.isalnum() or c in "-_" for c in self.signer):
             raise ConfigError("the signer code is letters, digits, - and _ (not a name)")
 
-    def start(self) -> Path:
+    def start(self, camera: dict[str, Any] | None = None) -> Path:
+        """Make the session folder; ``camera`` is what was measured of the camera."""
         self.root.mkdir(parents=True, exist_ok=True)
         n = len(list(self.root.glob(f"{self.signer}-[0-9][0-9][0-9]"))) + 1
         self.folder = self.root / f"{self.signer}-{n:03d}"
@@ -89,6 +96,7 @@ class Recording:
                 "agreed_at": utc_now(),
                 "consent": " ".join(line for line in CONSENT[:4]),
                 "code_version": __version__,
+                "camera": camera,
                 **self.header,
             },
         )
@@ -106,84 +114,193 @@ class Recording:
             {"event": "prompt", "n": n, "sign": sign, "gloss": gloss, "video": video, "t": t_ms}
         )
 
-    def cut(self, first_ms: int, last_ms: int, top: list[tuple[str, float]] | None) -> bool:
-        """The recogniser cut a sign; ``top`` are its best signs, None when it could not
-        name the cut (no hands). True when the cut answers the prompt on the screen: it
-        began after the prompt appeared."""
-        self._write({"event": "cut", "first": first_ms, "last": last_ms, "top": top})
-        return self.shown_ms is not None and first_ms >= self.shown_ms
+    def cut(self, first_ms: int, last_ms: int, top: list[list[Any]] | None) -> bool:
+        """The recogniser cut a sign; ``top`` are its best signs as [sign id, gloss,
+        probability], None when it could not name the cut (no hands). True when the cut
+        answers the prompt on the screen: the first that began after the prompt appeared."""
+        self._write(cut_event(first_ms, last_ms, top))
+        answers = self.shown_ms is not None and first_ms >= self.shown_ms
+        if answers:
+            self.shown_ms = None  # answered: what follows waits for the next prompt
+        return answers
 
     def key(self, what: str, n: int, t_ms: int) -> None:
         """The signer said ``what`` of prompt ``n``."""
         self._write({"event": "key", "key": what, "n": n, "t": t_ms})
 
-    def end(self, t_ms: int, frames: int, width: int, height: int) -> None:
-        self._write({"event": "end", "t": t_ms, "frames": frames, "picture": [width, height]})
+    def finished(self, t_ms: int) -> None:
+        """The last prompt was answered: what is cut from now on is no part of the test."""
+        self.shown_ms = None
+        self._write({"event": "finished", "t": t_ms})
+
+    def end(self, t_ms: int, frames: int) -> None:
+        self._write({"event": "end", "t": t_ms, "frames": frames})
+
+
+def cut_event(first_ms: int, last_ms: int, top: list[list[Any]] | None) -> dict[str, Any]:
+    return {"event": "cut", "first": first_ms, "last": last_ms, "top": top}
+
+
+def with_ids(
+    result: list[tuple[str, float]] | None, signs: list[str], glosses: list[str]
+) -> list[list[Any]] | None:
+    """A recogniser's (gloss, probability) answers as [sign id, gloss, probability]."""
+    if result is None:
+        return None
+    return [[signs[glosses.index(g)], g, round(float(p), 4)] for g, p in result]
 
 
 def read_events(folder: Path) -> list[dict[str, Any]]:
+    if not (folder / "events.jsonl").is_file():
+        raise InputMissingError(f"no test recording at {folder}")
     with open(folder / "events.jsonl", encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
 
 
 def attempts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One row per prompt of the programme, from the events of a session: the prompt, its
+    """One row per appearance of a prompt, from the events of a session: the prompt, its
     ``outcome`` (``answered``, :data:`NOT_CUT`, :data:`UNKNOWN`, or ``open`` when the session
-    ended first), the ``cuts`` that began while it was on the screen, and the best signs of
-    the first of them as ``top``. A prompt that was taken again (:data:`RETAKE`) counts as
-    shown the last time only."""
+    ended first), the number of ``cuts`` that began while it was on the screen, and the
+    best signs of the first of them as ``top`` ([sign id, probability]; empty when that
+    cut had no hands to name it by, which is an answer all the same). ``retaken`` marks an
+    appearance whose answer the signer took back (:data:`RETAKE`): the prompt then
+    appears again, as a later row."""
     shown: list[dict[str, Any]] = []  # every appearance of a prompt, in order
+    finished: int | None = None
     for e in events:
         if e["event"] == "prompt":
             shown.append({**e, "cuts": [], "keys": []})
-        elif e["event"] == "cut" and shown:
-            # A cut is known only when it has ended, which can be after the next prompt
-            # appeared: it belongs to the prompt on the screen when it began.
-            at = [p for p in shown if p["t"] <= e["first"]]
-            if at:  # a cut from before the first prompt answers nothing
-                at[-1]["cuts"].append(e)
+        elif e["event"] == "finished":
+            finished = e["t"]
         elif e["event"] == "key":
             of = [p for p in shown if p["n"] == e["n"]]
             if of:  # the newest appearance of that prompt
                 of[-1]["keys"].append(e["key"])
-    rows: dict[int, dict[str, Any]] = {}
+    for e in sorted((e for e in events if e["event"] == "cut"), key=lambda e: e["first"]):
+        # A cut is known only when it has ended, which can be after the next prompt
+        # appeared: it belongs to the prompt on the screen when it began. A cut from before
+        # the first prompt or after the last was answered belongs to none.
+        at = [p for p in shown if p["t"] <= e["first"]]
+        if at and (finished is None or e["first"] < finished):
+            at[-1]["cuts"].append(e)
+    rows = []
     for p in shown:
-        if RETAKE in p["keys"]:
-            rows.pop(p["n"], None)
-            continue
-        named = [c for c in p["cuts"] if c["top"]]
         if UNKNOWN in p["keys"]:
             outcome = UNKNOWN
         elif p["cuts"]:
             outcome = "answered"
         else:
             outcome = NOT_CUT if NOT_CUT in p["keys"] else "open"
-        rows[p["n"]] = {
-            "n": p["n"],
-            "sign": p["sign"],
-            "gloss": p["gloss"],
-            "video": p["video"],
-            "outcome": outcome,
-            "cuts": len(p["cuts"]),
-            "top": [g for g, _ in named[0]["top"]] if named and outcome == "answered" else [],
-        }
-    return [rows[n] for n in sorted(rows)]
+        first = p["cuts"][0]["top"] if outcome == "answered" else None
+        rows.append(
+            {
+                "n": p["n"],
+                "sign": p["sign"],
+                "gloss": p["gloss"],
+                "video": p["video"],
+                "outcome": outcome,
+                "retaken": RETAKE in p["keys"],
+                "cuts": len(p["cuts"]),
+                "top": [[sign, prob] for sign, _, prob in first or []],
+            }
+        )
+    return rows
 
 
-def summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """The counts a session gives: of the prompts the signer signed (all but those they did
-    not know and those the session ended before), how many were cut exactly once and how
-    many have the sign as the first and among the first five answers."""
+def _counts(rows: list[dict[str, Any]], thresholds: tuple[float, ...]) -> dict[str, Any]:
     signed = [r for r in rows if r["outcome"] in ("answered", NOT_CUT)]
+    first = [(r["sign"], r["top"][0] if r["top"] else (None, 0.0)) for r in signed]
     return {
-        "prompts": len(rows),
-        "unknown": sum(r["outcome"] == UNKNOWN for r in rows),
         "signed": len(signed),
         "one_cut": sum(r["cuts"] == 1 for r in signed),
-        "top1": sum(r["top"][:1] == [r["gloss"]] for r in signed),
-        "top5": sum(r["gloss"] in r["top"][:5] for r in signed),
+        "top1": sum(sign == best[0] for sign, best in first),
+        "top5": sum(r["sign"] in [s for s, _ in r["top"][:5]] for r in signed),
+        # An answer is shown when its probability reaches the threshold.
+        "at": {
+            f"{th:g}": {
+                "shown": sum(best[1] >= th for _, best in first),
+                "right": sum(best[1] >= th and sign == best[0] for sign, best in first),
+            }
+            for th in thresholds
+        },
     }
+
+
+def summary(
+    rows: list[dict[str, Any]], thresholds: tuple[float, ...] = (0.3, 0.5, 0.7, 0.9)
+) -> dict[str, Any]:
+    """The counts a session gives. ``signed`` are the prompts the signer signed (all but
+    those they did not know and those the session ended before); of them, how many were
+    cut exactly once, have the sign as the first answer and among the first five, and at
+    each threshold how many answers would be shown and how many of those are right. Given
+    for the ``last`` appearance of each prompt (retaken ones left out) and for the
+    ``first`` (as if nothing could be taken back)."""
+    last = {r["n"]: r for r in rows if not r["retaken"]}
+    # A prompt that was on the screen only until the one before it was taken back was
+    # never tried then: its first appearance with an outcome counts as the first.
+    first: dict[int, dict[str, Any]] = {}
+    for r in [*(r for r in rows if r["outcome"] != "open"), *rows]:
+        first.setdefault(r["n"], r)
+    return {
+        "prompts": len(first),
+        "unknown": sum(r["outcome"] == UNKNOWN for r in last.values()),
+        "retakes": sum(r["retaken"] for r in rows),
+        "last": _counts(list(last.values()), thresholds),
+        "first": _counts(list(first.values()), thresholds),
+    }
+
+
+class Cuts(Protocol):
+    """What :func:`rescore` needs of a recogniser (:class:`finsl.demo.TagRecogniser`)."""
+
+    def feed(self, t_ms: int, points: np.ndarray) -> Any: ...
+
+    def end(self) -> Any: ...
+
+    def take_cuts(self) -> list[tuple[int, int, list[tuple[str, float]] | None]]: ...
+
+
+def rescore(
+    folder: Path, recogniser: Cuts, signs: list[str], glosses: list[str]
+) -> list[dict[str, Any]]:
+    """The events of a recorded session with its cuts made anew: the stored landmarks are
+    played to ``recogniser`` (cutting signs one at a time, as at the recording), and the
+    prompts and keys stay as the signer met them. :func:`attempts` and :func:`summary` of
+    the result measure that recogniser; unlike the live events they hold every cut, also
+    those without hands. ``signs`` and ``glosses`` are the model's."""
+    events = [e for e in read_events(folder) if e["event"] != "cut"]
+    if not (folder / "stream.npz").is_file():
+        raise InputMissingError(f"{folder}: no stream.npz")
+    with np.load(folder / "stream.npz") as doc:
+        if not {"t_ms", "points"} <= set(doc.files):
+            raise DataFormatError(f"{folder / 'stream.npz'}: not a saved stream")
+        t_ms, points = doc["t_ms"], doc["points"]
+    found = []  # taken frame by frame: a recogniser holds only its newest cuts
+    for t, p in zip(t_ms, points, strict=True):
+        recogniser.feed(int(t), p)
+        found += recogniser.take_cuts()
+    while recogniser.end() is not None:
+        pass
+    found += recogniser.take_cuts()
+    return [*events, *(cut_event(a, b, with_ids(top, signs, glosses)) for a, b, top in found)]
 
 
 def file_hashes(paths: list[Path]) -> list[dict[str, str]]:
     return [{"file": p.name, "sha256": sha256_file(p)} for p in paths]
+
+
+def read_programme(path: Path) -> list[tuple[str, str, str]]:
+    """The signs of a test from a tab-separated file with the columns ``sign_id``,
+    ``gloss`` and ``video`` (the file name of the reference video to show)."""
+    if not path.is_file():
+        raise InputMissingError(f"programme not found: {path}")
+    lines = [ln.rstrip("\n").split("\t") for ln in path.read_text(encoding="utf-8").splitlines()]
+    lines = [ln for ln in lines if any(cell.strip() for cell in ln)]
+    if not lines or [c.strip() for c in lines[0]] != ["sign_id", "gloss", "video"]:
+        raise DataFormatError(f"{path}: the first line must be sign_id, gloss, video (tabs)")
+    rows = [tuple(c.strip() for c in ln) for ln in lines[1:]]
+    if not rows or any(len(r) != 3 or not all(r) for r in rows):
+        raise DataFormatError(f"{path}: every line needs a sign id, a gloss and a video")
+    if len({r[0] for r in rows}) != len(rows):
+        raise DataFormatError(f"{path}: a sign id is listed twice")
+    return rows  # type: ignore[return-value]

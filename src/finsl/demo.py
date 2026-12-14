@@ -43,7 +43,7 @@ from .model.segment import L_SHOULDER, POSE, R_SHOULDER, WRISTS, Segment, Segmen
 from .model.spot import Decoder, Detection, window_scores
 from .model.tagger import Cutter, Tagger, TagStream
 from .model.train import SignModel
-from .testset import CONSENT, NOT_CUT, RETAKE, UNKNOWN, Recording, attempts, read_events, summary
+from .testset import CONSENT, NOT_CUT, RETAKE, UNKNOWN, Recording, with_ids
 
 HANDS = ("auto", "right", "left")
 
@@ -343,6 +343,25 @@ def guide_items(
     return items * rounds
 
 
+def programme_items(
+    model: SignModel, rows: list[tuple[str, str, str]], videos: Path
+) -> list[tuple[str, Path]]:
+    """The programme for the (sign id, gloss, video file name) rows of a programme file
+    (:func:`finsl.testset.read_programme`): every sign must be one of the model's under
+    that gloss, and its video a file under ``videos``."""
+    if not videos.is_dir():
+        raise InputMissingError(f"no reference videos at {videos}")
+    items = []
+    for sign, gloss, video in rows:
+        if sign not in model.signs or model.glosses[model.signs.index(sign)] != gloss:
+            raise ConfigError(f"{sign} ({gloss}) is not a sign of this model")
+        found = sorted(videos.rglob(video))
+        if not found:
+            raise InputMissingError(f"reference video {video} of {gloss} is not in {videos}")
+        items.append((gloss, found[0]))
+    return items
+
+
 # ------------------------------------------------------------------------------ window
 
 HAND_BONES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10)]
@@ -459,6 +478,17 @@ def guide_panel(
     return np.ascontiguousarray(np.asarray(img)[:, :, ::-1])
 
 
+def camera_rate(cap: Any, frames: int = 15) -> dict[str, Any]:  # pragma: no cover
+    """The picture size of an open camera and the frame rate it delivers now, measured
+    over a few frames: cameras give fewer frames in poor light than they are set to."""
+    t0, size = time.perf_counter(), [0, 0]
+    for _ in range(frames):
+        ok, bgr = cap.read()
+        if ok:
+            size = [int(bgr.shape[1]), int(bgr.shape[0])]
+    return {"picture": size, "fps": round(frames / (time.perf_counter() - t0), 1)}
+
+
 def agreed(cv2: Any) -> bool:  # pragma: no cover - needs a display
     """Show what a test recording stores and wait for the signer: True for space (agreed),
     False for q or Esc."""
@@ -559,6 +589,10 @@ class TagRecogniser:
     # The sign last reported with confidence and the frame at which its cut ended.
     _said: tuple[int, int] | None = field(default=None, init=False, repr=False)
     last_cut: tuple[int, int] | None = field(default=None, init=False, repr=False)
+    # Every cut of the tagger since take_cuts: first and last ms, and what it was named.
+    _cuts: deque[tuple[int, int, list[tuple[str, float]] | None]] = field(
+        default_factory=lambda: deque(maxlen=64), init=False, repr=False
+    )
     hint = "make a sign"
     ignored = ""
     keep = 500  # frames kept; a longer cut is classified on its last part
@@ -658,6 +692,9 @@ class TagRecogniser:
     def _classify(self, cut: tuple[int, int]) -> list[tuple[str, float]] | None:
         """Name a cut of the tagger; None for a cut without hands or a repeat."""
         named = self._named(cut)
+        ms = 1000.0 / self.model.fps
+        times = int(self._t0 + cut[0] * ms), int(self._t0 + (cut[1] - 1) * ms)
+        self._cuts.append((*times, None if named is None else named[1]))
         if named is None:
             return None
         segment, result, best = named
@@ -677,6 +714,14 @@ class TagRecogniser:
 
     def confident(self, result: list[tuple[str, float]]) -> bool:
         return bool(result) and result[0][1] >= self.min_confidence
+
+    def take_cuts(self) -> list[tuple[int, int, list[tuple[str, float]] | None]]:
+        """The cuts of the tagger since the last call (the newest 64 at most), each as its
+        first and last ms and its best signs, None for a cut without hands. Unlike what
+        ``feed`` returns, this leaves no cut out: a test recording counts them all."""
+        cuts = list(self._cuts)
+        self._cuts.clear()
+        return cuts
 
     def trace(self, t_ms: int, points: np.ndarray, problem: str | None) -> dict[str, Any] | None:
         """For ``trace.jsonl``: the tag probabilities (begin, inside, no sign) of the
@@ -822,7 +867,7 @@ def run(
             log.mkdir(parents=True, exist_ok=True)
             with open(log / "guide.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps(attempt, ensure_ascii=False) + "\n")
-        if guide.current is None:
+        if guide.current is None and record is None:
             print(guide.summary(), flush=True)
         return line
 
@@ -839,7 +884,7 @@ def run(
             cap.release()
             cv2.destroyAllWindows()
             return
-        stream_path = record.start() / "stream.npz"
+        stream_path = record.start(camera_rate(cap)) / "stream.npz"
     reference: Any = None  # the open reference video and the item it belongs to
     reference_of: tuple[str, Path] | None = None
     previous = ""
@@ -854,8 +899,19 @@ def run(
                 stream_t.append(t)
                 stream_points.append(points)
             new = recogniser.feed(t, points)
-            prompting = guide is not None and guide.current is not None
-            if new is not None:
+            if record is not None:
+                # A test recording: every cut is written down, the first that began under
+                # the prompt answers it, and the signer is not shown what it was taken for.
+                assert guide is not None and isinstance(recogniser, TagRecogniser)
+                model = recogniser.model
+                for cut_ms, end_ms, top in recogniser.take_cuts():
+                    if guide.current is None:
+                        break  # after the last prompt nothing is a cut of the programme
+                    if record.cut(cut_ms, end_ms, with_ids(top, model.signs, model.glosses)):
+                        previous = answer(guide.record(top or []), "recorded")
+                        if guide.current is None:
+                            record.finished(t)
+            elif new is not None:
                 # Every sign that was cut is reported; only a confident one is shown large.
                 sure = recogniser.confident(new)
                 status = describe(new, sure)
@@ -865,14 +921,7 @@ def run(
                 # tagger, movements that are no sign are cut too and stay unsure. Signs
                 # made one at a time are cut once each, so there every cut is the answer,
                 # sure or not: the signer cannot try again until it is right.
-                answers = True
-                if record is not None and recogniser.last_segment is not None and prompting:
-                    # A cut that began before the prompt appeared belongs to the one before.
-                    # (After the last prompt nothing is a cut of the programme.)
-                    seg = recogniser.last_segment
-                    answers = record.cut(seg.start_ms, seg.end_ms, new)
-                answered = new and (sure or one) and answers
-                if answered and guide is not None and guide.current is not None:
+                if new and (sure or one) and guide is not None and guide.current is not None:
                     said.append(new)
                     said_at = t
                     if isinstance(recogniser, TagRecogniser) and recogniser.last_cut is not None:
@@ -946,6 +995,8 @@ def run(
                     if item is not None
                     else [("finished", h // 24), (guide.summary(), h // 18)]
                 )
+                if record is not None and item is None:
+                    lines = [("finished, thank you", h // 18)]
                 keys = [
                     ("u: take back the last answer", h // 36),
                     ("n: not recognised, next sign", h // 36),
@@ -960,13 +1011,19 @@ def run(
                 break
             if key == ord("n") and guide is not None and guide.current is not None:
                 said, said_cuts = [], []
-                previous = answer(guide.skip(), "not recognised")
-                if record is not None:
+                if record is None:
+                    previous = answer(guide.skip(), "not recognised")
+                else:
+                    previous = answer(guide.skip(), "recorded as not found")
                     record.key(NOT_CUT, len(guide.attempts), t)
+                    if guide.current is None:
+                        record.finished(t)
             if key == ord("k") and record is not None and guide is not None and guide.current:
                 said, said_cuts = [], []
                 previous = answer(guide.unknown(), "not known, left out")
                 record.key(UNKNOWN, len(guide.attempts), t)
+                if guide.current is None:
+                    record.finished(t)
             if key == ord("u") and guide is not None and guide.attempts:
                 if record is not None:
                     record.key(RETAKE, len(guide.attempts), t)
@@ -991,7 +1048,6 @@ def run(
         if record is not None and record.folder is not None:
             if stream_t:
                 save_stream(record.folder, stream_t, stream_points, aspect, stream_path)
-            picture = shown[0].shape[:2] if shown else (0, 0)
-            record.end(stream_t[-1] if stream_t else 0, len(stream_t), picture[1], picture[0])
-            print(json.dumps(summary(attempts(read_events(record.folder)))), flush=True)
+            record.end(stream_t[-1] if stream_t else 0, len(stream_t))
+            print(f"recorded in {record.folder}", flush=True)
         cv2.destroyAllWindows()

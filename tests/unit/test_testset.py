@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 import pytest
 
 from finsl import testset as S
-from finsl.errors import ConfigError
+from finsl.errors import ConfigError, DataFormatError
 
 
 def test_programme_order_is_the_signers_own_and_repeatable() -> None:
@@ -22,86 +24,184 @@ def test_programme_order_is_the_signers_own_and_repeatable() -> None:
     assert S.shuffled(items, 1, S.programme_seed("S02")) != order[:8]
 
 
+def test_a_programme_file_lists_sign_gloss_and_video(tmp_path: Path) -> None:
+    path = tmp_path / "signs.tsv"
+    path.write_text("sign_id\tgloss\tvideo\ns:1\tKOIRA\tKOIRA-1_vid2.mp4\n\ns:2\tVESI\tv.mp4\n")
+    assert S.read_programme(path) == [
+        ("s:1", "KOIRA", "KOIRA-1_vid2.mp4"),
+        ("s:2", "VESI", "v.mp4"),
+    ]
+    for text in (
+        "gloss\tvideo\nA\tv.mp4\n",
+        "sign_id\tgloss\tvideo\ns:1\tA\n",
+        "sign_id\tgloss\tvideo\n",
+    ):
+        path.write_text(text)
+        with pytest.raises(DataFormatError):
+            S.read_programme(path)
+    path.write_text("sign_id\tgloss\tvideo\ns:1\tA\tv.mp4\ns:1\tB\tw.mp4\n")
+    with pytest.raises(DataFormatError, match="twice"):
+        S.read_programme(path)
+
+
 def test_a_session_is_a_folder_of_its_own_without_pictures(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="not a name"):
         S.Recording(tmp_path, "Maija Meikäläinen", {})
     record = S.Recording(tmp_path / "sets", "S01", {"hand": "right"})
     assert not (tmp_path / "sets").exists()  # nothing before the signer has agreed
-    folder = record.start()
+    folder = record.start({"picture": [1280, 720], "fps": 14.8})
     assert folder.name == "S01-001"
     header = json.loads((folder / "session.json").read_text(encoding="utf-8"))
     assert header["schema"] == S.SESSION_SCHEMA and header["signer"] == "S01"
     assert header["hand"] == "right" and "No video" in header["consent"]
-    record.prompt(1, "signbank:1", "KOIRA", "KOIRA-1_vid2.mp4", 1000)
-    assert not record.cut(900, 990, [("VESI", 0.9)])  # began before the prompt appeared
-    assert record.cut(1500, 2100, [("KOIRA", 0.8), ("VESI", 0.1)])
-    record.end(3000, 45, 1280, 720)
+    assert header["camera"] == {"picture": [1280, 720], "fps": 14.8}
+    record.prompt(1, "s:1", "KOIRA", "KOIRA-1_vid2.mp4", 1000)
+    assert not record.cut(900, 990, [["s:2", "VESI", 0.9]])  # began before the prompt
+    assert record.cut(1500, 2100, [["s:1", "KOIRA", 0.8], ["s:2", "VESI", 0.1]])
+    assert not record.cut(2800, 3000, None)  # one answer to a prompt
+    record.finished(3100)
+    record.end(3200, 48)
     assert sorted(p.name for p in folder.iterdir()) == ["events.jsonl", "session.json"]
-    assert [e["event"] for e in S.read_events(folder)] == ["prompt", "cut", "cut", "end"]
+    kinds = [e["event"] for e in S.read_events(folder)]
+    assert kinds == ["prompt", "cut", "cut", "cut", "finished", "end"]
     assert S.Recording(tmp_path / "sets", "S01", {}).start().name == "S01-002"
 
 
-def _prompt(n: int, gloss: str, t: int) -> dict:
-    return {"event": "prompt", "n": n, "sign": f"s:{n}", "gloss": gloss, "video": "v.mp4", "t": t}
+def _prompt(n: int, t: int) -> dict[str, Any]:
+    return {"event": "prompt", "n": n, "sign": f"s:{n}", "gloss": f"G{n}", "video": "v.mp4", "t": t}
 
 
-def _cut(first: int, top: list[str] | None) -> dict:
-    named = None if top is None else [[g, 0.5] for g in top]
+def _cut(first: int, *top: tuple[int, float]) -> dict[str, Any]:
+    """A cut named as the signs of these prompts with these probabilities; none: no hands."""
+    named = [[f"s:{n}", f"G{n}", p] for n, p in top] or None
     return {"event": "cut", "first": first, "last": first + 400, "top": named}
 
 
-def _key(key: str, n: int, t: int) -> dict:
+def _key(key: str, n: int, t: int) -> dict[str, Any]:
     return {"event": "key", "key": key, "n": n, "t": t}
 
 
 def test_a_cut_answers_the_prompt_that_was_on_the_screen_when_it_began() -> None:
     events = [
-        _cut(500, ["X"]),  # before the first prompt: answers nothing
-        _prompt(1, "A", 1000),
-        _cut(2000, ["A", "B"]),
-        _prompt(2, "B", 3000),
-        _cut(2600, ["C"]),  # began under prompt 1, known only after prompt 2 appeared
-        _cut(4000, ["C", "D", "E", "F", "B", "G"]),
-        _prompt(3, "C", 5000),
+        _cut(500, (9, 0.9)),  # before the first prompt: answers nothing
+        _prompt(1, 1000),
+        _cut(2000, (1, 0.8), (2, 0.1)),
+        _prompt(2, 3000),
+        _cut(2600, (3, 0.9)),  # began under prompt 1, known only after prompt 2 appeared
+        _cut(4000, (3, 0.4), (4, 0.2), (5, 0.1), (6, 0.1), (2, 0.05), (7, 0.01)),
+        _prompt(3, 5000),
         _key(S.NOT_CUT, 3, 9000),
-        _prompt(4, "D", 9000),
+        _prompt(4, 9000),
         _key(S.UNKNOWN, 4, 9500),
-        _prompt(5, "E", 9500),
-        _cut(10000, None),  # cut, but without hands to name it by
-        _prompt(6, "F", 11000),
+        _prompt(5, 9500),
+        _cut(10000),  # cut, but without hands to name it by: an answer, and a wrong one
+        _cut(10600, (5, 0.9)),
+        _prompt(6, 11000),
+        _cut(11500, (6, 0.6)),
+        {"event": "finished", "t": 12500},
+        _cut(13000, (1, 0.9)),  # after the last answer: no part of the test
+        _prompt(7, 99000),
     ]
     rows = S.attempts(events)
     assert [(r["n"], r["outcome"], r["cuts"], r["top"][:1]) for r in rows] == [
-        (1, "answered", 2, ["A"]),
-        (2, "answered", 1, ["C"]),
+        (1, "answered", 2, [["s:1", 0.8]]),
+        (2, "answered", 1, [["s:3", 0.4]]),
         (3, S.NOT_CUT, 0, []),
         (4, S.UNKNOWN, 0, []),
-        (5, "answered", 1, []),
-        (6, "open", 0, []),
+        (5, "answered", 2, []),
+        (6, "answered", 1, [["s:6", 0.6]]),
+        (7, "open", 0, []),
     ]
-    # Prompts 1, 2, 3 and 5 were signed: 4 was not known and 6 never made.
-    assert S.summary(rows) == {
-        "prompts": 6, "unknown": 1, "signed": 4, "one_cut": 2, "top1": 1, "top5": 2,
+    assert not any(r["retaken"] for r in rows)
+    got = S.summary(rows, thresholds=(0.5, 0.7))
+    # Signed: 1, 2, 3, 5 and 6 (4 was not known, 7 never made).
+    assert (got["prompts"], got["unknown"], got["retakes"]) == (7, 1, 0)
+    assert (
+        got["last"]
+        == got["first"]
+        == {
+            "signed": 5,
+            "one_cut": 2,
+            "top1": 2,
+            "top5": 3,
+            "at": {"0.5": {"shown": 2, "right": 2}, "0.7": {"shown": 1, "right": 1}},
+        }
+    )
+
+
+def test_an_answer_taken_back_stays_in_the_rows() -> None:
+    events = [
+        _prompt(1, 1000),
+        _cut(1500, (9, 0.9)),  # a stray movement, taken for another sign
+        _prompt(2, 2000),
+        _key(S.RETAKE, 1, 2500),
+        _prompt(1, 2500),
+        _cut(3000, (1, 0.8)),
+        _prompt(2, 3500),
+        _cut(4000, (2, 0.6)),
+    ]
+    rows = S.attempts(events)
+    assert [(r["n"], r["retaken"], r["outcome"], r["top"]) for r in rows] == [
+        (1, True, "answered", [["s:9", 0.9]]),
+        (2, False, "open", []),
+        (1, False, "answered", [["s:1", 0.8]]),
+        (2, False, "answered", [["s:2", 0.6]]),
+    ]
+    got = S.summary(rows, thresholds=(0.5,))
+    assert (got["prompts"], got["retakes"]) == (2, 1)
+    assert got["last"]["top1"] == 2 and got["last"]["signed"] == 2
+    # As if nothing could be taken back: the stray answer counts. Prompt 2 was not tried
+    # while it stood open, so its first try is the one that was answered.
+    assert got["first"] == {
+        "signed": 2, "one_cut": 2, "top1": 1, "top5": 1, "at": {"0.5": {"shown": 2, "right": 1}},
     }  # fmt: skip
 
 
-def test_a_prompt_taken_again_counts_as_shown_the_last_time() -> None:
-    events = [
-        _prompt(1, "A", 1000),
-        _cut(1500, ["Z"]),  # a stray movement
-        _prompt(2, "B", 2000),
-        _key(S.RETAKE, 1, 2500),
-        _prompt(1, "A", 2500),
-        _cut(3000, ["A"]),
-        _prompt(2, "B", 3500),
-        _cut(4000, ["B"]),
-    ]
+def test_a_session_is_scored_again_with_another_recogniser(tmp_path: Path) -> None:
+    record = S.Recording(tmp_path, "S01", {})
+    folder = record.start()
+    record.prompt(1, "s:1", "A", "a.mp4", 0)
+    record.cut(100, 300, [["s:2", "B", 0.9]])  # the recogniser of the recording was wrong
+    record.prompt(2, "s:2", "B", "b.mp4", 400)
+    record.key(S.NOT_CUT, 2, 900)
+    record.finished(900)
+    t_ms = np.arange(0, 1000, 100)
+    np.savez(folder / "stream.npz", t_ms=t_ms, points=np.zeros((10, 99, 2), np.float32), aspect=1.5)
+
+    class Other:
+        """Cuts one sign in each prompt and names it right; one cut has no hands."""
+
+        def __init__(self) -> None:
+            self.fed: list[int] = []
+            # Known when they have ended, and held only until they are taken.
+            self.cuts: dict[int, tuple[int, int, list[tuple[str, float]] | None]] = {
+                300: (100, 300, [("A", 0.7), ("B", 0.2)]),
+                700: (500, 700, [("B", 0.4)]),
+                800: (750, 800, None),
+            }
+            self.held: list[tuple[int, int, list[tuple[str, float]] | None]] = []
+
+        def feed(self, t: int, points: np.ndarray) -> None:
+            self.fed.append(t)
+            if t in self.cuts:
+                self.held = [self.cuts[t]]  # holds the newest only
+
+        def end(self) -> None:
+            return None
+
+        def take_cuts(self) -> list[tuple[int, int, list[tuple[str, float]] | None]]:
+            held, self.held = self.held, []
+            return held
+
+    other = Other()
+    events = S.rescore(folder, other, ["s:1", "s:2"], ["A", "B"])
+    assert other.fed == t_ms.tolist()
     rows = S.attempts(events)
-    assert [(r["n"], r["outcome"], r["cuts"], r["top"]) for r in rows] == [
-        (1, "answered", 1, ["A"]),
-        (2, "answered", 1, ["B"]),
+    # The prompts and the key are the signer's; the cuts are the new recogniser's. The key
+    # said that nothing was cut at the recording, which no longer holds.
+    assert [(r["n"], r["outcome"], r["cuts"], r["top"][:1]) for r in rows] == [
+        (1, "answered", 1, [["s:1", 0.7]]),
+        (2, "answered", 2, [["s:2", 0.4]]),
     ]
-    # Taken back and not made again (the session ended): the prompt is left out.
-    assert S.attempts([*events[:4]]) == [
-        {"n": 2, "sign": "s:2", "gloss": "B", "video": "v.mp4", "outcome": "open", "cuts": 0, "top": []}
-    ]  # fmt: skip
+    assert S.summary(rows, (0.5,))["last"]["top1"] == 2
+    assert len(S.read_events(folder)) == 5  # the recording itself is left as it was

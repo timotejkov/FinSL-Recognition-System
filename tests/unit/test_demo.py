@@ -396,6 +396,21 @@ def test_guide_finds_reference_videos_and_scores_answers(tmp_path: Path, model_p
     with pytest.raises(InputMissingError, match="no reference video vid9 for KOIRA"):
         guide_items(model, ["KOIRA@vid9"], videos)
 
+    # A programme file names the signs by their ids and the videos by their file names.
+    from finsl.demo import programme_items
+
+    model.signs = ["s:1", "s:2", "s:3"]
+    rows = [
+        ("s:2", "TULLA(B)", "TULLA%28B%29-101_vid1.mp4"),
+        ("s:1", "KOIRA", "KOIRA-100_vid7.mp4"),
+    ]
+    listed = programme_items(model, rows, videos)
+    assert [(g, v.name) for g, v in listed] == [(g, v) for _, g, v in rows]
+    with pytest.raises(ConfigError, match="not a sign of this model"):
+        programme_items(model, [("s:1", "TULLA(B)", "KOIRA-100_vid7.mp4")], videos)
+    with pytest.raises(InputMissingError, match="is not in"):
+        programme_items(model, [("s:1", "KOIRA", "KOIRA-100_vid9.mp4")], videos)
+
     guide = Guide(items[:2])
     assert guide.current == items[0]
     assert guide.record([("TULLA(B)", 0.9), ("KOIRA", 0.05)])["top1"]
@@ -493,3 +508,11 @@ def test_the_tagger_recogniser_reports_a_sign_cut_in_two_once() -> None:
     assert whole is not None and whole[0] == ("A", 0.6) and live.last_cut == (0, 10)
     # After a gap it is a new sign, and so it is after a cut the classifier was unsure of.
     assert [reported(c) for c in [(35, 45), (45, 55), (55, 65)]] == ["A 0.7", "B 0.4", "A 0.8"]
+    # A test recording counts every cut, the repeats too, each with its first and last ms.
+    cuts = live.take_cuts()
+    assert [c[:2] for c in cuts[:3]] == [(0, 360), (400, 760), (800, 1160)]
+    assert [c[2][0][0] for c in cuts if c[2]] == ["A", "A", "A", "A", "B", "A"]
+    assert live.take_cuts() == []
+    live._clip = deque(np.full((99, 2), np.nan, np.float32) for _ in range(70))
+    assert live._classify((0, 10)) is None  # no hand in the cut: written down all the same
+    assert live.take_cuts() == [(0, 360, None)]

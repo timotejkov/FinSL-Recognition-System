@@ -151,7 +151,9 @@ def test_tagger_learns_to_cut_the_signs_of_an_unseen_signer(streams: Store, tmp_
         G.fit_tagger(streams, quick, tmp_path / "bad", dictionary=streams)
 
 
-def test_cut_signs_are_named_by_the_classifier(streams: Store, tmp_path: Path) -> None:
+def test_cut_signs_are_named_by_the_classifier(
+    streams: Store, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     G.fit_tagger(streams, CFG, tmp_path / "tagger", holdout_fold=0)
     tagger = G.load_tagger(tmp_path / "tagger" / "tagger.pt")
     _, _, corpus = _cv_store(tmp_path)
@@ -224,6 +226,25 @@ def test_cut_signs_are_named_by_the_classifier(streams: Store, tmp_path: Path) -
     demo = ["demo", "--model", str(tmp_path / "model" / "model.pt"), "--replay", str(path)]
     assert main([*demo, "--tagger", str(tmp_path / "tagger" / "tagger.pt")]) == 0
     assert main([*demo, "--tagger", str(tmp_path / "none.pt")]) == 3
+    # A recorded test session is measured again from its landmarks with these models: the
+    # cuts are those of the recogniser for single signs, attributed to the stored prompts.
+    import json
+
+    from finsl import testset
+
+    record = testset.Recording(tmp_path / "sets", "S01", {"hand": "right"})
+    folder = record.start()
+    record.prompt(1, model.signs[0], model.glosses[0], "a.mp4", 0)
+    save_stream(folder, [k * 40 for k in range(len(clip))], list(clip), 1.0, folder / "stream.npz")
+    files = ["--model", demo[2], "--tagger", str(tmp_path / "tagger" / "tagger.pt")]
+    assert main(["demo", *files, "--rescore", str(folder)]) == 2  # not cut one at a time
+    capsys.readouterr()
+    assert main(["demo", *files, "--single-signs", "--rescore", str(folder)]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    (row,) = doc["attempts"]
+    assert doc["hand"] == "right" and row["cuts"] == len(whole) and row["outcome"] == "answered"
+    assert row["top"][0][0] == model.signs[model.glosses.index(said[0][0][0])]
+    assert len(row["top"]) == min(5, len(model.signs))
 
 
 def test_tagger_refuses_what_it_cannot_use(streams: Store, tmp_path: Path) -> None:
