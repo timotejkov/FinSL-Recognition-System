@@ -440,11 +440,11 @@ def cmd_model_letters(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     store = open_store(args.store)
     device = resolve_device(args.device)
     if args.letters_command == "check":
-        doc = check(store, seed=args.seed, device=device, log=_progress(args))
+        doc = check(store, seeds=tuple(args.seed or [0, 1, 2]), device=device, log=_progress(args))
         if args.out is not None:
             write_json(args.out, doc)
     else:
-        doc = fit_letters(store, args.out, seed=args.seed, device=device)
+        doc = fit_letters(store, args.out, seed=(args.seed or [0])[0], device=device)
     _emit(doc)
     return EXIT_OK
 
@@ -927,7 +927,12 @@ def build_parser() -> argparse.ArgumentParser:
         letters_cmd = letters_commands.add_parser(name, help=helptext)
         letters_cmd.add_argument("--store", type=Path, required=True, help="letter store")
         letters_cmd.add_argument("--out", type=Path, required=name == "fit", help=out_help)
-        letters_cmd.add_argument("--seed", type=_non_negative_int, default=0)
+        letters_cmd.add_argument(
+            "--seed",
+            type=_non_negative_int,
+            action="append",
+            help="repeatable for check (default 0, 1 and 2); fit takes the first (default 0)",
+        )
         letters_cmd.add_argument("--device", default="auto", help="auto, cpu, mps or cuda")
         letters_cmd.add_argument("--quiet", action="store_true")
         letters_cmd.set_defaults(func=cmd_model_letters)

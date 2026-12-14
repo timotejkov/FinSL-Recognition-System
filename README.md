@@ -254,14 +254,14 @@ The corpus holds too few fingerspelled letters to learn them from (a few hundred
    finsl model store letters --sessions LETTERS/L01-001 LETTERS/L02-001 --tagger work/tagger/tagger.pt --out work/store-letters
    ```
 
-   The output says how many samples were kept, and how many had no cut, no readable hand, or a hand that was already up when the letter appeared.
+   The output says how many samples were kept, how many had no cut or no readable hand, and for how many the hand had not been lowered after the letter before.
 3. Check how well the letters of a new person are named. Each person is left out in turn and named by a model trained on the others:
 
    ```sh
    finsl model letters check --store work/store-letters --out work/letters-check.json
    ```
 
-   The report gives the share of first guesses that are right, per person and per letter, and the same for a simpler model that looks at single frames, to compare against.
+   The report gives how many first guesses are right, with an interval, per person and per letter, for three training runs. It gives the same for a simpler model that looks at single frames, to compare against. With a handful of people the figure for new people is less certain than the interval says: look at how far the people differ. Only the x and y position of each point is known, so letters that differ in how far the hand is turned towards the camera are the hardest.
 4. Train the model on all samples. It is saved as `work/letters/letters.pt`:
 
    ```sh

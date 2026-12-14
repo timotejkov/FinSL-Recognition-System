@@ -34,8 +34,9 @@ class HandUp:
 
     def segments(self, clip: np.ndarray, single: bool = False) -> list[tuple[int, int]]:
         assert single
-        up = np.flatnonzero(np.isfinite(clip[:, :42, 0]).any(axis=1))
-        return [(int(up[0]), int(up[-1]) + 1)] if len(up) else []
+        up = np.isfinite(clip[:, :42, 0]).any(axis=1).astype(int)
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], up, [0]])))
+        return [(int(a), int(b)) for a, b in zip(edges[::2], edges[1::2], strict=True)]
 
 
 def _frame(letter: str | None, person: int, left: bool, rng: np.random.Generator) -> np.ndarray:
@@ -70,12 +71,16 @@ def _session(
 ) -> Path:
     """A capture session: for every prompt half a second of rest, the letter for a second,
     rest again, then the key. ``keys`` gives other keys than done, by prompt; in ``empty``
-    prompts no hand comes up, in ``held`` ones the hand is up from the start, in the shape
-    of another letter."""
+    prompts no hand comes up, before ``held`` ones the hand is not lowered."""
     folder = root / name
     folder.mkdir(parents=True)
     rng = np.random.default_rng(person)
-    header = {"purpose": purpose, "signer": f"L{person:02d}", "hand": hand}
+    header = {
+        "schema": C.SESSION_SCHEMA,
+        "purpose": purpose,
+        "signer": f"L{person:02d}",
+        "hand": hand,
+    }
     (folder / "session.json").write_text(json.dumps(header), encoding="utf-8")
     events: list[dict[str, Any]] = []
     frames: list[np.ndarray] = []
@@ -83,10 +88,11 @@ def _session(
     for n, letter in enumerate(programme):
         events.append({"event": "prompt", "n": n, "letter": str(letter), "t": len(frames) * 40})
         shown = None if n in empty else str(letter)
-        before = "A" if n in held else None
+        before = str(programme[n - 1]) if n in held else None
         frames += [_frame(before, person, hand == "left", rng) for _ in range(12)]
         frames += [_frame(shown, person, hand == "left", rng) for _ in range(25)]
-        frames += [_frame(None, person, hand == "left", rng) for _ in range(8)]
+        after = shown if n + 1 in held else None
+        frames += [_frame(after, person, hand == "left", rng) for _ in range(8)]
         key = (keys or {}).get(n, C.DONE)
         events.append({"event": "key", "key": key, "n": n, "t": len(frames) * 40})
     events.append({"event": "finished", "t": len(frames) * 40})
@@ -107,7 +113,7 @@ def sessions(tmp_path_factory: pytest.TempPathFactory) -> list[Path]:
     return [
         _session(root, "L01-001", 1),
         _session(root, "L02-001", 2, hand="left"),
-        _session(root, "L03-001", 3, keys={0: "again", 1: "cannot"}, empty=(2,), held=(3,)),
+        _session(root, "L03-001", 3, keys={0: "again", 1: "cannot"}, empty=(2,), held=(5,)),
     ]
 
 
@@ -130,12 +136,17 @@ def test_a_store_holds_each_letter_sample_with_its_cut(
     ]
     item = store.items[0]
     assert item["label"] == f"letter:{item['letter']}" and item["signer"] == "L01"
-    # The sample is the stream from prompt to key; the span is the hand held up in it.
-    assert item["length"] == 45 and item["span"] == [12, 37]
+    # The sample is the stream from prompt to key; the span is the hand held up in it,
+    # which here goes down eight frames before the key.
+    assert item["length"] == 45 and item["span"] == [12, 37] and item["after_key"] == -8
+    assert meta["report"]["after_key"] == [-8.0, -8.0, -8.0]
     assert {it["hands"] for it in store.items if it["signer"] == "L02"} == {"left"}
-    # A hand that was up when the letter appeared: only the last second is the letter.
-    first = next(it for it in store.items if it["signer"] == "L03")
-    assert meta["report"]["held_over"] == 1 and first["span"] == [12, 37]
+    # A hand that stays up into the next letter: the cut of the first ends where the next
+    # appears, and of the next only the last second before the key is the letter.
+    third = [it for it in store.items if it["signer"] == "L03"]
+    assert meta["report"]["held_over"] == 1
+    assert (third[1]["span"], third[1]["after_key"]) == ([12, 45], 0)
+    assert (third[2]["span"], third[2]["after_key"]) == ([20, 37], -8)
 
 
 def test_only_letter_samples_are_taken(sessions: list[Path], tmp_path: Path) -> None:
@@ -166,6 +177,15 @@ def test_the_view_of_a_hand_is_the_same_wherever_and_however_large_it_is() -> No
     left = np.stack([_frame("K", 1, True, rng) for _ in range(10)])
     mirrored = L.hand_view(left, (0, 10), True)
     assert mirrored is not None and np.allclose(mirrored[:, :-1], a[:, :-1], atol=1e-4)
+    # Measured in its own size, a larger hand on the same shoulders is the same hand.
+    large = near.copy()
+    large[:, :21] = near[:, :1] + (near[:, :21] - near[:, :1]) * 1.5
+    own, own_large = (
+        L.hand_view(near, (0, 10), False, True),
+        L.hand_view(large, (0, 10), False, True),
+    )
+    assert own is not None and own_large is not None and np.allclose(own, own_large, atol=1e-4)
+    assert not np.allclose(a, L.hand_view(large, (0, 10), False), atol=1e-2)  # type: ignore[arg-type]
     # Nothing to see: the other hand, no shoulders, a hand in too few frames.
     assert L.hand_view(left, (0, 10), False) is None
     gone = near.copy()
@@ -184,13 +204,16 @@ def test_the_view_of_a_hand_is_the_same_wherever_and_however_large_it_is() -> No
 def test_letters_of_a_person_left_out_are_named(sessions: list[Path], tmp_path: Path) -> None:
     _store(sessions, tmp_path / "store")
     store = open_store(tmp_path / "store")
-    report = L.check(store, CFG)
-    assert report["people"] == 3
-    for name in ("classifier", "per_frame"):
+    report = L.check(store, CFG, seeds=(0,))
+    assert report["people"] == 3 and report["seeds"] == [0]
+    assert report["own_size"]["config"]["own_size"] is True
+    for name in ("classifier", "per_frame", "own_size"):
         part = report[name]
         assert part["samples"] == 171 == sum(p["samples"] for p in part["per_person"].values())
         assert part["right"] == sum(row["right"] for row in part["per_letter"].values())
-        assert part["right"] / part["samples"] > 0.9
+        assert part["right"] / part["samples"] > 0.9 and part["right_by_seed"] == [part["right"]]
+        low, high = part["interval"]
+        assert low < part["right"] / part["samples"] <= high
         at = part["at"]["0.5"]
         assert at["right"] <= at["answered"] <= part["samples"]
         assert sum(n for _, _, n in part["confused"]) <= part["samples"] - part["right"]
@@ -198,6 +221,9 @@ def test_letters_of_a_person_left_out_are_named(sessions: list[Path], tmp_path: 
     one = replace(store, items=[it for it in store.items if it["signer"] == "L01"])
     with pytest.raises(ConfigError, match="two people"):
         L.check(one, CFG)
+    with pytest.raises(ConfigError, match="seed"):
+        L.check(store, CFG, seeds=())
+    assert L.interval(0, 0) is None and L.interval(95, 100) == [0.8882, 0.9785]
 
 
 def test_a_fitted_letter_model_is_saved_and_names_a_cut(
@@ -208,6 +234,7 @@ def test_a_fitted_letter_model_is_saved_and_names_a_cut(
     doc = L.fit_letters(store, tmp_path / "model", CFG)
     assert doc["samples"] == 171 and doc["people"] == 3
     model = L.load_letters(tmp_path / "model" / "letters.pt")
+    assert model.fps == FPS
     right = 0
     for i, it in enumerate(store.items[:40]):
         probs = model.classify(store.clip(i), (it["span"][0], it["span"][1]), it["hands"] == "left")
@@ -241,8 +268,9 @@ def test_cli_stores_checks_and_fits_letters(
     assert report["kept"] + report["no_cut"] + report["no_hand"] == report["samples"] == 172
     _store(sessions, tmp_path / "store")
     args = ["--store", str(tmp_path / "store"), "--device", "cpu", "--quiet"]
-    assert main(["model", "letters", "check", *args, "--out", str(tmp_path / "check.json")]) == 0
-    assert json.loads((tmp_path / "check.json").read_text())["people"] == 3
+    check = ["model", "letters", "check", *args, "--seed", "0"]
+    assert main([*check, "--out", str(tmp_path / "check.json")]) == 0
+    assert json.loads((tmp_path / "check.json").read_text())["seeds"] == [0]
     assert main(["model", "letters", "fit", *args, "--out", str(tmp_path / "model")]) == 0
     assert (tmp_path / "model" / "letters.pt").is_file()
     assert main(["model", "letters", "check", "--store", str(tmp_path / "nowhere")]) == 3
