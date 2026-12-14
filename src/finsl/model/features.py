@@ -1,8 +1,8 @@
-"""Model input features from landmark sequences (PRD section 6.2).
+"""Model input features from landmark sequences.
 
 Every recogniser sees the same per-frame representation, whatever the source:
 
-* **Landmark subset (FR-PRE-03).** Both hands (21 points each), pose points 0-16 (face,
+* **Landmark subset.** Both hands (21 points each), pose points 0-16 (face,
   shoulders, elbows, wrists) and the 40 lip points of the face mesh, all within the subset
   shared by the Holistic Landmarker and the legacy Holistic files of the pretraining data
   (``phase0.compat``). Pose 17-22 repeat the hand landmarks at lower precision, and the hips
@@ -13,7 +13,7 @@ Every recogniser sees the same per-frame representation, whatever the source:
   both the corpus cache and the pretraining files: each lies at the pose wrist of the same
   name (pose 15 is the left wrist, 16 the right). :func:`hand_side_agreement` measures this
   so that a backend that labels hands from the image side is caught before training.
-* **Dominant hand (FR-CAP-04).** The model always sees a right-dominant signer: a left-handed
+* **Dominant hand.** The model always sees a right-dominant signer: a left-handed
   sign is mirrored (x -> -x, left and right parts swapped). Corpus tokens carry the hand
   they were annotated on, and only tokens annotated on the left hand alone are mirrored.
   Without an annotation (dictionary clips, live input) a clip is mirrored when its left hand
@@ -24,14 +24,14 @@ Every recogniser sees the same per-frame representation, whatever the source:
   its height. x is multiplied by width / height when a clip is stored, so both axes are in
   units of image height and a body has the same shape in landscape corpus video and in
   portrait phone video.
-* **Normalisation (FR-PRE-01).** Coordinates are centred on the shoulder midpoint and
+* **Normalisation.** Coordinates are centred on the shoulder midpoint and
   divided by the shoulder width, both taken as the median over the frames the model sees.
   Stores keep un-normalised points; normalisation and mirroring are applied to the window
   a model is given (:func:`prepare`), so a test clip is never shaped by frames outside it.
-* **Missing points (FR-PRE-02).** Points that were not detected stay NaN here; the model
+* **Missing points.** Points that were not detected stay NaN here; the model
   input layer replaces them with zero *and* receives a presence flag per part, so a missing
   hand is never mistaken for a hand at the shoulder midpoint.
-* **Frame rate (FR-PRE-04).** Sequences are resampled to the model frame rate from their
+* **Frame rate.** Sequences are resampled to the model frame rate from their
   timestamps, by nearest earlier frame, so no landmark position is invented.
 """
 
@@ -168,7 +168,7 @@ def hand_motion(points: np.ndarray, part: str) -> float:
 
 
 def left_dominant(points: np.ndarray) -> bool:
-    """True when the left hand moves more than the right (FR-CAP-04)."""
+    """True when the left hand moves more than the right."""
     return hand_motion(points, "left_hand") > hand_motion(points, "right_hand")
 
 
@@ -198,7 +198,7 @@ def shoulder_frame(points: np.ndarray) -> tuple[np.ndarray, float] | None:
 def normalise(
     points: np.ndarray, reference: tuple[np.ndarray, float] | None = None
 ) -> np.ndarray | None:
-    """Centre on the shoulder midpoint and scale by the shoulder width (FR-PRE-01).
+    """Centre on the shoulder midpoint and scale by the shoulder width.
 
     The reference is taken from ``points`` themselves; ``reference`` is used only when they
     have no frame with both shoulders. Returns None when neither gives a reference.

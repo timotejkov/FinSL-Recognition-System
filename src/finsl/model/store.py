@@ -1,4 +1,4 @@
-"""Feature stores: preprocessed clips ready for training (FR-TRN-01).
+"""Feature stores: preprocessed clips ready for training.
 
 A store is a directory holding every clip of one source after :func:`features.featurise`
 (point subset, x in units of image height, resampled; not yet normalised or mirrored):

@@ -1,4 +1,4 @@
-# Cross-validation by signer on CFinSL tokens (PRD 11.2 step 2), read by
+# Cross-validation by signer on CFinSL tokens, read by
 # `finsl model cv --train-config`. Both arms (random initialisation and the pretrained
 # backbone) use the same schedule, and each run tests the weights of the epoch that scores
 # best (class-balanced log-probability) on two recording pairs held out of its training folds; the test fold is never used

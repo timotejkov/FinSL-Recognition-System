@@ -1,8 +1,8 @@
-"""Data audit (FR-DAT-03).
+"""Data audit.
 
 Reports, from the manifest and the landmark cache:
 
-* tokens and signers per sign, and the ranked candidate signs (section 8.4: lexical signs
+* tokens and signers per sign, and the ranked candidate signs (lexical signs
   with at least ``min_tokens`` corpus tokens from at least ``min_signers`` signers);
 * tokens per category, including fingerspelled tokens;
 * frame rate, resolution and camera view of the corpus videos;

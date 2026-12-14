@@ -1,4 +1,4 @@
-"""Landmark extraction (FR-CAP-02, FR-CAP-03) and the per-video landmark cache (FR-DAT-05)."""
+"""Landmark extraction and the per-video landmark cache."""
 
 from .format import PARTS, LandmarkSequence
 

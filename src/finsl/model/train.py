@@ -1,18 +1,18 @@
-"""Training, pretraining and signer-independent cross-validation (FR-TRN-01, FR-TRN-02).
+"""Training, pretraining and signer-independent cross-validation.
 
 * :func:`pretrain` trains the network on a pretraining store (ASL) and saves its backbone.
-* :func:`cross_validate` runs PRD 11.2 step 2: for each of the 5 signer folds it trains on
+* :func:`cross_validate`: for each of the 5 signer folds it trains on
   the other folds (plus dictionary clips, which are training-only) and tests on the held-out
   signers, once from random initialisation and once from the pretrained backbone, for each
   seed. No setting is chosen on a test fold: the schedule is fixed in the configuration.
 * :func:`summarise` turns the saved per-run predictions into the ``finsl.cv-results/2``
   document read by ``finsl check transfer``: top-5 against vocabulary size (the first N
-  candidates of the token-count ranking, in steps of 10, decided with the vocabulary
-  restriction of FR-ISR-04) and against tokens per sign, with and without pretraining.
+  candidates of the token-count ranking, in steps of 10, each scored with the model's
+  answers restricted to those N signs) and against tokens per sign, with and without pretraining.
 
 Everything that decides a result (configuration, store, vocabulary and backbone hashes,
 code and torch versions, device, seeds) is written next to it, so a run can be repeated from
-a tagged commit (FR-TRN-01); on a GPU, results agree up to floating-point non-determinism.
+a tagged commit; on a GPU, results agree up to floating-point non-determinism.
 A saved run is reused only when all of these match, and is written so that an interrupted
 job never leaves a half-written run behind.
 """
@@ -958,7 +958,7 @@ def topk_hits(
 
 
 def vocabulary_from_audit(audit: dict[str, Any]) -> list[str]:
-    """Candidate sign IDs in ranking order (PRD 8.4); the ranking is fixed before testing."""
+    """Candidate sign IDs in ranking order; the ranking is fixed before testing."""
     cands = sorted(audit.get("candidates") or [], key=lambda c: c["rank"])
     ids = [c["sign_id"] for c in cands if c.get("sign_id")]
     if len(ids) != len(cands):
@@ -1646,9 +1646,9 @@ def summarise(
         "protocol": {
             "folds": folds,
             "seeds": seeds,
-            "split": "by signer; all tokens of a signer in one fold (PRD 8.6)",
+            "split": "by signer; all tokens of a signer in one fold",
             "vocabulary": "first N candidates of the audit ranking; N in steps of "
-            f"{step}; tested with the vocabulary restriction of FR-ISR-04",
+            f"{step}; tested with the answers restricted to those N signs",
             "evaluation_span": "annotated token span, widened with context to min_window frames; "
             "for citation clips, which have no annotation, the sign as the live segmenter cuts "
             "it (see the citation store's span_rule)",

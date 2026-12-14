@@ -1,4 +1,4 @@
-"""Cross-validation folds by recording group (PRD section 8.6).
+"""Cross-validation folds by recording group.
 
 All tokens of a signer are in one fold, and so are all signers who were recorded together:
 signers who share an annotation file (the two partners of a CFinSL narrative pair retell the

@@ -1,12 +1,11 @@
 """Landmark backends.
 
 A backend turns RGB frames into a :class:`LandmarkSequence`. The production backend is
-MediaPipe Holistic Landmarker (FR-CAP-02). ``synthetic`` is a deterministic stand-in for
+MediaPipe Holistic Landmarker. ``synthetic`` is a deterministic stand-in for
 tests and CI, which need neither the native MediaPipe wheel nor real video content.
 
 Each backend reports a ``name``, ``version`` and ``config`` dictionary; all three enter
-the cache key, so a different backend version or setting never reuses old landmarks
-(FR-CAP-05).
+the cache key, so a different backend version or setting never reuses old landmarks.
 """
 
 from __future__ import annotations
@@ -41,7 +40,7 @@ def default_model_path() -> Path:
 
 
 def fetch_model(dest: Path | None = None, url: str = HOLISTIC_MODEL_URL) -> Path:
-    """Download the Holistic Landmarker model and verify its pinned SHA-256 (NFR-SEC-01)."""
+    """Download the Holistic Landmarker model and verify its pinned SHA-256."""
     dest = dest or default_model_path()
     if dest.is_file() and sha256_file(dest) == HOLISTIC_MODEL_SHA256:
         return dest

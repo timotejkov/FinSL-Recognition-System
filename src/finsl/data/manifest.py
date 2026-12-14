@@ -1,4 +1,4 @@
-"""Manifest of labelled clips (FR-DAT-04) and its merge rules.
+"""Manifest of labelled clips and its merge rules.
 
 ``manifest.jsonl`` holds one JSON object per line, sorted by ``clip_id`` and serialised
 with sorted keys, so that the same inputs always give a byte-identical file. Each importer

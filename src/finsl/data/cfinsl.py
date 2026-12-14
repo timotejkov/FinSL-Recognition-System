@@ -1,4 +1,4 @@
-"""CFinSL corpus importer (FR-DAT-01).
+"""CFinSL corpus importer.
 
 Reads ELAN files of the Corpus of Finnish Sign Language and writes one manifest row per
 sign token. For each participant it combines the gloss tiers of both hands: annotations
@@ -14,7 +14,7 @@ attribute, from the corpus file name (``CFINSL<year>_<pair>_<task>`` plus the pa
 number, the same identity IMDI gives where it exists), or as a fallback from the recording session; each row records which (``signer_id_source``),
 because a session-derived ID may split one person into several signers.
 
-The import report records the URL of the project's privacy notice (NFR-PRIV-03), or null
+The import report records the URL of the project's privacy notice, or null
 while none is published.
 """
 
@@ -184,7 +184,7 @@ class CfinslImporter:
                 cats[row["category"]] += 1
                 if v.path is None:
                     # Not trainable without its video: reported, not put in the manifest,
-                    # so it cannot inflate the candidate-sign count (FR-DAT-04).
+                    # so it cannot inflate the candidate-sign count.
                     no_video[row["category"]] += 1
                     continue
                 rows.append(row)

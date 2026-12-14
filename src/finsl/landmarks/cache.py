@@ -1,4 +1,4 @@
-"""Per-video landmark cache (FR-DAT-05).
+"""Per-video landmark cache.
 
 Landmarks are extracted once per *unit*: one video file, or one cropped region of it when
 a joint camera view shows two signers. The cache key is the SHA-256 of the video content,

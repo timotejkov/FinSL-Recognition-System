@@ -33,14 +33,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Landmark extraction from video (FR-CAP-02). Kept optional so data tooling and
+# Landmark extraction from video. Kept optional so data tooling and
 # tests run without the native MediaPipe wheel.
 landmarks = [
   "mediapipe>=0.10.14",
 ]
 # Reading the pretraining landmark files for the landmark compatibility check.
 compat = ["pyarrow>=14"]
-# Training and evaluation of the sign models (M1). On CPU-only machines install torch from
+# Training and evaluation of the sign models. On CPU-only machines install torch from
 # https://download.pytorch.org/whl/cpu first to avoid the CUDA wheels.
 train = ["torch>=2.4", "pyarrow>=14"]
 # Live demo (`finsl demo`): landmarks, the model, and Pillow to draw glosses with Ä and Ö.

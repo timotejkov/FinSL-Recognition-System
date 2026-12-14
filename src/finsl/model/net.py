@@ -1,4 +1,4 @@
-"""Isolated-sign recogniser: temporal convolutions and a transformer encoder (PRD AD-3).
+"""Isolated-sign recogniser: temporal convolutions and a transformer encoder.
 
 The network follows the design family of the leading on-device entries in Google's
 isolated-sign competition: a per-frame embedding of the landmark features, blocks that pair
@@ -41,8 +41,8 @@ IN_FEATURES = F.N_POINTS * 4 + len(F.PRESENCE_PARTS)
 def frame_inputs(x: torch.Tensor) -> torch.Tensor:
     """(B, T, N_POINTS, 2) with NaN for missing points -> (B, T, IN_FEATURES).
 
-    Missing coordinates become zero and their presence flag carries the information
-    (FR-PRE-02); the motion of a point is zero unless it is present in both frames.
+    Missing coordinates become zero and their presence flag carries the information; the
+    motion of a point is zero unless it is present in both frames.
     """
     present = torch.isfinite(x[..., 0])  # (B, T, P)
     xz = torch.nan_to_num(x, nan=0.0)

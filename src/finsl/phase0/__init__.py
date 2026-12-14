@@ -1,4 +1,4 @@
-"""Feasibility checks (PRD section 9.3)."""
+"""Feasibility checks."""
 
 from .base import CHECK_NAMES, CheckResult
 

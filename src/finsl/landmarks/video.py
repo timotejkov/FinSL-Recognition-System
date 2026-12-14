@@ -1,4 +1,4 @@
-"""Video input via OpenCV (FR-CAP-01)."""
+"""Video input via OpenCV."""
 
 from __future__ import annotations
 

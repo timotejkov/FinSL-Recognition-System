@@ -1,4 +1,4 @@
-"""Classify CFinSL gloss values into token categories (FR-DAT-01).
+"""Classify CFinSL gloss values into token categories.
 
 The conventions follow the CFinSL annotation guidelines (University of Jyväskylä) and
 Salonen et al. (2020), Table 3:
