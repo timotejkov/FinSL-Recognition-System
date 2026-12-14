@@ -31,13 +31,13 @@ from torch import nn
 from .. import __version__
 from ..errors import ConfigError, DataFormatError, InputMissingError
 from ..io_utils import sha256_file, utc_now, write_json
-from . import features as F
+from . import features
 from .store import LAYOUT, Store
 from .train import resolve_device
 
 TAGGER_SCHEMA = "finsl.sign-tagger/1"
 BEGIN, INSIDE, OUTSIDE = 0, 1, 2
-N_INPUTS = 4 * F.N_POINTS + 2
+N_INPUTS = 4 * features.N_POINTS + 2
 # Signs made one at a time: a sign is over after this long without signing.
 SINGLE_PAUSE_MS = 600
 
@@ -87,9 +87,9 @@ def reference(points: np.ndarray, frames: int) -> tuple[np.ndarray, np.ndarray]:
     """For every frame, the mean shoulder midpoint (T, 2) and shoulder width (T,) over the
     last ``frames`` frames up to and including it that show both shoulders; NaN before the
     first such frame."""
-    sl = F.SLICES["pose"]
-    ls = points[:, sl.start + F.POSE_POINTS.index(F.L_SHOULDER)].astype(np.float64)
-    rs = points[:, sl.start + F.POSE_POINTS.index(F.R_SHOULDER)].astype(np.float64)
+    sl = features.SLICES["pose"]
+    ls = points[:, sl.start + features.POSE_POINTS.index(features.L_SHOULDER)].astype(np.float64)
+    rs = points[:, sl.start + features.POSE_POINTS.index(features.R_SHOULDER)].astype(np.float64)
     ok = np.isfinite(ls).all(axis=1) & np.isfinite(rs).all(axis=1)
     values = np.concatenate([(ls + rs) / 2.0, np.linalg.norm(ls - rs, axis=1)[:, None]], axis=1)
     values[~ok] = 0.0
@@ -114,7 +114,9 @@ def inputs(points: np.ndarray, frames: int) -> np.ndarray:
     centre, width = reference(points, frames)
     pos = (points.astype(np.float64) - centre[:, None]) / width[:, None, None]
     move = np.diff(pos, axis=0, prepend=pos[:1])
-    hands = [np.isfinite(points[:, F.SLICES[h].start, 0]) for h in ("right_hand", "left_hand")]
+    hands = [
+        np.isfinite(points[:, features.SLICES[h].start, 0]) for h in ("right_hand", "left_hand")
+    ]
     x = np.concatenate(
         [pos.reshape(len(pos), -1), move.reshape(len(pos), -1), np.stack(hands, axis=1)], axis=1
     )
@@ -267,9 +269,9 @@ class TagStream:
         """Add the stored points (N_POINTS, 2) of the next frame. Returns the tag
         probabilities (3,) of the frame ``delay`` frames before it, None while there is
         none yet."""
-        sl = F.SLICES["pose"]
-        ls = points[sl.start + F.POSE_POINTS.index(F.L_SHOULDER)].astype(np.float64)
-        rs = points[sl.start + F.POSE_POINTS.index(F.R_SHOULDER)].astype(np.float64)
+        sl = features.SLICES["pose"]
+        ls = points[sl.start + features.POSE_POINTS.index(features.L_SHOULDER)].astype(np.float64)
+        rs = points[sl.start + features.POSE_POINTS.index(features.R_SHOULDER)].astype(np.float64)
         ok = bool(np.isfinite(ls).all() and np.isfinite(rs).all())
         self._shoulders.append(
             np.array([*(ls + rs) / 2.0, np.linalg.norm(ls - rs)]) if ok else None
@@ -282,7 +284,9 @@ class TagStream:
             pos = (points.astype(np.float64) - ref[:2]) / ref[2]
         move = pos - (self._pos if self._pos is not None else pos)
         self._pos = pos
-        hands = [np.isfinite(points[F.SLICES[h].start, 0]) for h in ("right_hand", "left_hand")]
+        hands = [
+            np.isfinite(points[features.SLICES[h].start, 0]) for h in ("right_hand", "left_hand")
+        ]
         x = np.concatenate([pos.reshape(-1), move.reshape(-1), hands])
         x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
         with torch.no_grad():
@@ -501,7 +505,7 @@ def fit_tagger(
             step = fps / rng.uniform(*cfg.slow_fps)
             clip = clip[(np.floor(np.arange(len(clip)) / step) * step).astype(np.int64)]
         if rng.integers(2):
-            clip = F.mirror(clip)
+            clip = features.mirror(clip)
         angle = math.radians(rng.uniform(-cfg.rotate_deg, cfg.rotate_deg))
         turn = np.array(
             [[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]], np.float32
@@ -509,7 +513,7 @@ def fit_tagger(
         turn[0] *= rng.uniform(*cfg.stretch)
         clip = clip @ turn.T
         for hand in ("right_hand", "left_hand"):
-            clip[rng.random(len(clip)) < cfg.hand_drop, F.SLICES[hand]] = np.nan
+            clip[rng.random(len(clip)) < cfg.hand_drop, features.SLICES[hand]] = np.nan
         x = inputs(clip, cfg.reference_frames)[a - max(0, a - lead) :]
         y = target[a:b]
         # The answer for a frame comes ``delay`` frames later; the first ones have none.

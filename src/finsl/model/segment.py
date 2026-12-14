@@ -14,11 +14,11 @@ from typing import Any
 
 import numpy as np
 
-from . import features as F
+from . import features
 
-POSE = F.SLICES["pose"].start
-L_SHOULDER, R_SHOULDER = POSE + F.L_SHOULDER, POSE + F.R_SHOULDER
-WRISTS = (POSE + F.L_WRIST, POSE + F.R_WRIST)
+POSE = features.SLICES["pose"].start
+L_SHOULDER, R_SHOULDER = POSE + features.L_SHOULDER, POSE + features.R_SHOULDER
+WRISTS = (POSE + features.L_WRIST, POSE + features.R_WRIST)
 
 
 @dataclass

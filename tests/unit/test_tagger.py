@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from finsl.errors import ConfigError, DataFormatError, InputMissingError
-from finsl.model import features as F
+from finsl.model import features
 from finsl.model import tagger as G
 from finsl.model import train as T
 from finsl.model.spot import spot_segments
@@ -43,7 +43,7 @@ def test_stream_store_holds_each_recording_with_all_its_tokens(streams: Store) -
     assert item["length"] == 18 * 35 and len(item["tokens"]) == 18
     assert item["tokens"][0] == [0, 25, None, "pointing", None]
     assert item["tokens"][1][:4] == [35, 60, "signbank:101", "lexical"]
-    wrist = F.SLICES["right_hand"].start
+    wrist = features.SLICES["right_hand"].start
     clip = streams.clip(0)
     assert np.isfinite(clip[:25, wrist, 0]).all() and np.isnan(clip[25:35, wrist, 0]).all()
 
@@ -59,9 +59,12 @@ def test_tags_mark_where_tokens_begin_and_last() -> None:
 
 
 def test_reference_follows_the_shoulders_of_the_last_frames() -> None:
-    pts = np.full((6, F.N_POINTS, 2), np.nan, np.float32)
-    sl = F.SLICES["pose"].start
-    ls, rs = sl + F.POSE_POINTS.index(F.L_SHOULDER), sl + F.POSE_POINTS.index(F.R_SHOULDER)
+    pts = np.full((6, features.N_POINTS, 2), np.nan, np.float32)
+    sl = features.SLICES["pose"].start
+    ls, rs = (
+        sl + features.POSE_POINTS.index(features.L_SHOULDER),
+        sl + features.POSE_POINTS.index(features.R_SHOULDER),
+    )
     for t, x in ((1, 0.0), (2, 2.0), (4, 4.0)):
         pts[t, ls], pts[t, rs] = (x + 0.5, 1.0), (x - 0.5, 1.0)
     centre, width = G.reference(pts, 2)
@@ -217,7 +220,7 @@ def test_cut_signs_are_named_by_the_classifier(
     # Hands that are never found give nothing to name.
     blind = TagRecogniser(model, tagger, min_confidence=0.0)
     no_hands = clip.copy()
-    no_hands[:, : F.SLICES["pose"].start] = np.nan
+    no_hands[:, : features.SLICES["pose"].start] = np.nan
     assert all(blind.feed(k * 40, p) is None for k, p in enumerate(no_hands))
     with pytest.raises(ConfigError, match="frame rates"):
         TagRecogniser(model, G.Tagger(tagger.net, 30.0, tagger.delay, 25, 0.3))
@@ -321,10 +324,12 @@ def test_a_stream_is_tagged_and_cut_frame_by_frame_as_a_clip_is() -> None:
     from finsl.model.tagger import Cutter, Tagger, TaggerNet, TagStream, decode
 
     rng = np.random.default_rng(0)
-    points = rng.normal(0.5, 0.1, (300, F.N_POINTS, 2)).astype(np.float32)
-    points[rng.random(300) < 0.1, F.SLICES["right_hand"]] = np.nan
-    points[:5, F.SLICES["pose"]] = np.nan  # nobody in the picture at first
-    points[120:210, F.SLICES["pose"]] = np.nan  # and for longer than the reference looks back
+    points = rng.normal(0.5, 0.1, (300, features.N_POINTS, 2)).astype(np.float32)
+    points[rng.random(300) < 0.1, features.SLICES["right_hand"]] = np.nan
+    points[:5, features.SLICES["pose"]] = np.nan  # nobody in the picture at first
+    points[120:210, features.SLICES["pose"]] = (
+        np.nan
+    )  # and for longer than the reference looks back
     torch.manual_seed(0)
     tagger = Tagger(TaggerNet(16, 2).eval(), 25.0, 4, 75, 0.3)
     stream = TagStream(tagger)

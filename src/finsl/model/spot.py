@@ -16,13 +16,13 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import features as F
+from . import features
 from .tagger import Tagger
 from .train import SPOT_STRIDE, SignModel
 
 STRIDE = SPOT_STRIDE  # frames between steps
 NEAR = 0.1  # probabilities this close to the best count as equally good
-_WRISTS = [F.SLICES["right_hand"].start, F.SLICES["left_hand"].start]
+_WRISTS = [features.SLICES["right_hand"].start, features.SLICES["left_hand"].start]
 
 
 def window_scores(

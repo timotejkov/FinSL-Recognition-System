@@ -15,7 +15,7 @@ from typing import Any
 import torch
 from torch import nn
 
-from . import features as F
+from . import features
 
 
 @dataclass(frozen=True)
@@ -35,7 +35,7 @@ class NetConfig:
 
 # Per frame: coordinates and frame-to-frame motion of every point (x, y), and one presence
 # flag per part.
-IN_FEATURES = F.N_POINTS * 4 + len(F.PRESENCE_PARTS)
+IN_FEATURES = features.N_POINTS * 4 + len(features.PRESENCE_PARTS)
 
 
 def frame_inputs(x: torch.Tensor) -> torch.Tensor:
@@ -50,7 +50,7 @@ def frame_inputs(x: torch.Tensor) -> torch.Tensor:
     both = present[:, 1:] & present[:, :-1]
     vel[:, 1:] = (xz[:, 1:] - xz[:, :-1]) * both.unsqueeze(-1)
     flags = torch.stack(
-        [present[:, :, F.SLICES[p].start].float() for p in F.PRESENCE_PARTS], dim=-1
+        [present[:, :, features.SLICES[p].start].float() for p in features.PRESENCE_PARTS], dim=-1
     )
     b, t = x.shape[:2]
     return torch.cat([xz.reshape(b, t, -1), vel.reshape(b, t, -1), flags], dim=-1)

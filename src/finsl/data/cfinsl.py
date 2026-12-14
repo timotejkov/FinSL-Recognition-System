@@ -11,8 +11,9 @@ counted in the import report and left out of the manifest. Signer identity comes
 of preference, from a signer map, from the session's IMDI metadata (``<session>.imdi``
 names each signer ``<pair>_<participant>``), from a signer code in the tier's PARTICIPANT
 attribute, from the corpus file name (``CFINSL<year>_<pair>_<task>`` plus the participant
-number, the same identity IMDI gives where it exists), or as a fallback from the recording session; each row records which (``signer_id_source``),
-because a session-derived ID may split one person into several signers.
+number, the same identity IMDI gives where it exists), or as a fallback from the recording
+session. Each row records which (``signer_id_source``), because a session-derived ID may
+split one person into several signers.
 
 The import report records the URL of the project's privacy notice, or null
 while none is published.

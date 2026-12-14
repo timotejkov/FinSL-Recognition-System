@@ -236,7 +236,7 @@ Nothing here is redistributed with the repository. Each source has its own terms
 | --- | --- | --- |
 | Corpus of Finnish Sign Language (CFinSL), narratives, parts 1 and 2 | Training and testing: recordings in which every sign is annotated | [Language Bank of Finland](https://www.kielipankki.fi/) |
 | Suomen Signbank | The list of signs and their labels; dictionary videos | [signbank.csc.fi](https://signbank.csc.fi/) |
-| Suvi, the dictionary of the Finnish Association of the Deaf | Further dictionary videos, so far used only for testing | [suvi.viittomat.net](https://suvi.viittomat.net/) |
+| Suvi, the dictionary of the Finnish Association of the Deaf (archived edition) | Further dictionary videos, so far used only for testing | [Arkisto-Suvi](https://aineisto.viittomakielinenkirjasto.fi/arkisto-suvi/) |
 | Google Isolated Sign Language Recognition (ASL landmarks) | Optional pretraining | [Kaggle `asl-signs`](https://www.kaggle.com/competitions/asl-signs) |
 
 - CFinSL video shows identifiable people and is personal data, as are the landmarks derived from it. The corpus terms include obligations for whoever processes it; read them before downloading.
