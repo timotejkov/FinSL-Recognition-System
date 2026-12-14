@@ -201,8 +201,9 @@ def test_a_session_is_scored_again_with_another_recogniser(tmp_path: Path) -> No
 
     other = Other()
     signs = ["s:1", "s:2", "s:3"]
-    events = S.rescore(folder, other, signs, ["A", "B", "B"], tmp_path / "probs.npz")
+    events, probs = S.rescore(folder, other, signs, ["A", "B", "B"], tmp_path / "probs.npz")
     assert other.fed == t_ms.tolist()
+    assert sorted(probs) == [100, 500, 750] and probs[750] is None  # by the start of the cut
     rows = S.attempts(events)
     # The prompts and the key are the signer's; the cuts are the new recogniser's. The key
     # said that nothing was cut at the recording, which no longer holds.
@@ -219,3 +220,44 @@ def test_a_session_is_scored_again_with_another_recogniser(tmp_path: Path) -> No
         assert doc["first_ms"].tolist() == [100, 500, 750] and doc["signs"].tolist() == signs
         assert doc["probs"].shape == (3, 3) and np.isnan(doc["probs"][2]).all()
         assert doc["probs"][1].tolist() == pytest.approx([0.1, 0.4, 0.3])
+
+
+def test_a_session_is_counted_for_a_caller_that_listens_for_some_signs() -> None:
+    signs = ["s:1", "s:2", "s:3"]
+    # Prompts 1 and 2 are listened for; prompt 3 is a sign the caller should ignore.
+    events = [
+        _prompt(1, 1000),
+        _cut(1500, (1, 0.5)),
+        _prompt(2, 2000),
+        _cut(2500, (1, 0.6)),  # taken for sign 1: an answer, and a wrong one
+        _prompt(3, 3000),
+        _cut(3500, (3, 0.7)),
+        _prompt(1, 4000),
+        _cut(4500),  # no hands in the first cut: not answered
+        _cut(4700, (1, 0.9)),
+        _prompt(2, 5000),
+        _key(S.NOT_CUT, 2, 5900),
+        _prompt(3, 6000),
+        _key(S.UNKNOWN, 3, 6500),
+    ]
+    for e in events:  # two rounds: the second appearances are prompts 4 to 6
+        if e["event"] in ("prompt", "key") and e["t"] >= 4000:
+            e["n"] += 3
+    probs: dict[int, np.ndarray | None] = {
+        1500: np.array([0.5, 0.1, 0.3]),
+        2500: np.array([0.6, 0.2, 0.1]),
+        3500: np.array([0.2, 0.05, 0.7]),  # sign 3 left out: 0.2 of 0.3 for sign 1
+        4500: None,
+        4700: np.array([0.9, 0.0, 0.0]),
+    }
+    rows = S.attempts(events)
+    assert [r["cut_ms"] for r in rows] == [1500, 2500, 3500, 4500, None, None]
+    got = S.heard(rows, probs, signs, [0, 1], 0.3)
+    assert got["last"] == got["first"] == {
+        "signed": 4, "answered": 2, "right": 1, "outside": 1, "outside_answered": 1,
+    }  # fmt: skip
+    # Strict: the sign that leads the outside prompt is not listened for, so no answer.
+    assert S.heard(rows, probs, signs, [0, 1], 0.3, strict=True)["last"]["outside_answered"] == 0
+    assert S.heard(rows, probs, signs, [0, 1], 0.7)["last"]["answered"] == 1
+    twice = S.pooled([got, got])
+    assert twice["last"]["signed"] == 8 and twice["first"]["right"] == 2

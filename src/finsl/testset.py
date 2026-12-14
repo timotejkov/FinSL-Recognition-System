@@ -36,6 +36,7 @@ import numpy as np
 from . import __version__
 from .errors import ConfigError, DataFormatError, InputMissingError
 from .io_utils import sha256_file, utc_now, write_json
+from .model.spot import answer
 
 SESSION_SCHEMA = "finsl.test-session/1"
 CONSENT = [
@@ -171,7 +172,8 @@ def attempts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ``outcome`` (``answered``, :data:`NOT_CUT`, :data:`UNKNOWN`, or ``open`` when the session
     ended first), the number of ``cuts`` that began while it was on the screen, and the
     best signs of the first of them as ``top`` ([sign id, probability]; empty when that
-    cut had no hands to name it by, which is an answer all the same). ``retaken`` marks an
+    cut had no hands to name it by, which is an answer all the same) with the ms at which
+    that cut began as ``cut_ms`` (None without a cut). ``retaken`` marks an
     appearance whose answer the signer took back (:data:`RETAKE`): the prompt then
     appears again, as a later row."""
     shown: list[dict[str, Any]] = []  # every appearance of a prompt, in order
@@ -210,6 +212,7 @@ def attempts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "outcome": outcome,
                 "retaken": RETAKE in p["keys"],
                 "cuts": len(p["cuts"]),
+                "cut_ms": p["cuts"][0]["first"] if p["cuts"] else None,
                 "top": [[sign, prob] for sign, _, prob in first or []],
             }
         )
@@ -244,18 +247,83 @@ def summary(
     each threshold how many answers would be shown and how many of those are right. Given
     for the ``last`` appearance of each prompt (retaken ones left out) and for the
     ``first`` (as if nothing could be taken back)."""
+    last, first = _tries(rows)
+    return {
+        "prompts": len(first),
+        "unknown": sum(r["outcome"] == UNKNOWN for r in last),
+        "retakes": sum(r["retaken"] for r in rows),
+        "last": _counts(last, thresholds),
+        "first": _counts(first, thresholds),
+    }
+
+
+def _tries(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The last and the first appearance of each prompt."""
     last = {r["n"]: r for r in rows if not r["retaken"]}
     # A prompt that was on the screen only until the one before it was taken back was
     # never tried then: its first appearance with an outcome counts as the first.
     first: dict[int, dict[str, Any]] = {}
     for r in [*(r for r in rows if r["outcome"] != "open"), *rows]:
         first.setdefault(r["n"], r)
+    return list(last.values()), list(first.values())
+
+
+def _heard(
+    rows: list[dict[str, Any]],
+    probs: dict[int, np.ndarray | None],
+    signs: list[str],
+    allowed: list[int],
+    threshold: float,
+    strict: bool,
+) -> dict[str, int]:
+    listened = {signs[i] for i in allowed}
+    out = {"signed": 0, "answered": 0, "right": 0, "outside": 0, "outside_answered": 0}
+    for r in rows:
+        if r["outcome"] not in ("answered", NOT_CUT):
+            continue  # not known to the signer, or the session ended first
+        row = probs.get(r["cut_ms"]) if r["cut_ms"] is not None else None
+        said = None if row is None else answer(row, allowed, threshold, strict)
+        if r["sign"] in listened:
+            out["signed"] += 1
+            out["answered"] += said is not None
+            out["right"] += said is not None and signs[said[0]] == r["sign"]
+        else:
+            out["outside"] += 1
+            out["outside_answered"] += said is not None
+    return out
+
+
+def heard(
+    rows: list[dict[str, Any]],
+    probs: dict[int, np.ndarray | None],
+    signs: list[str],
+    allowed: list[int],
+    threshold: float,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """The counts of a session for a caller that listens for the signs ``allowed`` (indices
+    into the model's ``signs``) and takes an answer at ``threshold``
+    (:func:`finsl.model.spot.answer`, also for ``strict``). ``rows`` are the
+    :func:`attempts` of a session scored again and ``probs`` the probabilities of every
+    sign for its cuts by the ms at which they began, both from :func:`rescore`.
+
+    Of the prompts for an allowed sign that the signer ``signed``: how many were
+    ``answered`` and how many answers were ``right``. A prompt without a cut and a first
+    cut without hands are not answered. Prompts for other signs are ``outside`` what the
+    caller listens for, and any answer to them is a wrong one (``outside_answered``). As
+    in :func:`summary`, for the ``last`` and the ``first`` appearance of each prompt."""
+    last, first = _tries(rows)
     return {
-        "prompts": len(first),
-        "unknown": sum(r["outcome"] == UNKNOWN for r in last.values()),
-        "retakes": sum(r["retaken"] for r in rows),
-        "last": _counts(list(last.values()), thresholds),
-        "first": _counts(list(first.values()), thresholds),
+        "last": _heard(last, probs, signs, allowed, threshold, strict),
+        "first": _heard(first, probs, signs, allowed, threshold, strict),
+    }
+
+
+def pooled(counts: list[dict[str, Any]]) -> dict[str, Any]:
+    """The counts of several sessions (:func:`heard`) added up."""
+    return {
+        which: {k: sum(c[which][k] for c in counts) for k in counts[0][which]}
+        for which in ("last", "first")
     }
 
 
@@ -275,15 +343,16 @@ def rescore(
     signs: list[str],
     glosses: list[str],
     probs_out: Path | None = None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[int, np.ndarray | None]]:
     """The events of a recorded session with its cuts made anew: the stored landmarks are
     played to ``recogniser`` (cutting signs one at a time, as at the recording), and the
     prompts and keys stay as the signer met them. :func:`attempts` and :func:`summary` of
     the result measure that recogniser; unlike the live events they hold every cut, also
     those without hands. ``signs`` and ``glosses`` are the model's.
 
-    The events hold the five best signs of a cut. ``probs_out`` is a file for the whole
-    answer: per cut its ``first_ms`` and ``last_ms`` and the probability of every one of
+    The events hold the five best signs of a cut. Returned beside them is the whole answer
+    to every cut, by the ms at which it began: the probability of every one of ``signs``,
+    None without hands (for :func:`heard`). ``probs_out`` is a file for the same: per cut its ``first_ms`` and ``last_ms`` and the probability of every one of
     ``signs`` (a row of NaN for a cut without hands; what a row lacks to 1 is the model's
     "other sign" class), from which an answer within a part of the vocabulary can be
     worked out."""
@@ -310,7 +379,8 @@ def rescore(
             probs=np.array(rows, np.float32).reshape(len(found), len(signs)),
             signs=np.array(signs),
         )
-    return [*events, *(cut_event(a, b, best_signs(p, signs, glosses)) for a, b, p in found)]
+    events += [cut_event(a, b, best_signs(p, signs, glosses)) for a, b, p in found]
+    return events, {a: p for a, _, p in found}
 
 
 def file_hashes(paths: list[Path]) -> list[dict[str, str]]:
