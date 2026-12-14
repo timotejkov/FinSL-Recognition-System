@@ -146,15 +146,16 @@ def build_letter_store(
             hand = features.SLICES[f"{header['hand']}_hand"].start
             stretches = [(letter, frame(a), frame(b)) for letter, a, b in found]
             kept = 0
-            for i, (letter, f0, f1) in enumerate(stretches):
+            for letter, f0, f1 in stretches:
                 counts["samples"] += 1
                 reaching = [c for c in cuts if c[0] < f1 and c[1] > f0]
                 if not reaching:
                     counts["no_cut"] += 1
                     continue
                 s0, s1 = reaching[-1]
-                later = [a for _, a, _ in stretches[i + 1 :] if a >= f1]
-                s1 = min(s1, later[0]) if later else s1
+                # The stretches are in the order of the programme, which a letter taken
+                # back makes differ from their order in time.
+                s1 = min([s1, *(a for _, a, _ in stretches if a >= f1)])
                 if s0 < f0:
                     s0 = max(f0, f1 - round(HELD_OVER_MS * fps / 1000))
                     counts["held_over"] += 1
