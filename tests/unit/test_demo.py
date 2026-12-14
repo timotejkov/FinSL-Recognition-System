@@ -561,7 +561,7 @@ def test_the_guided_view_fills_a_screen_and_keeps_long_sign_names_whole() -> Non
     assert text.max() == 255 and not text[:, -8:].any()  # the sign name ends before the edge
     # The video is as large as the picture, and the sign name far larger than key hints.
     name, hint = lines(2 * tall)[1][1], lines(2 * tall)[-1][1]
-    assert name >= 200 and name > 4 * hint and len(lines(100)) == 6
+    assert name >= 200 and name > 4 * hint and len(lines(100)) == 8
     # A window of unknown size or a very wide one: text and video in a panel at the side.
     side = guided_view(cv2, picture, reference, lines, (0, 0))
     assert side.shape[0] == tall and side.shape[1] > w
@@ -575,8 +575,9 @@ def test_the_consent_page_shows_the_signers_code_and_every_line() -> None:
     from finsl.testset import CONSENT
 
     page = consent_page("S01")
-    assert page.shape == (720, 1280, 3) and page.max() == 255
+    assert page.shape == (760, 1280, 3) and page.max() == 255
     assert not page[:, -24:].any() and not page[-24:].any()  # no line runs off the page
+    assert page[-70:-24].any()  # the keys are the last lines, and they are on it
     # The code is what a signer gives to have the recording deleted: it is on the page.
     assert (consent_page("S02") != page).any()
     assert any("withdraw" in line for line in CONSENT) and any("code" in line for line in CONSENT)

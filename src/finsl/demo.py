@@ -43,7 +43,17 @@ from .model.segment import L_SHOULDER, POSE, R_SHOULDER, WRISTS, Segment, Segmen
 from .model.spot import Decoder, Detection, window_scores
 from .model.tagger import Cutter, Tagger, TagStream
 from .model.train import SignModel
-from .testset import CONSENT, CONSENT_KEYS, NOT_CUT, RETAKE, UNKNOWN, Recording, best_signs
+from .testset import (
+    CONSENT,
+    CONSENT_FI,
+    CONSENT_KEYS,
+    CONSENT_KEYS_FI,
+    NOT_CUT,
+    RETAKE,
+    UNKNOWN,
+    Recording,
+    best_signs,
+)
 
 HANDS = ("auto", "right", "left")
 
@@ -496,8 +506,14 @@ def guide_lines(
     programme is and the sign to make (or how it ended), the last answer, the keys."""
     small, large = heading
     keys = ["u: take back the last answer", "n: not recognised, next sign"]
-    if recording:
-        keys.append("k: I do not know this sign")
+    if recording:  # a test signer reads Finnish first
+        keys = [
+            "n: viittoin, mutta mitään ei tunnistettu",
+            "    signed, nothing was recognised",
+            "k: en tunne tätä viittomaa",
+            "    I do not know this sign",
+            "u: uudestaan / again",
+        ]
     return [
         (small, unit // 24),
         (large, unit // 6 if small.startswith("sign") else unit // 14),
@@ -602,13 +618,16 @@ def consent_page(signer: str) -> np.ndarray:
     """The page a signer reads before a test recording: what is stored, and their code,
     which they need to have the recording deleted later."""
     lines = [
-        (f"Your code: {signer}", 56),
-        ("", 28),
-        *((line, 32) for line in CONSENT),
-        ("", 28),
-        (CONSENT_KEYS, 36),
+        (f"Koodisi / Your code: {signer}", 40),
+        ("", 8),
+        *((line, 22) for line in CONSENT_FI),
+        ("", 8),
+        *((line, 22) for line in CONSENT),
+        ("", 8),
+        (CONSENT_KEYS_FI, 26),
+        (CONSENT_KEYS, 26),
     ]
-    return guide_text(720, 1280, lines)
+    return guide_text(760, 1280, lines)
 
 
 def agreed(cv2: Any, signer: str) -> bool:  # pragma: no cover - needs a display

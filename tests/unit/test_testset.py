@@ -54,9 +54,11 @@ def test_a_session_is_a_folder_of_its_own_without_pictures(tmp_path: Path) -> No
     assert folder.name == "S01-001"
     header = json.loads((folder / "session.json").read_text(encoding="utf-8"))
     assert header["schema"] == S.SESSION_SCHEMA and header["signer"] == "S01"
-    assert header["hand"] == "right" and "No video" in header["consent"]
-    # The words the signer agreed to are kept with the session, withdrawal included.
-    assert "not used for training" in header["consent"] and "withdraw" in header["consent"]
+    assert header["hand"] == "right" and "No video" in header["consent"]["en"]
+    # The words the signer agreed to are kept with the session, in both languages shown.
+    assert "not used for training" in header["consent"]["en"]
+    assert "withdraw" in header["consent"]["en"] and "peruuttaa" in header["consent"]["fi"]
+    assert len(S.CONSENT_FI) == len(S.CONSENT)
     assert header["camera"] == {"picture": [1280, 720], "fps": 14.8}
     record.prompt(1, "s:1", "KOIRA", "KOIRA-1_vid2.mp4", 1000)
     assert not record.cut(900, 990, [["s:2", "VESI", 0.9]])  # began before the prompt
