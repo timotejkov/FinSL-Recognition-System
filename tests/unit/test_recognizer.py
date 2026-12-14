@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import numpy as np
@@ -219,3 +220,7 @@ def test_a_letter_model_makes_the_recogniser_name_letters(
     rec.listen_for(["letter:Ö"])
     with pytest.raises(ConfigError):
         rec.listen_for(["signbank:100"])
+    # A tagger of another frame rate would hand the letter model cuts at the wrong speed.
+    slower = dataclasses.replace(rec.model, fps=rec.model.fps / 2)
+    with pytest.raises(ConfigError, match="frames a second"):
+        Recognizer(slower, rec.tagger)

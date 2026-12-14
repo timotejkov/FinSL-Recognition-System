@@ -84,6 +84,12 @@ class Recognizer:
             raise ConfigError("candidates must be 1 or more")
         if hand not in ("right", "left"):
             raise ConfigError(f"hand must be right or left, not {hand!r}")
+        if isinstance(model, LetterModel) and model.fps != tagger.fps:
+            # The letter model learnt from cuts at its tagger's frame rate.
+            raise ConfigError(
+                f"the letter model is for {model.fps:g} frames a second, "
+                f"the tagger for {tagger.fps:g}"
+            )
         self.model, self.tagger = model, tagger
         self.min_confidence, self.strict, self.hand = min_confidence, strict, hand
         self.candidates, self.model_id = candidates, model_id
