@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/timotejkov/FinSL-Recognition-System/schemas/result.schema.json",
+  "title": "finsl.result/1",
+  "description": "One recognised (or unknown) sign, as returned by finsl.Recognizer.",
+  "type": "object",
+  "required": ["schema", "model", "task", "segment", "status", "candidates", "quality"],
+  "properties": {
+    "schema": {"const": "finsl.result/1"},
+    "model": {
+      "type": "object",
+      "required": ["id", "package", "license", "commercial_use", "signs", "vocabulary"],
+      "properties": {
+        "id": {"type": "string", "description": "Start of the SHA-256 of each model file and of the tagger, joined by +; empty for models not loaded from files."},
+        "package": {"type": "string", "description": "Version of the finsl package."},
+        "license": {"type": "string"},
+        "commercial_use": {"type": "boolean"},
+        "signs": {"type": "integer", "minimum": 1, "description": "Signs the model knows."},
+        "vocabulary": {"type": "integer", "minimum": 1, "description": "Signs the caller listens for."}
+      },
+      "additionalProperties": false
+    },
+    "task": {"enum": ["isolated", "letters"]},
+    "segment": {
+      "type": "object",
+      "required": ["start_ms", "end_ms"],
+      "properties": {
+        "start_ms": {"type": "integer"},
+        "end_ms": {"type": "integer"}
+      },
+      "additionalProperties": false
+    },
+    "status": {"enum": ["recognised", "unknown"]},
+    "candidates": {
+      "type": "array",
+      "description": "Best first; with status recognised the first is the answer. Empty when no hand was visible.",
+      "items": {
+        "type": "object",
+        "required": ["sign_id", "gloss", "p"],
+        "properties": {
+          "sign_id": {"type": "string"},
+          "gloss": {"type": "string"},
+          "p": {"type": "number", "minimum": 0, "maximum": 1, "description": "Probability among the signs listened for and the model's other-sign class."}
+        },
+        "additionalProperties": false
+      }
+    },
+    "quality": {
+      "type": "object",
+      "required": ["hands_visible"],
+      "properties": {
+        "hands_visible": {"type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "Share of the segment's frames with a hand found."}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}
