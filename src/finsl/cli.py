@@ -586,9 +586,13 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     if args.tagger is not None:
         from .model.tagger import load_tagger
 
+        if args.min_signing is not None:
+            settings["min_signing"] = args.min_signing
         recogniser = TagRecogniser(
             model, load_tagger(args.tagger), single=args.single_signs, **settings
         )
+    elif args.min_signing is not None:
+        raise ConfigError("--min-signing goes with --tagger")
     else:
         # A model with a "no sign" class finds the signs itself; another needs them cut.
         recogniser = (Spotter if model.background else Recogniser)(model, **settings)
@@ -648,7 +652,7 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 )
                 counts.append(doc["heard"])
             sessions.append({**doc, "attempts": rows})
-        out: dict[str, Any] = {"sessions": sessions}
+        out: dict[str, Any] = {"sessions": sessions, "min_signing": recogniser.min_signing}
         if allowed is not None:
             out["listening"] = {
                 "vocabulary": args.vocabulary,
@@ -701,6 +705,7 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             "prior_correction": not args.no_prior_correction,
             "single_signs": True,
             "pause_ms": SINGLE_PAUSE_MS,
+            "min_signing": recogniser.min_signing,
             "models": file_hashes(args.model),
             "tagger": file_hashes([args.tagger])[0],
             "programme_seed": seed,
@@ -1103,6 +1108,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=_probability,
         default=0.5,
         help="show a sign only at this probability or more (default 0.5)",
+    )
+    demo.add_argument(
+        "--min-signing",
+        type=_probability,
+        help="with --tagger: a frame belongs to a sign when the tagger's probability of a "
+        "sign is above this (default 0.5); lower finds signs it is less sure of, such as "
+        "signs made low in the picture, and cuts more movements that are no sign",
     )
     demo.add_argument(
         "--log",

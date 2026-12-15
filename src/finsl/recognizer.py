@@ -39,7 +39,7 @@ from .io_utils import sha256_file
 from .model import features
 from .model.letters import LetterModel, load_letters
 from .model.spot import answer, by_sign, first_signs, sign_numbers
-from .model.tagger import Tagger, load_tagger
+from .model.tagger import MIN_SIGNING, Tagger, load_tagger
 from .model.train import SignModel, load_models
 from .stream import TagRecogniser, frame_points, frames, open_camera
 
@@ -77,6 +77,10 @@ class Recognizer:
             ``unknown`` even when a sign in the vocabulary passes ``min_confidence``. For
             a caller that listens for a few signs while others are made too. Can be set
             at any time.
+        min_signing: A frame belongs to a sign when the tagger's probability of a sign
+            is above this. A lower value finds signs the tagger is less sure of, such as
+            signs made low in the picture, and cuts more movements that are no sign. A
+            change takes effect at the next :meth:`reset`.
         hand: The signer's signing hand, ``"right"`` or ``"left"``. A change takes effect
             at the next :meth:`reset`.
         candidates: The most candidates a result lists.
@@ -92,6 +96,7 @@ class Recognizer:
         vocabulary: int | list[str] | None = None,
         min_confidence: float = 0.5,
         strict: bool = False,
+        min_signing: float = MIN_SIGNING,
         hand: str = "right",
         candidates: int = 5,
         model_id: str = "",
@@ -99,6 +104,8 @@ class Recognizer:
     ) -> None:
         if not 0 <= min_confidence <= 1:
             raise ConfigError("min_confidence must be between 0 and 1")
+        if not 0 < min_signing < 1:
+            raise ConfigError("min_signing must be between 0 and 1")
         if candidates < 1:
             raise ConfigError("candidates must be 1 or more")
         if hand not in ("right", "left"):
@@ -111,6 +118,7 @@ class Recognizer:
             )
         self.model, self.tagger = model, tagger
         self.min_confidence, self.strict, self.hand = min_confidence, strict, hand
+        self.min_signing = min_signing
         self.candidates, self.model_id = candidates, model_id
         self._landmarks = landmarks or {}
         self._backend: Any = None
@@ -173,7 +181,13 @@ class Recognizer:
 
     def reset(self) -> None:
         """Forget the stream so far. Call it before feeding frames of another stream."""
-        self._live = TagRecogniser(self.model, self.tagger, hand=self.hand, single=True)
+        self._live = TagRecogniser(
+            self.model,
+            self.tagger,
+            hand=self.hand,
+            single=True,
+            min_signing=self.min_signing,
+        )
         self._hands: deque[tuple[int, bool]] = deque(maxlen=4096)
 
     def feed(self, t_ms: int, points: np.ndarray) -> list[dict[str, Any]]:

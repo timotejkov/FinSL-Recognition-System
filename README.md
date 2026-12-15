@@ -207,6 +207,8 @@ finsl demo --model work/model/model.pt --tagger work/tagger/tagger.pt
 
 The first command stores whole recordings with the positions of their tokens, which is what the tagger learns from. Continuous signing is under development and makes more mistakes than signing one sign at a time. When you sign one sign at a time with a pause in between, add `--single-signs`: a sign is then never split, and it ends after 0.6 s without signing.
 
+The sign finder takes a frame for part of a sign when its probability of a sign is above 0.5. If it misses signs, for example because your hands stay low in the picture, lower that line with `--min-signing 0.3`. On 259 dictionary videos of people outside the training data, the videos in which no sign was found fell from 19 to 2 with that value, and 101 minutes of footage without signing gave no more answers than before (#164). This has not been measured on webcam recordings yet, so the default stays at 0.5.
+
 ## Using it from your own program
 
 The package gives your program a result for every sign a person makes, with a pause between signs. It finds the signs as `finsl demo --tagger T --single-signs` does, not by the rest position that the plain demo of step 7 uses. Every movement the sign finder takes for a sign gets a result, so a reach for a cup can come out as a sign, and a sign it misses gets none.

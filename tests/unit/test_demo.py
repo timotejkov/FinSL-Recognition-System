@@ -515,6 +515,12 @@ def test_guide_needs_the_reference_videos(tmp_path: Path, model_path: Path) -> N
     assert main(["demo", "--model", str(model_path), "--guide", "KOIRA"]) == 2
 
 
+def test_min_signing_needs_a_tagger(model_path: Path) -> None:
+    from finsl.cli import main
+
+    assert main(["demo", "--model", str(model_path), "--min-signing", "0.3"]) == 2
+
+
 def test_a_test_recording_needs_a_guide_for_single_signs(tmp_path: Path, model_path: Path) -> None:
     from finsl.cli import main
 

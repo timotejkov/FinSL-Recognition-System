@@ -40,6 +40,9 @@ BEGIN, INSIDE, OUTSIDE = 0, 1, 2
 N_INPUTS = 4 * features.N_POINTS + 2
 # Signs made one at a time: a sign is over after this long without signing.
 SINGLE_PAUSE_MS = 600
+# A frame belongs to a sign when the probability of a sign (begin and inside together)
+# is above this.
+MIN_SIGNING = 0.5
 
 
 @dataclass(frozen=True)
@@ -157,19 +160,23 @@ class TaggerNet(nn.Module):
 
 
 def decode(
-    probs: np.ndarray, begin: float, min_frames: int = 3, pause: int = 1
+    probs: np.ndarray,
+    begin: float,
+    min_frames: int = 3,
+    pause: int = 1,
+    min_signing: float = MIN_SIGNING,
 ) -> list[tuple[int, int]]:
     """The signs in a stream of tag probabilities (T, 3), as [first frame, end frame): a
-    sign runs while "no sign" is not the likelier half, and is split where the begin tag
-    peaks above ``begin``. It ends with the first of ``pause`` frames of no sign in a
-    row; a shorter stretch of no sign is part of the sign. Signs shorter than
-    ``min_frames`` are dropped."""
+    sign runs while the probability of a sign (begin and inside together) is above
+    ``min_signing``, and is split where the begin tag peaks above ``begin``. It ends with
+    the first of ``pause`` frames of no sign in a row; a shorter stretch of no sign is
+    part of the sign. Signs shorter than ``min_frames`` are dropped."""
     b = probs[:, BEGIN]
     out: list[tuple[int, int]] = []
     start: int | None = None
     gap: int | None = None  # where the stretch of no sign that the sign is in began
     for t in range(len(probs)):
-        signing = probs[t, OUTSIDE] < 0.5
+        signing = probs[t, OUTSIDE] < 1.0 - min_signing
         if start is None:
             start, gap = (t, None) if signing else (None, None)
         elif not signing:
@@ -244,13 +251,16 @@ class Tagger:
         begin: float | None = None,
         min_frames: int = 3,
         single: bool = False,
+        min_signing: float = MIN_SIGNING,
     ) -> list[tuple[int, int]]:
         """The signs in ``clip`` as [first frame, end frame). ``begin`` replaces the
-        tagger's own threshold; single signs are not split, so the two exclude each other."""
+        tagger's own threshold; single signs are not split, so the two exclude each other.
+        ``min_signing`` is the probability of a sign above which a frame belongs to one."""
         if single and begin is not None:
             raise ConfigError("signs made one at a time are not split: begin does not apply")
         threshold, pause = self.cutting(single)
-        return decode(self.probabilities(clip), begin or threshold, min_frames, pause)
+        probs = self.probabilities(clip)
+        return decode(probs, begin or threshold, min_frames, pause, min_signing)
 
 
 class TagStream:
@@ -303,8 +313,15 @@ class Cutter:
     signs (the peak shows only with the frame after it), and with the last of the
     ``pause`` frames of no sign that end it otherwise."""
 
-    def __init__(self, begin: float, min_frames: int = 3, pause: int = 1) -> None:
+    def __init__(
+        self,
+        begin: float,
+        min_frames: int = 3,
+        pause: int = 1,
+        min_signing: float = MIN_SIGNING,
+    ) -> None:
         self.begin, self.min_frames, self.pause = begin, min_frames, pause
+        self.min_signing = min_signing
         self._start: int | None = None
         self._gap: int | None = None
         self._recent: list[np.ndarray] = []  # probabilities of the last two frames
@@ -325,7 +342,7 @@ class Cutter:
         """Handle the frame before the newest one (the newest itself when ``last``)."""
         t = self._t - 1 if last else self._t - 2
         now = self._recent[-1] if last else self._recent[-2]
-        signing = bool(now[OUTSIDE] < 0.5)
+        signing = bool(now[OUTSIDE] < 1.0 - self.min_signing)
         cut = None
         if self._start is None:
             self._start, self._gap = (t, None) if signing else (None, None)

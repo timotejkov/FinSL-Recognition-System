@@ -207,6 +207,9 @@ def test_the_recogniser_refuses_what_it_cannot_use(files: tuple[Path, Path, Stor
             rec.listen_for(bad)  # type: ignore[arg-type]
     with pytest.raises(ConfigError, match="min_confidence"):
         Recognizer.load([model_path], tagger_path, min_confidence=1.5)
+    with pytest.raises(ConfigError, match="min_signing"):
+        Recognizer.load([model_path], tagger_path, min_signing=0)
+    assert Recognizer.load([model_path], tagger_path, min_signing=0.3)._live.min_signing == 0.3
     with pytest.raises(ConfigError, match="at least one model"):
         Recognizer.load([], tagger_path)
     with pytest.raises(ConfigError, match="hand must be"):

@@ -94,6 +94,11 @@ def test_decode_cuts_at_no_sign_and_at_begin_peaks() -> None:
     assert G.decode(probs("OIIIOIIIOOOIIIO"), 0.5, pause=1) == [(1, 4), (5, 8), (11, 14)]
     assert G.decode(probs("OBIIIBIIIOOO"), np.inf, pause=3) == [(1, 9)]
     assert G.decode(probs("OIIIO"), 0.5, pause=3) == [(1, 4)]  # the stream ends in the pause
+    # A sign the tagger is not sure of: its frames are a sign only under a lower line.
+    unsure = np.array([(0.0, 0.1, 0.9)] * 2 + [(0.05, 0.4, 0.55)] * 4 + [(0.0, 0.1, 0.9)] * 2)
+    assert G.decode(unsure, 0.5) == []
+    assert G.decode(unsure, 0.5, min_signing=0.3) == [(2, 6)]
+    assert G.decode(probs("OOBIIIOOO"), 0.5, min_signing=0.3) == [(2, 6)]
     # Fed frame by frame, the cutter says when a sign has stopped and its pause runs.
     cutter, states = G.Cutter(np.inf, pause=3), []
     for row in probs("OIIIOIIOOOO"):
@@ -209,6 +214,23 @@ def test_cut_signs_are_named_by_the_classifier(
     assert 0 < len(whole) <= len(found)
     with pytest.raises(ConfigError, match="begin does not apply"):
         tagger.segments(clip, begin=0.5, single=True)
+    # A lower line for what counts as signing: the stream and the recording still agree,
+    # and no frame that was part of a sign stops being one.
+    low = TagRecogniser(model, tagger, min_confidence=0.0, single=True, min_signing=0.2)
+    said = [r for k, p in enumerate(clip) if (r := low.feed(k * 40, p)) is not None]
+    while (r := low.end()) is not None:
+        said.append(r)
+    lower = spot_segments(tagger, model, clip, threshold=0.0, single=True, min_signing=0.2)
+    assert [r[0][0] for r in said] == [model.glosses[d.sign] for d in lower]
+
+    def frames(single_cuts: list[tuple[int, int]]) -> set[int]:
+        return {t for s0, s1 in single_cuts for t in range(s0, s1)}
+
+    assert frames(tagger.segments(clip, single=True)) <= frames(
+        tagger.segments(clip, single=True, min_signing=0.2)
+    )
+    with pytest.raises(ConfigError, match="min_signing"):
+        TagRecogniser(model, tagger, min_signing=1.0)
     # A camera at another frame rate is brought to the tagger's: about the same signs.
     fast = TagRecogniser(model, tagger, min_confidence=0.0)
     stream = [(round(k * 1000 / 30), clip[int(k * 25 / 30)]) for k in range(len(clip) * 30 // 25)]
@@ -266,7 +288,7 @@ def test_cut_signs_are_named_by_the_classifier(
         "threshold": 0.0,
         "strict": False,
     }
-    assert doc["pooled"] == session["heard"]
+    assert doc["pooled"] == session["heard"] and doc["min_signing"] == 0.5
     assert session["heard"]["last"] == {
         "signed": 1, "one_cut": int(row["cuts"] == 1), "answered": 1, "right": right, "outside": 0, "outside_answered": 0,
     }  # fmt: skip
@@ -353,12 +375,20 @@ def test_a_stream_is_tagged_and_cut_frame_by_frame_as_a_clip_is() -> None:
         n = int(r.integers(0, 60))
         probs = r.dirichlet([0.4, 1.0, 0.8], n)
         probs[r.random(n) < 0.5] = [0.05, 0.9, 0.05]
-        for begin, min_frames, pause in ((0.5, 3, 1), (0.3, 1, 1), (0.5, 3, 4), (np.inf, 3, 15)):
-            cutter = Cutter(begin, min_frames, pause)
+        for begin, min_frames, pause, line in (
+            (0.5, 3, 1, 0.5),
+            (0.3, 1, 1, 0.5),
+            (0.5, 3, 4, 0.5),
+            (np.inf, 3, 15, 0.5),
+            (np.inf, 3, 15, 0.3),
+            (0.5, 3, 1, 0.7),
+        ):
+            cutter = Cutter(begin, min_frames, pause, line)
             cuts = [cutter.step(p) for p in probs]
             given = [c for c in cuts if c is not None]
             # A sign is given with the frame after its end, or after the pause that ends
             # it, not later.
             assert all(t - 1 - c[1] in (0, pause - 1) for t, c in enumerate(cuts) if c is not None)
-            assert given + cutter.end() == decode(probs, begin, min_frames, pause), (seed, begin)
+            whole = decode(probs, begin, min_frames, pause, line)
+            assert given + cutter.end() == whole, (seed, begin, line)
             assert not cutter.signing and cutter.end() == []

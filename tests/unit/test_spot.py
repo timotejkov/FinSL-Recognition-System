@@ -564,7 +564,11 @@ def test_a_sign_cut_in_two_is_reported_once() -> None:
 
     class Cuts:
         def segments(
-            self, clip: np.ndarray, begin: float | None, single: bool = False
+            self,
+            clip: np.ndarray,
+            begin: float | None,
+            single: bool = False,
+            min_signing: float = 0.5,
         ) -> list[tuple[int, int]]:
             # 0 and 1 touch, 2 follows a gap, 3 touches 2 but is another sign.
             return [(0, 10), (10, 20), (25, 35), (35, 45), (45, 55), (55, 65), (65, 75)]
