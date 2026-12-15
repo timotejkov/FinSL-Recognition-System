@@ -617,7 +617,9 @@ def test_an_answer_is_given_among_the_allowed_signs_only() -> None:
 
 def test_the_variants_of_a_sign_answer_together() -> None:
     glosses = ["KATSOA(O_eteen)", "MIES", "KATSOA(O_taakse)", "MENNÄ", "MENNÄ-ULOS"]
-    # A sign is numbered at the place of its first variant; another gloss is another sign.
+    # A sign is numbered at the place of its first variant; another gloss is another sign,
+    # and so is a gloss that shares its name with a sign of another meaning.
+    assert sign_numbers(["PÄÄ(B)", "PÄÄ(G)", "HYVÄ(F)", "HYVÄ(B)", "OMA:"]) == [0, 1, 2, 2, 3]
     sign_of = sign_numbers(glosses)
     assert sign_of == [0, 1, 0, 2, 3]
     assert first_signs(sign_of, 2) == [0, 1, 2] and first_signs(sign_of, 4) == [0, 1, 2, 3, 4]
