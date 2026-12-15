@@ -1151,9 +1151,9 @@ def run(
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), 27):
                     break
-                if key == ord("o"):
+                if key == ord("o") and not check.passed:
                     check.override()
-                    print(f"framing check overridden: {check.problem}", flush=True)
+                    print(f"started without a passed framing check: {check.problem}", flush=True)
                 if check.passed and key in (ord(" "), ord("o")):
                     assert record is not None
                     stream_path = record.start(camera_rate(cap), check.measured) / "stream.npz"
