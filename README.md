@@ -88,7 +88,7 @@ The code is in [`src/finsl/model/features.py`](src/finsl/model/features.py).
 
 ### 3. Sign classifier
 
-The classifier takes the features of one sign, up to 48 frames, and gives a probability for every sign in its vocabulary. For each frame it reads the position of every point, how far the point moved since the previous frame, and which body parts were found. The network has three blocks, each a convolution over time followed by a transformer encoder layer, at a width of 192. The frame outputs are averaged into one vector, and a linear layer turns that into the probabilities. The design follows the leading entries of Google's 2023 isolated sign language recognition competition, which solved the same task for American Sign Language on phones.
+The classifier takes the features of one sign, up to 48 frames, and gives a probability for every sign in its vocabulary. For each frame it reads the position of every point, how far the point moved since the previous frame, and which body parts were found. The network has three blocks, each a convolution over time followed by a transformer encoder layer, at a width of 192. The frame outputs are averaged into one vector, and a linear layer turns that into the probabilities. The design follows the leading entries of Google's 2023 isolated sign language recognition competition, which solved the same task for American Sign Language on phones. See [Acknowledgements](#acknowledgements).
 
 The code is in [`src/finsl/model/net.py`](src/finsl/model/net.py).
 
@@ -98,7 +98,7 @@ A camera delivers an unbroken stream, so something has to decide where a sign st
 
 - **Rest position.** A sign starts when the hands leave their resting place and ends when they return. This needs no training, but it only works when the signer rests the hands between signs.
 - **Sliding window.** The classifier is trained with an extra "no sign" answer and is run several times a second over the last two seconds of the stream. A sign is reported where it stays the most likely answer for a few steps in a row.
-- **Frame tagger.** A second, smaller network (a recurrent network that reads the stream forward) marks every frame as "a sign begins", "inside a sign" or "no sign". The marked stretches are cut out and handed to the classifier. The tagger knows no vocabulary; it is trained on the corpus recordings, in which annotators have marked where every sign starts and ends. With a small vocabulary most of what a person signs is outside it, and a classifier that can only answer with its own signs names those too. It can therefore be given an extra "other sign" answer, trained on corpus signs outside the vocabulary. The approach is after Moryossef et al., [Real-Time Sign Language Detection using Human Pose Estimation](https://arxiv.org/abs/2008.04637) (2020), for telling signing from not signing, and [Linguistically Motivated Sign Language Segmentation](https://arxiv.org/abs/2310.13960) (2023), for the begin and inside marks.
+- **Frame tagger.** A second, smaller network (a recurrent network that reads the stream forward) marks every frame as "a sign begins", "inside a sign" or "no sign". The marked stretches are cut out and handed to the classifier. The tagger knows no vocabulary; it is trained on the corpus recordings, in which annotators have marked where every sign starts and ends. With a small vocabulary most of what a person signs is outside it, and a classifier that can only answer with its own signs names those too. It can therefore be given an extra "other sign" answer, trained on corpus signs outside the vocabulary. The approach follows Moryossef et al. (2020, 2023); see [Acknowledgements](#acknowledgements).
 
 The code is in [`src/finsl/model/segment.py`](src/finsl/model/segment.py), [`spot.py`](src/finsl/model/spot.py) and [`tagger.py`](src/finsl/model/tagger.py).
 
@@ -335,4 +335,13 @@ To cite the software, see [`CITATION.cff`](CITATION.cff).
 
 ## Acknowledgements
 
-The approach builds on ideas from [ASL-Recognition-System](https://github.com/Muhib-Mehdi/ASL-Recognition-System) (MIT). The FinSL resources are the work of the University of Jyväskylä and the Finnish Association of the Deaf.
+The project builds on the work of others:
+
+- **Starting point.** [ASL-Recognition-System](https://github.com/Muhib-Mehdi/ASL-Recognition-System) by Muhib Mehdi (MIT), whose approach this project adapts to FinSL.
+- **Landmarks.** Google's [MediaPipe Holistic Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/holistic_landmarker).
+- **Classifier design.** The leading entries of the [Google Isolated Sign Language Recognition](https://www.kaggle.com/competitions/asl-signs) competition on Kaggle (2023).
+- **Finding signs in a stream.** Moryossef et al., [Real-Time Sign Language Detection using Human Pose Estimation](https://arxiv.org/abs/2008.04637) (2020), for telling signing from not signing, and Moryossef et al., [Linguistically Motivated Sign Language Segmentation](https://arxiv.org/abs/2310.13960) (2023), for the begin and inside marks of the frame tagger.
+- **FinSL data.** The Corpus of Finnish Sign Language and Suomen Signbank are the work of the University of Jyväskylä and the Finnish Association of the Deaf. Suvi is the dictionary of the Finnish Association of the Deaf.
+- **Other data.** The PopSign ASL data of the Kaggle competition (Georgia Institute of Technology, Rochester Institute of Technology, Google) for pretraining, and ASL Citizen (Microsoft Research) in the development models of 2026-12-15.
+
+Licences of the data and the dependencies are in [`licence-inventory.yaml`](licence-inventory.yaml).
