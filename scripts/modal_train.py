@@ -10,9 +10,10 @@ for example
 
 Commands run with the data volume as working directory, so every path in them is relative
 to the volume: feature stores under ``stores/``, results under ``runs/<name>``. The code
-that runs is the checkout named by FINSL_REPO (default: the current directory), uncommitted
-changes included; its commit and diff are saved next to each result. Training settings
-must name the device ``auto`` or ``cuda``.
+that runs is the package of the checkout named by FINSL_REPO (default: the current
+directory) as it is on disk, uncommitted changes included; its commit, changed files and
+diff are saved next to each result. Training settings must name the device ``auto`` or
+``cuda``.
 
 Once:      pip install modal && modal setup
 Data up:   modal volume put finsl-data <local store dir> stores/<name>
@@ -20,7 +21,9 @@ Run:       FINSL_REPO=<checkout> modal run --detach scripts/modal_train.py --job
 Results:   modal volume get finsl-data runs/<name> <local dir>
 
 Start a sweep as one run with many jobs: several runs started in the same second are
-refused. Each training gets its own GPU and up to ten run at once. Measured with the
+refused. Leave the command running until it has listed every training; with ``--detach``
+the trainings already started finish even if the connection drops. A training still
+running after FINSL_HOURS (default 6) is stopped. Each training gets its own GPU and up to ten run at once. Measured with the
 209-sign recipe (60 epochs): about 10 minutes for a training on the default T4. Putting
 four trainings on one larger GPU (FINSL_GPU=L4 FINSL_PER_GPU=4) costs the same for each
 training and takes twice as long; four on one T4 gains nothing, and more processor cores
@@ -54,25 +57,29 @@ image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("libgl1", "libglib2.0-0")  # for OpenCV, which finsl imports
     .pip_install("torch>=2.4", "pyarrow>=14")
-    .add_local_dir(
-        REPO,
-        "/repo",
-        copy=True,
-        ignore=[".git", ".venv", "**/__pycache__", "*.egg-info", ".mypy_cache", ".ruff_cache"],
-    )
+    # Only what the package is built from: a checkout may hold data folders beside it.
+    .add_local_dir(REPO / "src", "/repo/src", copy=True, ignore=["**/__pycache__"])
+    .add_local_file(REPO / "pyproject.toml", "/repo/pyproject.toml", copy=True)
+    .add_local_file(REPO / "README.md", "/repo/README.md", copy=True)
+    .add_local_file(REPO / "LICENSE", "/repo/LICENSE", copy=True)
     .run_commands("pip install /repo")
 )
 
 
 def _code_version() -> dict[str, str]:
-    """Commit and uncommitted diff of the checkout, read where ``modal run`` is started."""
+    """Commit, changed files and diff of the checkout, read where ``modal run`` is started.
+    New files show in the list of changed files only, not in the diff."""
 
     def git(*args: str) -> str:
         return subprocess.run(
             ["git", "-C", str(REPO), *args], capture_output=True, text=True, check=False
         ).stdout
 
-    return {"commit": git("rev-parse", "HEAD").strip(), "diff": git("diff", "HEAD")}
+    return {
+        "commit": git("rev-parse", "HEAD").strip(),
+        "changed": git("status", "--short", "--", "src", "pyproject.toml"),
+        "diff": git("diff", "HEAD", "--", "src", "pyproject.toml"),
+    }
 
 
 @app.function(
@@ -91,7 +98,7 @@ def train(jobs: list[tuple[str, str]], code: dict[str, str]) -> list[dict[str, o
         notes = Path("/data/runs") / name
         notes.mkdir(parents=True, exist_ok=True)
         (notes / "cloud-command.txt").write_text(command + "\n")
-        (notes / "cloud-code.txt").write_text(f"{code['commit']}\n{code['diff']}")
+        (notes / "cloud-code.txt").write_text("\n".join(code.values()))
         log = (notes / "cloud-log.txt").open("w")
         process = subprocess.Popen(
             shlex.split(command), cwd="/data", stdout=log, stderr=subprocess.STDOUT
@@ -118,9 +125,15 @@ def read_jobs(path: Path) -> list[tuple[str, str]]:
         name, command = name.strip(), command.strip()
         if not tab or not name or Path(name).name != name:
             raise SystemExit(f"{path}:{n}: expected <name><TAB><command>, name without slashes")
-        if shlex.split(command)[:1] != ["finsl"]:
+        try:
+            program = shlex.split(command)[:1]
+        except ValueError as e:
+            raise SystemExit(f"{path}:{n}: {e}") from e
+        if program != ["finsl"]:
             raise SystemExit(f"{path}:{n}: a job is a finsl command")
         jobs.append((name, command))
+    if not jobs:
+        raise SystemExit(f"{path}: no jobs")
     names = [name for name, _ in jobs]
     if len(set(names)) != len(names):
         raise SystemExit(f"{path}: job names must be unique (they name the result folders)")
@@ -131,7 +144,7 @@ def read_jobs(path: Path) -> list[tuple[str, str]]:
 def main(jobs: str) -> None:
     todo = read_jobs(Path(jobs))
     code = _code_version()
-    changed = " + uncommitted changes" if code["diff"] else ""
+    changed = " + uncommitted changes" if code["changed"] else ""
     print(f"{len(todo)} trainings, {PER_GPU} per {GPU}, code {code['commit'][:7]}{changed}")
     packs = [todo[i : i + PER_GPU] for i in range(0, len(todo), PER_GPU)]
     failed = 0

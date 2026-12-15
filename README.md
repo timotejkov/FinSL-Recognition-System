@@ -318,7 +318,7 @@ seed0	finsl model fit --store stores/store-corpus --audit stores/audit.json --vo
 seed1	finsl model fit --store stores/store-corpus --audit stores/audit.json --vocabulary-size 30 --seed 1 --out runs/seed1
 ```
 
-The script sends the checkout it is started from, uncommitted changes included, and saves the commit and the diff with every result. A training of the 209-sign model takes about ten minutes there. The volume is storage at a third party: the feature stores hold landmarks of identifiable people, so check the terms of your data before uploading, and never upload data whose licence forbids passing it on.
+Run it from the root of the checkout: the script sends the package as it is on disk (`src/` and `pyproject.toml`), uncommitted changes included, and saves the commit and the diff with every result. A training of the 209-sign model takes about ten minutes there. The volume is storage at a third party: the feature stores hold landmarks of identifiable people, so check the terms of your data before uploading, and never upload data whose licence forbids passing it on.
 
 ### Other commands
 
