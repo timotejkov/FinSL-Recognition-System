@@ -2,6 +2,10 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: "FinSL Recognition System"
 type: software
+# Development version, no stable release yet. On a release, set version to the package
+# version and date-released to the release date.
+version: "0.1.0.dev0"
+date-released: "2026-12-15"
 license: Apache-2.0
 repository-code: "https://github.com/timotejkov/FinSL-Recognition-System"
 authors:
