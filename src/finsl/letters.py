@@ -11,7 +11,7 @@ No labelled FinSL letter data exists, so the samples are recorded. A session is 
   the hand was seen lowered before it appeared), each key (``done``: the letter
   is made; ``again``: the letter before is made again; ``cannot``: the person
   cannot make this letter), ``finished`` and ``end``;
-- ``stream.npz``: the landmarks of every frame (:func:`finsl.demo.save_stream`).
+- ``stream.npz``: the landmarks of every frame (:func:`finsl.stream.save_stream`).
 
 No picture and no video is stored, and no model runs. Unlike a test recording, these
 samples are training data, and the person is told so before anything is stored.
@@ -30,7 +30,7 @@ from typing import Any
 
 import numpy as np
 
-from .errors import BackendError, ConfigError, InputMissingError
+from .errors import BackendError, ConfigError
 from .model.segment import L_SHOULDER, R_SHOULDER, WRISTS
 from .testset import Recording
 
@@ -203,31 +203,34 @@ def run(
     through or q or Esc, and keep the session. The person agrees on the screen first."""
     import cv2
 
-    from . import demo
+    # Imported here: stream loads the letter model, which reads this module's constants.
+    from . import ui
+    from .stream import (
+        STREAM_SAVED_MS,
+        camera_rate,
+        frame_points,
+        frames,
+        framing_problem,
+        open_camera,
+        save_stream,
+    )
 
     if not hasattr(backend, "stream"):
         raise BackendError(f"the {backend.name} backend cannot process a live stream")
-    cap = cv2.VideoCapture(camera)
-    if not cap.isOpened():
-        raise InputMissingError(
-            f"camera {camera} cannot be opened (on macOS, allow the terminal to use the "
-            "camera in System Settings > Privacy & Security > Camera)"
-        )
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    cap = open_camera(camera)
     shown: list[np.ndarray] = []
 
     def rgb_frames() -> Any:
-        for t, bgr in demo._frames(cv2, cap, live=True):
+        for t, bgr in frames(cap, live=True):
             shown[:] = [bgr]
             yield t, cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
-    demo.open_window(cv2)
-    if not demo.agreed(cv2, session.signer, (CONSENT_FI, CONSENT)):
+    ui.open_window()
+    if not ui.agreed(session.signer, (CONSENT_FI, CONSENT)):
         cap.release()
         cv2.destroyAllWindows()
         return
-    folder = session.start(demo.camera_rate(cap))
+    folder = session.start(camera_rate(cap))
     stream_path = folder / "stream.npz"
     stream_t: list[int] = []
     stream_points: list[np.ndarray] = []
@@ -243,14 +246,14 @@ def run(
         for t, parts in backend.stream(rgb_frames()):
             bgr = shown[0]
             aspect = bgr.shape[1] / bgr.shape[0]
-            window = demo.window_size(cv2)
-            tall = demo.view_height(window, aspect + demo.PANEL_WIDTH)
+            window = ui.window_size()
+            tall = ui.view_height(window, aspect + ui.PANEL_WIDTH)
             bgr = cv2.resize(bgr, (round(tall * aspect), tall))
-            points = demo.frame_points(parts, aspect)
+            points = frame_points(parts, aspect)
             stream_t.append(t)
             stream_points.append(points)
-            if t - stream_saved >= demo.STREAM_SAVED_MS:
-                demo.save_stream(folder, stream_t, stream_points, aspect, stream_path)
+            if t - stream_saved >= STREAM_SAVED_MS:
+                save_stream(folder, stream_t, stream_points, aspect, stream_path)
                 stream_saved = t
             letter = programme.current
             down = down + 1 if hand_down(points, session.hand) else 0
@@ -260,11 +263,11 @@ def run(
                     session.letter(prompted + 1, letter, t, hand_down=down >= DOWN_FRAMES)
                 else:
                     letter = ""  # not shown yet
-            demo.draw_landmarks(cv2, bgr, points, aspect)
+            ui.draw_landmarks(bgr, points, aspect)
             bgr = cv2.flip(bgr, 1)  # a camera is shown like a mirror
-            lines = page_lines(letter, programme.at + 1, total, demo.framing_problem(points), tall)
-            text = demo.guide_text(tall, round(tall * demo.PANEL_WIDTH), lines)
-            cv2.imshow(demo.WINDOW, demo.fitted(np.hstack([bgr, text]), window))
+            lines = page_lines(letter, programme.at + 1, total, framing_problem(points), tall)
+            text = ui.guide_text(tall, round(tall * ui.PANEL_WIDTH), lines)
+            cv2.imshow(ui.WINDOW, ui.fitted(np.hstack([bgr, text]), window))
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
                 break
@@ -285,13 +288,13 @@ def run(
                 finished_at = None
             elif finished_at is None:
                 finished_at = t
-            elif t - finished_at >= demo.RECORD_CLOSES_MS:
+            elif t - finished_at >= ui.RECORD_CLOSES_MS:
                 break
     finally:
         cap.release()
         if session.folder is not None:
             if stream_t:
-                demo.save_stream(session.folder, stream_t, stream_points, aspect, stream_path)
+                save_stream(session.folder, stream_t, stream_points, aspect, stream_path)
             session.end(stream_t[-1] if stream_t else 0, len(stream_t))
             print(f"recorded in {session.folder}", flush=True)
         cv2.destroyAllWindows()

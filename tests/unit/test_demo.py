@@ -7,9 +7,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from finsl.demo import Recogniser, Segmenter, describe, draw_text, frame_points, save_sign
+from finsl.demo import save_sign
 from finsl.errors import ConfigError, DataFormatError
 from finsl.model import features
+from finsl.model.segment import Segmenter
+from finsl.stream import Recogniser, describe, frame_points
+from finsl.ui import draw_text
 
 from .test_model import _cv_store, _face, _signer_frames
 
@@ -153,7 +156,7 @@ def test_ignored_movements_say_why() -> None:
 
 
 def test_framing_problems_are_named() -> None:
-    from finsl.demo import framing_problem
+    from finsl.stream import framing_problem
 
     ok = _stream([0])[20][1]
     assert framing_problem(ok) is None
@@ -418,7 +421,7 @@ def test_a_live_segment_gets_the_view_of_a_stored_test_clip(tmp_path: Path) -> N
 def test_a_logged_sign_can_be_classified_again(tmp_path: Path, model_path: Path) -> None:
     import json
 
-    from finsl.demo import Segment
+    from finsl.model.segment import Segment
     from finsl.model.train import load_model
 
     rec = Recogniser(load_model(model_path), segmenter=Segmenter(aspect=1.0))
@@ -500,10 +503,8 @@ def test_guide_finds_reference_videos_and_scores_answers(tmp_path: Path, model_p
     assert guide.unknown()["unknown"]  # a sign the signer does not know is no miss
     assert guide.current is None and guide.summary() == "1 of 1 right, 1 of 1 in the top 3"
 
-    import cv2
-
     reference = np.full((72, 128, 3), 200, np.uint8)
-    panel = guide_panel(cv2, 360, reference, [("sign 1 of 2", 15), ("ÄITI", 40)])
+    panel = guide_panel(360, reference, [("sign 1 of 2", 15), ("ÄITI", 40)])
     assert panel.shape == (360, 320, 3)
     assert panel[:100].max() > 200 and (panel[-100:] == 200).all()  # text above the video
 
@@ -528,7 +529,7 @@ def test_a_test_recording_needs_a_guide_for_single_signs(tmp_path: Path, model_p
 def test_trace_rows_record_what_the_segmenter_saw() -> None:
     import json
 
-    from finsl.demo import trace_row
+    from finsl.stream import trace_row
 
     seg = Segmenter(aspect=1.0)
     rows = []
@@ -545,7 +546,7 @@ def test_the_tagger_recogniser_reports_a_sign_cut_in_two_once() -> None:
     from collections import deque
     from types import SimpleNamespace
 
-    from finsl.demo import TagRecogniser
+    from finsl.stream import TagRecogniser
 
     # What the classifier says of the cut that starts at each frame: (sign, probability).
     says = {0: (0, 0.6), 10: (0, 0.9), 20: (0, 0.8), 35: (0, 0.7), 45: (0, 0.2), 55: (0, 0.8)}
@@ -592,7 +593,7 @@ def test_the_tagger_recogniser_reports_a_sign_cut_in_two_once() -> None:
 
 
 def test_the_view_is_drawn_as_large_as_the_window_allows() -> None:
-    from finsl.demo import PANEL_WIDTH, fitted, view_height
+    from finsl.ui import PANEL_WIDTH, fitted, view_height
 
     guided = 16 / 9 + PANEL_WIDTH
     # A wide view fills the width of a full laptop screen, not 567 lines of it.
@@ -611,9 +612,8 @@ def test_the_view_is_drawn_as_large_as_the_window_allows() -> None:
 def test_the_guided_view_fills_a_screen_and_keeps_long_sign_names_whole() -> None:
     from functools import partial
 
-    import cv2
-
-    from finsl.demo import fitted, guide_lines, guide_text, guided_view, stacked, view_height
+    from finsl.demo import guide_lines, guided_view, stacked
+    from finsl.ui import fitted, guide_text, view_height
 
     window = (2380, 1547)  # a laptop screen: the reference video goes below the picture
     assert stacked(window) and not stacked((3000, 1000)) and not stacked((0, 0))
@@ -621,7 +621,7 @@ def test_the_guided_view_fills_a_screen_and_keeps_long_sign_names_whole() -> Non
     picture = np.full((tall, round(tall * 16 / 9), 3), 90, np.uint8)
     reference = np.full((360, 640, 3), 200, np.uint8)
     lines = partial(guide_lines, ("sign 2 of 50", "KATSOA(O_eteen)"), "1. LUMI: recorded", True)
-    view = guided_view(cv2, picture, reference, lines, window)
+    view = guided_view(picture, reference, lines, window)
     assert view.shape[0] == 2 * tall and abs(view.shape[1] / view.shape[0] - 2380 / 1547) < 0.01
     assert fitted(view, window).shape[0] == view.shape[0]  # nothing left black around it
     w = picture.shape[1]
@@ -635,7 +635,7 @@ def test_the_guided_view_fills_a_screen_and_keeps_long_sign_names_whole() -> Non
     done = guide_lines(("valmis, kiitos / finished, thank you", ""), "", True, 900, closing=True)
     assert [text for text, _ in done][1] == "ikkuna sulkeutuu / the window closes"
     # A window of unknown size or a very wide one: text and video in a panel at the side.
-    side = guided_view(cv2, picture, reference, lines, (0, 0))
+    side = guided_view(picture, reference, lines, (0, 0))
     assert side.shape[0] == tall and side.shape[1] > w
     # A line that is too long is set smaller, not cut off.
     narrow = guide_text(200, 150, [("NIIN-JUURI_ja_paljon_muuta", 60)])
@@ -643,8 +643,8 @@ def test_the_guided_view_fills_a_screen_and_keeps_long_sign_names_whole() -> Non
 
 
 def test_the_consent_page_shows_the_signers_code_and_every_line() -> None:
-    from finsl.demo import consent_page
     from finsl.testset import CONSENT
+    from finsl.ui import consent_page
 
     page = consent_page("S01")
     assert page.shape == (760, 1280, 3) and page.max() > 200

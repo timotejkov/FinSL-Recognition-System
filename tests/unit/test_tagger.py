@@ -178,7 +178,7 @@ def test_cut_signs_are_named_by_the_classifier(
 
     # The demo does the same on a camera stream, frame by frame.
     from finsl.cli import main
-    from finsl.demo import TagRecogniser, replay, save_stream
+    from finsl.stream import TagRecogniser, replay, save_stream
 
     clip = streams.clip(1)
     live = TagRecogniser(model, tagger, min_confidence=0.0)
