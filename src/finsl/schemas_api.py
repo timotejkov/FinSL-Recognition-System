@@ -16,7 +16,7 @@ SCHEMA_FILES = {
     "finsl.audit/1": "audit.schema.json",
     "finsl.extract/1": "extract.schema.json",
     "finsl.dictionary-entry/1": "dictionary_entry.schema.json",
-    "finsl.result/1": "result.schema.json",
+    "finsl.result/2": "result.schema.json",
 }
 
 

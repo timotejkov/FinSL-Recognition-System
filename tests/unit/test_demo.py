@@ -414,6 +414,8 @@ def test_guide_finds_reference_videos_and_scores_answers(tmp_path: Path, model_p
     with pytest.raises(InputMissingError, match="is not in"):
         programme_items(model, [("s:1", "KOIRA", "KOIRA-100_vid9.mp4")], videos)
 
+    # The sign counts, whichever of its variants the model took it for.
+    assert Guide(items[:1]).record([("TULLA(G)", 0.9)])["top1"]
     guide = Guide(items[:2])
     assert guide.current == items[0]
     assert guide.record([("TULLA(B)", 0.9), ("KOIRA", 0.05)])["top1"]

@@ -18,7 +18,8 @@ Grammatical codes (``@neg``, ``@toisto``, ``@y``, ``@poijul``, ``@sv``, ``@lv``)
 in the gloss value or on the child tier. They do not change the sign class and are removed
 from the gloss used as the class key; ``@sv`` (lexicalised fingerspelling) and ``@lv``
 (loan) remain lexical signs. Variant markers in parentheses, such as ``ISÄ(Ax)``, are kept,
-because Suomen Signbank lists variants as separate ID-glosses.
+because Suomen Signbank lists variants as separate ID-glosses; :func:`sign_name` gives the
+sign that such variants share.
 
 The released corpus may differ from the guidelines in detail. The importer records every
 raw value and the audit reports category counts, so a mismatch is visible.
@@ -57,6 +58,12 @@ def split_codes(value: str) -> tuple[str, tuple[str, ...]]:
     codes = tuple(_CODE_RE.findall(value))
     base = _CODE_RE.sub("", value).strip()
     return base, codes
+
+
+def sign_name(gloss: str) -> str:
+    """The sign an ID-gloss is a variant of: the gloss without its variant marker,
+    ``"KATSOA(O_eteen)"`` -> ``"KATSOA"``. A gloss without a marker is its own sign."""
+    return gloss.split("(", 1)[0]
 
 
 def classify(value: str, child_codes: tuple[str, ...] | list[str] = ()) -> GlossInfo:

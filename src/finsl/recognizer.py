@@ -14,7 +14,11 @@ it with the sign classifier and answers among the signs of the caller's ``vocabu
 or ``unknown`` when the best one is below ``min_confidence``, the model takes the movement
 for another sign, or no hand was visible. Everything runs on this computer.
 
-A result is a ``finsl.result/1`` document (``finsl/schemas/result.schema.json``).
+The model tells the variants of a sign apart as Suomen Signbank lists them
+(``KATSOA(O_eteen)``, ``KATSOA(O_taakse)``); the answer is the sign, with the variant the
+model thinks it saw.
+
+A result is a ``finsl.result/2`` document (``finsl/schemas/result.schema.json``).
 """
 
 from __future__ import annotations
@@ -27,15 +31,16 @@ from typing import Any
 import numpy as np
 
 from . import __version__
+from .data.glosses import sign_name
 from .errors import ConfigError, InputMissingError
 from .io_utils import sha256_file
 from .model import features
 from .model.letters import LetterModel, load_letters
-from .model.spot import answer
+from .model.spot import answer, by_sign, first_signs, sign_numbers
 from .model.tagger import Tagger, load_tagger
 from .model.train import SignModel, load_models
 
-RESULT_SCHEMA = "finsl.result/1"
+RESULT_SCHEMA = "finsl.result/2"
 # The models are trained on data under CC BY-NC-SA 4.0 and carry its terms.
 MODEL_LICENSE = "CC-BY-NC-SA-4.0"
 _WRISTS = [features.SLICES["right_hand"].start, features.SLICES["left_hand"].start]
@@ -46,8 +51,9 @@ class Recognizer:
 
     ``vocabulary`` says which of the model's signs may be answered: None for all, a number
     N for the first N (the model lists its signs by how often they occur in the corpus),
-    or a list of Signbank ids such as ``"signbank:1591"``. It can be changed at any time
-    with :meth:`listen_for`; the model is not retrained. With ``strict``, a movement the
+    or a list of Signbank ids such as ``"signbank:1591"``. A sign is listened for in all
+    the variants the model has of it, also when the list names one of them. It can be
+    changed at any time with :meth:`listen_for`; the model is not retrained. With ``strict``, a movement the
     model takes for a sign outside the vocabulary is ``unknown`` even when a sign of the
     vocabulary would pass ``min_confidence``: for a caller that listens for a few signs
     while others are made too. ``min_confidence`` and ``strict`` can be set at any time.
@@ -95,6 +101,7 @@ class Recognizer:
         self.candidates, self.model_id = candidates, model_id
         self._landmarks = landmarks or {}
         self._backend: Any = None
+        self._sign_of = sign_numbers(model.glosses)
         self.listen_for(vocabulary)
         self.reset()
 
@@ -120,22 +127,24 @@ class Recognizer:
 
     def listen_for(self, vocabulary: int | list[str] | None) -> None:
         """Change the signs that may be answered (see the class)."""
-        signs = self.model.signs
+        ids, sign_of = self.model.signs, self._sign_of
+        count = max(sign_of) + 1
         if vocabulary is None:
-            allowed = list(range(len(signs)))
+            allowed = list(range(len(ids)))
         elif isinstance(vocabulary, int):
-            if not 1 <= vocabulary <= len(signs):
-                raise ConfigError(f"the model has {len(signs)} signs, not {vocabulary}")
-            allowed = list(range(vocabulary))
+            if not 1 <= vocabulary <= count:
+                raise ConfigError(f"the model has {count} signs, not {vocabulary}")
+            allowed = first_signs(sign_of, vocabulary)
         else:
-            unknown = sorted(set(vocabulary) - set(signs))
+            unknown = sorted(set(vocabulary) - set(ids))
             if unknown or not vocabulary or len(set(vocabulary)) != len(vocabulary):
                 raise ConfigError(
                     f"not signs of this model: {', '.join(unknown[:5])}"
                     if unknown
                     else "the vocabulary must name at least one sign, each once"
                 )
-            allowed = [signs.index(s) for s in vocabulary]
+            named = {sign_of[ids.index(s)] for s in vocabulary}
+            allowed = [i for i, sign in enumerate(sign_of) if sign in named]
         self._allowed = allowed
 
     def reset(self) -> None:
@@ -224,19 +233,19 @@ class Recognizer:
         said = (
             None
             if probs is None
-            else answer(probs, self._allowed, self.min_confidence, self.strict)
+            else answer(probs, self._allowed, self.min_confidence, self.strict, self._sign_of)
         )
         ranked: list[dict[str, Any]] = []
         if probs is not None:
             among = probs[self._allowed]
             total = float(among.sum()) + max(0.0, 1.0 - float(probs.sum()))
-            for k in np.argsort(-among, kind="stable")[: self.candidates]:
-                i = self._allowed[int(k)]
+            for i, mass in by_sign(probs, self._allowed, self._sign_of)[: self.candidates]:
                 ranked.append(
                     {
+                        "sign": sign_name(model.glosses[i]),
                         "sign_id": model.signs[i],
                         "gloss": model.glosses[i],
-                        "p": round(float(among[k]) / total, 4) if total > 0 else 0.0,
+                        "p": round(min(1.0, mass / total), 4) if total > 0 else 0.0,
                     }
                 )
         during = [hand for t, hand in self._hands if first_ms <= t <= last_ms]
@@ -247,8 +256,8 @@ class Recognizer:
                 "package": __version__,
                 "license": MODEL_LICENSE,
                 "commercial_use": False,
-                "signs": len(model.signs),
-                "vocabulary": len(self._allowed),
+                "signs": max(self._sign_of) + 1,
+                "vocabulary": len({self._sign_of[i] for i in self._allowed}),
             },
             "task": "letters" if isinstance(model, LetterModel) else "isolated",
             "segment": {"start_ms": int(first_ms), "end_ms": int(last_ms)},

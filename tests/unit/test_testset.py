@@ -11,6 +11,7 @@ import pytest
 
 from finsl import testset as S
 from finsl.errors import ConfigError, DataFormatError
+from finsl.model.spot import sign_numbers
 
 
 def test_programme_order_is_the_signers_own_and_repeatable() -> None:
@@ -112,12 +113,12 @@ def test_a_cut_answers_the_prompt_that_was_on_the_screen_when_it_began() -> None
     ]
     rows = S.attempts(events)
     assert [(r["n"], r["outcome"], r["cuts"], r["top"][:1]) for r in rows] == [
-        (1, "answered", 2, [["s:1", 0.8]]),
-        (2, "answered", 1, [["s:3", 0.4]]),
+        (1, "answered", 2, [["G1", 0.8]]),
+        (2, "answered", 1, [["G3", 0.4]]),
         (3, S.NOT_CUT, 0, []),
         (4, S.UNKNOWN, 0, []),
         (5, "answered", 2, []),
-        (6, "answered", 1, [["s:6", 0.6]]),
+        (6, "answered", 1, [["G6", 0.6]]),
         (7, "open", 0, []),
     ]
     assert not any(r["retaken"] for r in rows)
@@ -150,10 +151,10 @@ def test_an_answer_taken_back_stays_in_the_rows() -> None:
     ]
     rows = S.attempts(events)
     assert [(r["n"], r["retaken"], r["outcome"], r["top"]) for r in rows] == [
-        (1, True, "answered", [["s:9", 0.9]]),
+        (1, True, "answered", [["G9", 0.9]]),
         (2, False, "open", []),
-        (1, False, "answered", [["s:1", 0.8]]),
-        (2, False, "answered", [["s:2", 0.6]]),
+        (1, False, "answered", [["G1", 0.8]]),
+        (2, False, "answered", [["G2", 0.6]]),
     ]
     got = S.summary(rows, thresholds=(0.5,))
     assert (got["prompts"], got["retakes"]) == (2, 1)
@@ -182,8 +183,8 @@ def test_a_session_is_scored_again_with_another_recogniser(tmp_path: Path) -> No
         def __init__(self) -> None:
             self.fed: list[int] = []
             # Known when they have ended, and held only until they are taken.
-            # The model knows two signs under one gloss and an "other sign" class, whose
-            # share the rows lack to 1.
+            # The model knows a sign, two variants of another and an "other sign" class,
+            # whose share the rows lack to 1.
             self.cuts: dict[int, tuple[int, int, np.ndarray | None]] = {
                 300: (100, 300, np.array([0.7, 0.2, 0.05])),
                 700: (500, 700, np.array([0.1, 0.4, 0.3])),
@@ -205,20 +206,20 @@ def test_a_session_is_scored_again_with_another_recogniser(tmp_path: Path) -> No
 
     other = Other()
     signs = ["s:1", "s:2", "s:3"]
-    events, probs = S.rescore(folder, other, signs, ["A", "B", "B"], tmp_path / "probs.npz")
+    events, probs = S.rescore(folder, other, signs, ["A", "B(x)", "B(y)"], tmp_path / "probs.npz")
     assert other.fed == t_ms.tolist()
     assert sorted(probs) == [100, 500, 750] and probs[750] is None  # by the start of the cut
     rows = S.attempts(events)
     # The prompts and the key are the signer's; the cuts are the new recogniser's. The key
     # said that nothing was cut at the recording, which no longer holds.
     assert [(r["n"], r["outcome"], r["cuts"], r["top"][:1]) for r in rows] == [
-        (1, "answered", 1, [["s:1", 0.7]]),
-        (2, "answered", 2, [["s:2", 0.4]]),
+        (1, "answered", 1, [["A", 0.7]]),
+        (2, "answered", 2, [["B", 0.7]]),
     ]
     assert S.summary(rows, (0.5,))["last"]["top1"] == 2
     assert len(S.read_events(folder)) == 5  # the recording itself is left as it was
-    # Signs are told apart by their ids, also where two share a gloss.
-    assert events[-2]["top"] == [["s:2", "B", 0.4], ["s:3", "B", 0.3], ["s:1", "A", 0.1]]
+    # The variants of a sign are one sign: its likeliest variant, with what both have.
+    assert events[-2]["top"] == [["s:2", "B(x)", 0.7], ["s:1", "A", 0.1]]
     # The whole answer to every cut is kept beside, for scoring within a part of the signs.
     with np.load(tmp_path / "probs.npz") as doc:
         assert doc["first_ms"].tolist() == [100, 500, 750] and doc["signs"].tolist() == signs
@@ -279,6 +280,52 @@ def test_a_session_is_counted_for_a_caller_that_listens_for_some_signs() -> None
     assert both["last"]["signed"] == 6 and "rounds" not in twice
 
 
+def test_the_variants_of_a_sign_count_as_one_sign() -> None:
+    # Three classes: two variants of KATSOA and VESI. The caller listens for KATSOA.
+    signs, glosses = ["s:1", "s:2", "s:3"], ["KATSOA(O_eteen)", "KATSOA(O_taakse)", "VESI"]
+    sign_of = sign_numbers(glosses)
+    assert sign_of == [0, 0, 1]
+
+    def prompt(n: int, k: int, t: int) -> dict[str, Any]:
+        return {
+            "event": "prompt",
+            "n": n,
+            "sign": signs[k],
+            "gloss": glosses[k],
+            "video": "v",
+            "t": t,
+        }
+
+    def cut(first: int, row: list[float]) -> dict[str, Any]:
+        return S.cut_event(first, first + 400, S.best_signs(np.array(row), signs, glosses))
+
+    probs: dict[int, np.ndarray | None] = {
+        1500: np.array([0.2, 0.7, 0.05]),  # asked forward, taken for back: the same sign
+        2500: np.array([0.25, 0.2, 0.3]),  # no variant leads, the sign does (0.45 of 0.7)
+        3500: np.array([0.3, 0.3, 0.2]),  # VESI is asked and KATSOA answered
+    }
+    events = [prompt(1, 0, 1000), prompt(2, 1, 2000), prompt(3, 2, 3000)]
+    events += [cut(t, row.tolist()) for t, row in probs.items() if row is not None]
+    rows = S.attempts(events)
+    assert [r["top"][0] for r in rows] == [["KATSOA", 0.9], ["KATSOA", 0.45], ["KATSOA", 0.6]]
+    assert S.summary(rows, (0.5,))["last"]["top1"] == 2
+    got = S.heard(rows, probs, signs, [0, 1], 0.5, sign_of=sign_of)["last"]
+    assert got == {
+        "signed": 2, "one_cut": 2, "answered": 2, "right": 2, "outside": 1, "outside_answered": 1,
+    }  # fmt: skip
+    # Each class a sign of its own: the first is a wrong answer and the second none.
+    alone = S.heard(rows, probs, signs, [0, 1], 0.5)["last"]
+    assert (alone["answered"], alone["right"]) == (1, 0)
+    # A session recorded with the variants listed one by one is read the same way.
+    old = [
+        prompt(1, 0, 1000),
+        S.cut_event(
+            1500, 1900, [["s:2", glosses[1], 0.5], ["s:3", "VESI", 0.3], ["s:1", glosses[0], 0.2]]
+        ),
+    ]
+    assert S.attempts(old)[0]["top"] == [["KATSOA", 0.7], ["VESI", 0.3]]
+
+
 def test_rounds_are_told_from_the_session_as_it_is_recorded(tmp_path: Path) -> None:
     # A session as the demo writes it: the programme once in the header, its signs shown
     # in three rounds of their own order, prompts counted from 1.
@@ -323,6 +370,6 @@ def test_a_last_answer_taken_back_reopens_the_programme() -> None:
     ]
     rows = S.attempts(events)
     assert [(r["retaken"], r["outcome"], r["top"]) for r in rows] == [
-        (True, "answered", [["s:9", 0.9]]),
-        (False, "answered", [["s:1", 0.8]]),
+        (True, "answered", [["G9", 0.9]]),
+        (False, "answered", [["G1", 0.8]]),
     ]

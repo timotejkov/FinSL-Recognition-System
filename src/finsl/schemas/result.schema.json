@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/timotejkov/FinSL-Recognition-System/schemas/result.schema.json",
-  "title": "finsl.result/1",
+  "title": "finsl.result/2",
   "description": "One recognised (or unknown) sign, as returned by finsl.Recognizer.",
   "type": "object",
   "required": [
@@ -16,7 +16,7 @@
   ],
   "properties": {
     "schema": {
-      "const": "finsl.result/1"
+      "const": "finsl.result/2"
     },
     "model": {
       "type": "object",
@@ -46,7 +46,7 @@
         "signs": {
           "type": "integer",
           "minimum": 1,
-          "description": "Signs the model knows."
+          "description": "Signs the model knows. The variants of a sign count as one."
         },
         "vocabulary": {
           "type": "integer",
@@ -86,26 +86,33 @@
     },
     "candidates": {
       "type": "array",
-      "description": "Best first; with status recognised the first is the answer. Empty when no hand was visible.",
+      "description": "Signs, best first; with status recognised the first is the answer. Empty when no hand was visible.",
       "items": {
         "type": "object",
         "required": [
+          "sign",
           "sign_id",
           "gloss",
           "p"
         ],
         "properties": {
+          "sign": {
+            "type": "string",
+            "description": "The sign: the gloss without a variant marker, such as KATSOA."
+          },
           "sign_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Suomen Signbank id of the variant of the sign that the model finds likeliest."
           },
           "gloss": {
-            "type": "string"
+            "type": "string",
+            "description": "ID-gloss of that variant, such as KATSOA(O_eteen)."
           },
           "p": {
             "type": "number",
             "minimum": 0,
             "maximum": 1,
-            "description": "Probability among the signs listened for and the model's other-sign class."
+            "description": "Probability of the sign, all its variants together, among the signs listened for and the model's other-sign class."
           }
         },
         "additionalProperties": false

@@ -142,6 +142,34 @@ def test_the_library_answers_as_a_recorded_test_is_scored(
                 assert r["candidates"][0]["p"] == pytest.approx(said[1], abs=1e-4)
 
 
+def test_the_variants_of_a_sign_are_answered_as_the_sign(files: tuple[Path, Path, Store]) -> None:
+    from finsl.model.tagger import load_tagger
+
+    model_path, tagger_path, _ = files
+    model = T.load_models([model_path])
+    model.glosses = ["KATSOA(O_eteen)", "TIETÄÄ", "KATSOA(O_taakse)"]
+    rec = Recognizer(model, load_tagger(tagger_path), min_confidence=0.5)
+    # The model is sure of the sign and not of its variant; the extra class has 0.1.
+    probs = np.array([0.3, 0.2, 0.4])
+    result = rec._result(0, 400, probs)
+    validate(RESULT_SCHEMA, result)
+    assert result["status"] == "recognised"
+    assert result["model"]["signs"] == result["model"]["vocabulary"] == 2
+    assert result["candidates"] == [
+        {"sign": "KATSOA", "sign_id": VOCAB[2], "gloss": "KATSOA(O_taakse)", "p": 0.7},
+        {"sign": "TIETÄÄ", "sign_id": VOCAB[1], "gloss": "TIETÄÄ", "p": 0.2},
+    ]
+    # The first sign of the model is KATSOA in both variants, and so is the sign that the
+    # id of one of them names.
+    for vocabulary in (1, [VOCAB[2]]):
+        rec.listen_for(vocabulary)
+        result = rec._result(0, 400, probs)
+        assert result["model"]["vocabulary"] == 1 and result["other_p"] == 0.3
+        assert [(c["sign"], c["p"]) for c in result["candidates"]] == [("KATSOA", 0.875)]
+    with pytest.raises(ConfigError, match="2 signs"):
+        rec.listen_for(3)
+
+
 def test_pictures_go_through_the_landmark_backend(files: tuple[Path, Path, Store]) -> None:
     from collections.abc import Iterable, Iterator
 
