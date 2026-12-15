@@ -1151,7 +1151,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         metavar="SESSION",
         help="measure this model and tagger on session folders of --record: their "
-        "landmarks are cut and named anew against the recorded prompts",
+        "landmarks are cut and named again against the recorded prompts",
     )
     demo.add_argument(
         "--vocabulary",

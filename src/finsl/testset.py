@@ -1,29 +1,28 @@
 """Recording a live test set: a signer at a camera makes the signs of a programme one at a
-time, and what is kept is enough to measure a recogniser on them later.
+time. A session stores enough to score any recogniser on it later.
 
 A session is a folder ``<signer>-NNN`` with
 
-- ``session.json``: who (a code, never a name) and with what: the hand, the programme and
-  its seed, the code version and the model and tagger files by SHA-256;
+- ``session.json``: the signer (a code, never a name), the hand, the programme and its
+  seed, the code version, and the SHA-256 of the model and tagger files;
 - ``events.jsonl``: in order, each prompt as it appeared, each cut the recogniser made with
   its best signs (sign id, gloss, probability), and each key the signer pressed;
 - ``stream.npz``: the landmarks of every frame (:func:`finsl.stream.save_stream`).
 
-No picture and no video is stored. The landmarks are personal data all the same.
+No picture and no video is stored. The landmarks are still personal data.
 
-:func:`attempts` turns the events into one row per prompt. It is the only place that says
-which cut answers which prompt, so the live programme and a later measurement agree: a cut
-belongs to the prompt that was on the screen when the cut began, and the first cut of a
-prompt is the answer. Nothing the recogniser makes of a sign decides what is stored or when
-the programme moves on, and the signer is not shown what the recogniser answered.
+:func:`attempts` turns the events into one row per prompt. It is the only place that
+decides which cut answers which prompt, so the live session and any later scoring agree.
+The rule: a cut belongs to the prompt that was on screen when the cut began, and the first
+cut of a prompt is its answer. The recogniser's answer never affects what is stored or
+when the next prompt appears, and the signer is not shown it.
 
-A prompt names one variant of a sign as Suomen Signbank lists them (``KATSOA(O_eteen)``),
-and the model tells the variants apart. What is counted is the sign
-(:func:`finsl.data.glosses.sign_name`): an answer is right when it is the prompted sign,
-whichever variant the model took it for.
+A prompt names one Signbank variant of a sign (``KATSOA(O_eteen)``), and the model tells
+variants apart. Scoring counts the sign (:func:`finsl.data.glosses.sign_name`): an answer
+is right when it is the prompted sign, in any variant.
 
-The cuts in ``events.jsonl`` are those of the recogniser that ran at the recording.
-:func:`rescore` plays the stored landmarks to another recogniser and measures that one
+The cuts in ``events.jsonl`` come from the recogniser that ran during the recording.
+:func:`rescore` replays the stored landmarks through another recogniser and scores it
 against the same prompts and keys.
 """
 
@@ -79,9 +78,12 @@ RETAKE = "retake"  # the last answer was a stray movement: that prompt again
 
 
 def programme_seed(signer: str, session: int) -> int:
-    """The seed of the programme order of a signer's ``session``-th recording: fixed by
-    the two, so the order can be made again, and different between signers and between the
-    sessions of one, so no sign is always first or always follows the same sign."""
+    """The seed for the programme order of a signer's ``session``-th recording.
+
+    It depends only on the signer and the session number, so the order can be reproduced.
+    It differs between signers and between sessions, so no sign is always first or always
+    follows the same sign.
+    """
     name = f"{signer}-{session:03d}".encode()
     return int.from_bytes(hashlib.sha256(name).digest()[:4], "big")
 
@@ -157,9 +159,18 @@ class Recording:
         )
 
     def cut(self, first_ms: int, last_ms: int, top: list[list[Any]] | None) -> bool:
-        """The recogniser cut a sign; ``top`` are its best signs as [sign id, gloss,
-        probability], None when it could not name the cut (no hands). True when the cut
-        answers the prompt on the screen: the first that began after the prompt appeared."""
+        """Write down a cut the recogniser made.
+
+        Args:
+            first_ms: When the cut began.
+            last_ms: When the cut ended.
+            top: The best signs as ``[sign id, gloss, probability]``, or None if the cut
+                could not be named (no hands).
+
+        Returns:
+            True if this cut answers the prompt on screen, which is the case for the first
+            cut that began after the prompt appeared.
+        """
         self._write(cut_event(first_ms, last_ms, top))
         answers = self.shown_ms is not None and first_ms >= self.shown_ms
         if answers:
@@ -186,10 +197,20 @@ def cut_event(first_ms: int, last_ms: int, top: list[list[Any]] | None) -> dict[
 def best_signs(
     probs: np.ndarray | None, signs: list[str], glosses: list[str], n: int = 5
 ) -> list[list[Any]] | None:
-    """The ``n`` likeliest signs of a cut, from the probability of every class of the
-    model (``signs`` and ``glosses`` are their ids and ID-glosses): each as the sign id
-    and gloss of its likeliest variant and the probability of all its variants together.
-    None for a cut that could not be named."""
+    """The ``n`` likeliest signs of a cut.
+
+    Args:
+        probs: The probability of every class of the model, or None for a cut that could
+            not be named.
+        signs: The ids of the model's classes.
+        glosses: The ID-glosses of the model's classes.
+        n: How many signs to return.
+
+    Returns:
+        ``[sign id, gloss, probability]`` per sign, likeliest first: the id and gloss of
+        the sign's likeliest variant and the probability of all its variants together.
+        None if ``probs`` is None.
+    """
     if probs is None:
         return None
     best = by_sign(probs, list(range(len(signs))), sign_numbers(glosses))[:n]
@@ -204,19 +225,34 @@ def read_events(folder: Path) -> list[dict[str, Any]]:
 
 
 def attempts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One row per appearance of a prompt, from the events of a session: the prompt, its
-    ``outcome`` (``answered``, :data:`NOT_CUT`, :data:`UNKNOWN`, or ``open`` when the session
-    ended first), the number of ``cuts`` that began while it was on the screen, and the
-    best signs of the first of them as ``top`` ([sign, probability], the sign by its name
-    without a variant marker; empty when that cut had no hands to name it by, which is an
-    answer all the same) with the ms at which that cut began as ``cut_ms`` (None without a
-    cut). Sessions recorded before variants counted as one sign (``finsl.test-session/1``)
-    list the variants among the best signs one by one: those of one sign are added up
-    here, which leaves out a variant that was not among the five stored, so their
-    :func:`summary` is approximate. :func:`rescore` and :func:`heard` work from the
-    probability of every class and are exact. ``retaken`` marks an
-    appearance whose answer the signer took back (:data:`RETAKE`): the prompt then
-    appears again, as a later row."""
+    """Turn the events of a session into one row per appearance of a prompt.
+
+    A prompt appears again after the signer takes its answer back (:data:`RETAKE`), so
+    one prompt can have several rows.
+
+    Args:
+        events: The events of a session, from :func:`read_events` or :func:`rescore`.
+
+    Returns:
+        One dict per appearance, in order:
+
+        - ``n``, ``sign``, ``gloss``, ``video``: the prompt.
+        - ``outcome``: ``"answered"``, :data:`NOT_CUT`, :data:`UNKNOWN`, or ``"open"`` if
+          the session ended first.
+        - ``retaken``: True if the signer took this answer back.
+        - ``cuts``: how many cuts began while the prompt was on screen.
+        - ``cut_ms``: when the first of those cuts began; None without a cut.
+        - ``top``: the best signs of the first cut as ``[sign, probability]``, the sign
+          named without its variant. Empty when that cut had no visible hands; it still
+          counts as an answer.
+
+    Note:
+        ``finsl.test-session/1`` sessions stored the five best classes of a cut, with
+        variants listed separately. Variants of one sign are added up here, but a variant
+        outside the stored five is lost, so :func:`summary` is approximate for those
+        sessions. :func:`rescore` and :func:`heard` use the probability of every class
+        and are exact.
+    """
     shown: list[dict[str, Any]] = []  # every appearance of a prompt, in order
     closed: list[list[float]] = []  # [from, until): the programme stood finished
     for e in events:
@@ -293,12 +329,24 @@ def _counts(rows: list[dict[str, Any]], thresholds: tuple[float, ...]) -> dict[s
 def summary(
     rows: list[dict[str, Any]], thresholds: tuple[float, ...] = (0.3, 0.5, 0.7, 0.9)
 ) -> dict[str, Any]:
-    """The counts a session gives. ``signed`` are the prompts the signer signed (all but
-    those they did not know and those the session ended before); of them, how many were
-    cut exactly once, have the sign as the first answer and among the first five, and at
-    each threshold how many answers would be shown and how many of those are right. Given
-    for the ``last`` appearance of each prompt (retaken ones left out) and for the
-    ``first`` (as if nothing could be taken back)."""
+    """Count how a session went.
+
+    Args:
+        rows: The rows from :func:`attempts`.
+        thresholds: The confidence cut-offs to count answers at.
+
+    Returns:
+        ``prompts``, ``unknown`` and ``retakes`` as numbers, and two dicts of counts.
+        ``last`` uses the last appearance of each prompt (retaken ones left out);
+        ``first`` uses the first, as if nothing could be taken back. Each holds:
+
+        - ``signed``: prompts the signer signed (all but :data:`UNKNOWN` and ``"open"``).
+        - ``one_cut``: of those, how many were cut exactly once.
+        - ``top1``, ``top5``: how many have the prompted sign as the first answer, and
+          among the first five.
+        - ``at``: per threshold, how many answers would be ``shown`` and how many of
+          those are ``right``.
+    """
     last, first = _tries(rows)
     return {
         "prompts": len(first),
@@ -361,25 +409,39 @@ def heard(
     round_size: int | None = None,
     sign_of: list[int] | None = None,
 ) -> dict[str, Any]:
-    """The counts of a session for a caller that listens for the classes ``allowed``
-    (indices into the model's ``signs``, the ids of its classes) and takes an answer at
-    ``threshold`` (:func:`finsl.model.spot.answer`, also for ``strict``). ``sign_of`` says
-    which classes are variants of one sign (:func:`finsl.model.spot.sign_numbers`); a
-    prompt is for the sign of its variant, and any variant of that sign is the right
-    answer. Without it every class is a sign of its own. ``rows`` are the
-    :func:`attempts` of a session scored again and ``probs`` the probabilities of every
-    sign for its cuts by the ms at which they began, both from :func:`rescore`.
+    """Count how a session went for a caller that listens for part of the vocabulary.
 
-    Of the prompts for an allowed sign that the signer ``signed``: for how many exactly one
-    sign was cut (``one_cut``), how many were ``answered`` and how many answers were
-    ``right``. A prompt without a cut and a first
-    cut without hands are not answered. Prompts for other signs are ``outside`` what the
-    caller listens for, and any answer to them is a wrong one (``outside_answered``). As
-    in :func:`summary`, for the ``last`` and the ``first`` appearance of each prompt.
+    Args:
+        rows: The :func:`attempts` of a rescored session.
+        probs: For each cut, by the ms at which it began, the probability of every class,
+            or None for a cut without hands. From :func:`rescore`.
+        signs: The ids of the model's classes.
+        allowed: Indices into ``signs`` of the classes the caller listens for.
+        threshold: The confidence an answer needs (:func:`finsl.model.spot.answer`).
+        strict: As in :func:`finsl.model.spot.answer`.
+        round_size: The number of signs in the programme. If given, the counts are also
+            returned per round.
+        sign_of: For each class, the number of its sign
+            (:func:`finsl.model.spot.sign_numbers`), so that any variant of the prompted
+            sign is the right answer. If None, every class is a sign of its own.
 
-    A session goes through its signs several times. With ``round_size``, the number of
-    signs of the programme, the same counts are also given for each time through, as
-    ``rounds``: prompt ``n`` belongs to round ``(n - 1) // round_size``."""
+    Returns:
+        ``last`` and ``first`` (as in :func:`summary`), each a dict of counts:
+
+        - ``signed``: prompts for an allowed sign that the signer signed.
+        - ``one_cut``: of those, how many had exactly one cut.
+        - ``answered``: how many got an answer. A prompt with no cut, or whose first cut
+          has no hands, is not answered.
+        - ``right``: how many answers were the prompted sign.
+        - ``outside``: prompts for signs the caller does not listen for.
+        - ``outside_answered``: how many of those got an answer. Each is a wrong answer.
+
+        With ``round_size``, also ``rounds``: the same counts for each time through the
+        programme. Prompt ``n`` belongs to round ``(n - 1) // round_size``.
+
+    Raises:
+        ValueError: If ``round_size`` is below 1.
+    """
     last, first = _tries(rows)
 
     numbers = list(range(len(signs))) if sign_of is None else sign_of
@@ -403,10 +465,20 @@ def heard(
 
 
 def round_size(session: dict[str, Any], rows: list[dict[str, Any]]) -> int | None:
-    """The number of prompts in one round of a session, from its ``session.json``: the
-    ``programme`` there lists every sign once, and the session went through it ``rounds``
-    times. None when the header has no programme; refused when the session holds more
-    prompts than that makes, because the rounds could then not be told apart."""
+    """The number of prompts in one round of a session.
+
+    Args:
+        session: The contents of ``session.json``. Its ``programme`` lists every sign
+            once, and the session went through it ``rounds`` times.
+        rows: The rows from :func:`attempts`.
+
+    Returns:
+        The number of signs in the programme, or None if the header has no programme.
+
+    Raises:
+        DataFormatError: If the programme lists a sign twice, or the session holds more
+            prompts than programme times rounds. The rounds could then not be told apart.
+    """
     programme = session.get("programme")
     if not programme:
         return None
@@ -418,9 +490,12 @@ def round_size(session: dict[str, Any], rows: list[dict[str, Any]]) -> int | Non
 
 
 def pooled(counts: list[dict[str, Any]]) -> dict[str, Any]:
-    """The counts of several sessions (:func:`heard`) added up, and round by round where
-    the sessions give rounds: the first rounds of all together, the second, and so on (a
-    session that ended early adds nothing to the rounds it did not reach)."""
+    """Add up the :func:`heard` counts of several sessions.
+
+    Where the sessions have rounds, the counts are also added up round by round: all
+    first rounds together, all second rounds, and so on. A session that ended early adds
+    nothing to the rounds it did not reach.
+    """
 
     def add(parts: list[dict[str, Any]]) -> dict[str, Any]:
         return {
@@ -455,20 +530,30 @@ def rescore(
     glosses: list[str],
     probs_out: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[int, np.ndarray | None]]:
-    """The events of a recorded session with its cuts made anew: the stored landmarks are
-    played to ``recogniser`` (cutting signs one at a time, as at the recording), and the
-    prompts and keys stay as the signer met them. :func:`attempts` and :func:`summary` of
-    the result measure that recogniser; unlike the live events they hold every cut, also
-    those without hands. ``signs`` and ``glosses`` are the model's.
+    """Re-segment a recorded session with another recogniser.
 
-    The events hold the five best signs of a cut (:func:`best_signs`). Returned beside
-    them is the whole answer to every cut, by the ms at which it began: the probability of
-    every one of ``signs``, the model's classes,
-    None without hands (for :func:`heard`). ``probs_out`` is a file for the same: per cut
-    its ``first_ms`` and ``last_ms`` and the probability of every one of ``signs`` (a row
-    of NaN for a cut without hands; what a row lacks to 1 is the model's "other sign"
-    class), from which an answer within a part of the vocabulary can be
-    worked out."""
+    The stored landmarks are replayed through ``recogniser``. Prompts and keys are kept
+    as recorded. Pass the returned events to :func:`attempts` and :func:`summary` to
+    score that recogniser.
+
+    Args:
+        folder: The session folder.
+        recogniser: A recogniser set to cut signs one at a time, as during the recording.
+        signs: The ids of the model's classes.
+        glosses: The ID-glosses of the model's classes.
+        probs_out: If given, an ``.npz`` file to write with ``first_ms``, ``last_ms`` and
+            ``probs`` per cut (a row of NaN for a cut without hands) and ``signs``. An
+            answer within any part of the vocabulary can be worked out from it.
+
+    Returns:
+        A pair ``(events, probs)``:
+
+        - ``events``: the session's events, with its cuts replaced by the new ones. Each
+          cut holds its five best signs (:func:`best_signs`).
+        - ``probs``: for each cut, by the ms at which it began, the probability of every
+          class in ``signs``, or None for a cut without hands. ``1 - sum(row)`` is the
+          probability of the model's "other sign" class. :func:`heard` reads this.
+    """
     events = [e for e in read_events(folder) if e["event"] != "cut"]
     if not (folder / "stream.npz").is_file():
         raise InputMissingError(f"{folder}: no stream.npz")

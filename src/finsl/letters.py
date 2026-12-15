@@ -2,15 +2,15 @@
 alphabet one at a time, and the landmarks are kept to train and test a letter recogniser.
 
 No labelled FinSL letter data exists, so the samples are recorded. A session is a folder
-``<signer>-NNN`` like a test recording (:mod:`finsl.testset`), with
+``<signer>-NNN``, like a test recording (:mod:`finsl.testset`), with
 
-- ``session.json``: ``"purpose": "letter-samples"``, who (a code, never a name), the hand
-  the letters are made with, the programme and its seed, the code version and what the
-  person agreed to;
+- ``session.json``: ``"purpose": "letter-samples"``, the person (a code, never a name),
+  the hand the letters are made with, the programme and its seed, the code version and
+  what the person agreed to;
 - ``events.jsonl``: each letter as it appeared (``prompt``, with ``hand_down``: whether
-  the hand was seen lowered before it appeared), each key (``done``: the letter
-  is made; ``again``: the letter before is made again; ``cannot``: the person
-  cannot make this letter), ``finished`` and ``end``;
+  the hand was seen lowered before it appeared), each key (``done``: the letter is made;
+  ``again``: make the previous letter again; ``cannot``: the person cannot make this
+  letter), ``finished`` and ``end``;
 - ``stream.npz``: the landmarks of every frame (:func:`finsl.stream.save_stream`).
 
 No picture and no video is stored, and no model runs. Unlike a test recording, these
@@ -18,9 +18,9 @@ samples are training data, and the person is told so before anything is stored.
 
 :func:`samples` says which stretch of the stream is a sample of which letter: from the
 moment the letter appeared until ``done``. A letter appears only once the hand is down
-(:func:`hand_down`), so the hand comes up, makes the letter (some letters have a movement)
-and is still up at the end of the stretch. A person whose hand is not seen to go down gets
-the next letter after :data:`WAIT_MS` all the same, and that prompt says so.
+(:func:`hand_down`). The hand then comes up, makes the letter (some letters have a
+movement) and is still up when the sample ends. If the hand is not seen to go down, the
+next letter appears after :data:`WAIT_MS` anyway, and its prompt records that.
 """
 
 from __future__ import annotations
@@ -75,9 +75,11 @@ WAIT_MS = 4000  # the next letter appears after this even if the hand was not se
 
 @dataclass
 class Session(Recording):
-    """Writes one session of letter samples; the folder and the stream are those of a
-    test recording, the header and the events are its own. ``hand`` is the hand the
-    person makes the letters with."""
+    """Writes one session of letter samples.
+
+    The folder and the stream are those of a test recording; the header and the events
+    are its own. ``hand`` is the hand the person makes the letters with.
+    """
 
     schema = SESSION_SCHEMA
     consent = {"fi": " ".join(CONSENT_FI), "en": " ".join(CONSENT)}  # noqa: RUF012
@@ -91,8 +93,11 @@ class Session(Recording):
         self.header = {**self.header, "purpose": PURPOSE, "hand": self.hand}
 
     def letter(self, n: int, letter: str, t_ms: int, hand_down: bool = True) -> None:
-        """Letter ``n`` of the programme appeared on the screen; ``hand_down`` is whether
-        the hand was seen lowered first, so that the sample begins without a letter."""
+        """Record that letter ``n`` of the programme appeared on the screen.
+
+        ``hand_down`` says whether the hand was seen lowered first, so that the sample
+        does not begin with the previous letter still held.
+        """
         self._write(
             {"event": "prompt", "n": n, "letter": letter, "t": t_ms, "hand_down": hand_down}
         )
@@ -100,18 +105,25 @@ class Session(Recording):
 
 @dataclass
 class Programme:
-    """Where a recording is in its letters."""
+    """The letters of a recording and how far it has got."""
 
     letters: list[str]
-    at: int = 0  # how many letters are behind
+    at: int = 0  # how many letters are done
 
     @property
     def current(self) -> str | None:
         return self.letters[self.at] if self.at < len(self.letters) else None
 
     def press(self, what: str) -> int | None:
-        """Take a key; the number (from 1) of the letter it is about, None when it says
-        nothing here (:data:`AGAIN` at the first letter, any other after the last)."""
+        """Apply a key press.
+
+        Args:
+            what: :data:`DONE`, :data:`AGAIN` or :data:`CANNOT`.
+
+        Returns:
+            The number (from 1) of the letter the key applies to, or None if the key has
+            no effect: :data:`AGAIN` at the first letter, or any key after the last.
+        """
         if what == AGAIN:
             if self.at == 0:
                 return None
@@ -124,10 +136,17 @@ class Programme:
 
 
 def hand_down(points: np.ndarray, hand: str) -> bool:
-    """Whether the ``hand`` (right or left) that makes the letters is lowered in a frame
-    of stored points: its wrist is more than :data:`DOWN_BELOW` shoulder widths under the
-    line of the shoulders, or out of the picture. False when the shoulders are not seen:
-    then nothing can be said."""
+    """Whether the hand that makes the letters is lowered in one frame.
+
+    Args:
+        points: The stored points of the frame.
+        hand: ``"right"`` or ``"left"``.
+
+    Returns:
+        True if the wrist is more than :data:`DOWN_BELOW` shoulder widths below the
+        shoulder line, or out of the picture. False if the shoulders are not visible,
+        because the hand cannot be judged then.
+    """
     left, right = points[L_SHOULDER], points[R_SHOULDER]
     if not (np.isfinite(left).all() and np.isfinite(right).all()):
         return False
@@ -139,11 +158,20 @@ def hand_down(points: np.ndarray, hand: str) -> bool:
 
 
 def samples(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The samples of a session, in the order of the programme: ``n``, ``letter`` and the
-    stretch ``start_ms`` to ``end_ms`` of the stream, from the appearance of the letter to
-    its :data:`DONE`, and ``hand_down``: whether the hand was seen lowered before the
-    letter appeared (True for a session recorded before this was looked at). A letter made again (:data:`AGAIN`) counts as it was made last, and
-    one taken back and then left (:data:`CANNOT`, or the session ended) gives none."""
+    """The samples of a session, in programme order.
+
+    A sample runs from the appearance of a letter to its :data:`DONE` key. A letter made
+    again (:data:`AGAIN`) counts as it was made last. A letter that was taken back and
+    then skipped (:data:`CANNOT`, or the session ended) gives no sample.
+
+    Args:
+        events: The events of the session.
+
+    Returns:
+        One dict per sample with ``n``, ``letter``, ``start_ms``, ``end_ms`` and
+        ``hand_down``: whether the hand was seen lowered before the letter appeared.
+        Sessions recorded before this was checked have it as True.
+    """
     shown: dict[str, Any] | None = None
     out: dict[int, dict[str, Any]] = {}
     for e in events:
@@ -168,10 +196,20 @@ def samples(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def page_lines(
     letter: str | None, n: int, total: int, problem: str | None, unit: int
 ) -> list[tuple[str, int]]:
-    """The text beside the camera picture as (text, font size) for a unit of size: the
-    letter to make, where the programme is, what is wrong with the picture, the keys.
-    Finnish first. Without a letter the programme is through and the window closes; an
-    empty letter waits for the hand to go down before the next one."""
+    """The text shown beside the camera picture, Finnish first.
+
+    Args:
+        letter: The letter to make. An empty string means the next letter is waiting for
+            the hand to go down. None means the programme is finished and the window
+            is about to close.
+        n: The number of the letter in the programme, from 1.
+        total: The number of letters in the programme.
+        problem: What is wrong with the framing, if anything.
+        unit: The size that font sizes are derived from.
+
+    Returns:
+        The lines as (text, font size).
+    """
     if letter == "":
         return [
             (f"kirjain / letter {n} / {total}", unit // 24),
@@ -199,8 +237,11 @@ def page_lines(
 def run(
     backend: Any, session: Session, programme: Programme, camera: int = 0
 ) -> None:  # pragma: no cover - needs a camera, a display and MediaPipe
-    """Show the camera with landmarks and one letter at a time until the programme is
-    through or q or Esc, and keep the session. The person agrees on the screen first."""
+    """Record a session of letter samples at the camera.
+
+    Shows the camera with landmarks and one letter at a time, until the programme is
+    finished or q or Esc is pressed. The person agrees on the screen first.
+    """
     import cv2
 
     # Imported here: stream loads the letter model, which reads this module's constants.
@@ -282,7 +323,7 @@ def run(
                 waiting_since, down = t, 0
                 if programme.current is None:
                     session.finished(t)
-            # The recording ends by itself when its programme is through; the last letter
+            # The recording ends by itself when its programme is finished; the last letter
             # can still be taken back while the last page is shown.
             if programme.current is not None:
                 finished_at = None

@@ -416,7 +416,7 @@ def run(
         log.mkdir(parents=True, exist_ok=True)
         trace = open(log / "trace.jsonl", "a", encoding="utf-8")  # noqa: SIM115
     prompted = -1  # the place in the programme of the prompt last written to the record
-    finished_at: int | None = None  # when the programme of a test recording was through
+    finished_at: int | None = None  # when the programme of a test recording finished
     open_window()
     if record is not None and not agreed(record.signer):
         cap.release()
@@ -576,7 +576,7 @@ def run(
             if key in (ord("q"), 27):
                 break
             if record is not None and guide is not None:
-                # A recording ends by itself when its programme is through: a window
+                # A recording ends by itself when its programme is finished: a window
                 # left open goes on storing landmarks of whoever is in front of it. The
                 # last answer can still be taken back while the last page is shown.
                 if guide.current is not None:
