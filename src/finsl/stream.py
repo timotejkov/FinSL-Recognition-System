@@ -33,7 +33,7 @@ from .model import features
 from .model.letters import LetterModel
 from .model.segment import L_SHOULDER, POSE, R_SHOULDER, WRISTS, Segment, Segmenter
 from .model.spot import Decoder, Detection, by_sign, sign_numbers, window_scores
-from .model.tagger import Cutter, Tagger, TagStream
+from .model.tagger import MIN_SIGNING, Cutter, Tagger, TagStream
 from .model.train import SignModel
 
 HANDS = ("auto", "right", "left")
@@ -343,6 +343,8 @@ class TagRecogniser:
     top: int = 3
     context: int = 5  # frames kept around a cut, as around corpus tokens in a store
     single: bool = False  # signs come one at a time with a pause between (Tagger.cutting)
+    # A frame belongs to a sign when the tagger's probability of a sign is above this.
+    min_signing: float = MIN_SIGNING
     last_segment: Segment | None = field(default=None, init=False, repr=False)
     _tags: TagStream = field(init=False, repr=False)
     _cutter: Cutter = field(init=False, repr=False)
@@ -372,8 +374,11 @@ class TagRecogniser:
             raise ConfigError(f"hand must be one of {HANDS}, not {self.hand!r}")
         if self.tagger.fps != self.model.fps:
             raise ConfigError("the tagger and the model were trained at different frame rates")
+        if not 0 < self.min_signing < 1:
+            raise ConfigError("min_signing must be between 0 and 1")
         begin, pause = self.tagger.cutting(self.single)
-        self._tags, self._cutter = TagStream(self.tagger), Cutter(begin, pause=pause)
+        self._tags = TagStream(self.tagger)
+        self._cutter = Cutter(begin, pause=pause, min_signing=self.min_signing)
 
     @property
     def signing(self) -> bool:

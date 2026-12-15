@@ -207,6 +207,8 @@ finsl demo --model work/model/model.pt --tagger work/tagger/tagger.pt
 
 The first command stores whole recordings with the positions of their tokens, which is what the tagger learns from. Continuous signing is under development and makes more mistakes than signing one sign at a time. When you sign one sign at a time with a pause in between, add `--single-signs`: a sign is then never split, and it ends after 0.6 s without signing.
 
+The sign finder takes a frame for part of a sign when its probability of a sign is above 0.5. It is less sure of a sign when the hands leave the picture at the bottom, which the recordings it learnt from never show. Framing comes first: keep both hands in the picture, also at rest. For signs it still misses, lower the line with `--min-signing 0.3`. On 259 dictionary videos of people outside the training data, the videos in which no sign was found fell from 19 to 2 with that value. It has a cost: on 101 minutes of footage without signing the finder cut 1,246 movements instead of 1,134, although the answers shown stayed at 29, and signs the model does not know were answered in 7.9% of videos instead of 7.5% (#164). This has not been measured on webcam recordings yet, so the default stays at 0.5.
+
 ## Using it from your own program
 
 The package gives your program a result for every sign a person makes, with a pause between signs. It finds the signs as `finsl demo --tagger T --single-signs` does, not by the rest position that the plain demo of step 7 uses. Every movement the sign finder takes for a sign gets a result, so a reach for a cup can come out as a sign, and a sign it misses gets none.
@@ -241,6 +243,7 @@ The full description is in [`result.schema.json`](src/finsl/schemas/result.schem
 | --- | --- |
 | Listen for a few signs only | `vocabulary=["signbank:1591", "signbank:1073"]`, or `rec.listen_for([...])` at any time; a sign is listened for in all its variants, so a candidate can carry the id of another variant than the one you named |
 | Ignore other signs more firmly | `strict=True`: a movement the model takes for a sign outside your list is `unknown` |
+| Find signs the sign finder is less sure of | `min_signing=0.3` (default 0.5), as `--min-signing` above; for sign models only |
 | Recognise a left-handed signer | `hand="left"` |
 | Recognise fingerspelled letters | `Recognizer.load_letters("letters.pt", tagger="tagger.pt")`: results have `task` `letters`, and a candidate's `gloss` is the letter |
 | Use landmarks you already have | `rec.feed(t_ms, points)` for each frame, then `rec.end()` |

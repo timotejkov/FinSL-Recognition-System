@@ -63,7 +63,7 @@ Recordings can be scored again with other models, without the signers:
 finsl demo --model M --tagger T --single-signs --rescore SETS/S01-001 SETS/S02-001
 ```
 
-With `--vocabulary 30 --min-confidence 0.3` it also counts the result for a caller that listens for the model's first 30 signs and takes an answer from a confidence of 0.3: how many of the signs were answered and how many answers were right. The counts are given per recording and together, and for each time through the signs.
+With `--vocabulary 30 --min-confidence 0.3` it also counts the result for a caller that listens for the model's first 30 signs and takes an answer from a confidence of 0.3: how many of the signs were answered and how many answers were right. The counts are given per recording and together, and for each time through the signs. To score with another line for the sign finder, add `--min-signing` (see the README); the output names the value under `min_signing`. Scoring uses the value of the command. The `min_signing` in a recording's `session.json` is what the signer saw while recording; a recording without that key was made at 0.5.
 
 ## Letter samples
 

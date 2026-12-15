@@ -207,6 +207,9 @@ def test_the_recogniser_refuses_what_it_cannot_use(files: tuple[Path, Path, Stor
             rec.listen_for(bad)  # type: ignore[arg-type]
     with pytest.raises(ConfigError, match="min_confidence"):
         Recognizer.load([model_path], tagger_path, min_confidence=1.5)
+    with pytest.raises(ConfigError, match="min_signing"):
+        Recognizer.load([model_path], tagger_path, min_signing=0)
+    assert Recognizer.load([model_path], tagger_path, min_signing=0.3)._live.min_signing == 0.3
     with pytest.raises(ConfigError, match="at least one model"):
         Recognizer.load([], tagger_path)
     with pytest.raises(ConfigError, match="hand must be"):
@@ -228,6 +231,8 @@ def test_a_letter_model_makes_the_recogniser_name_letters(
     sessions = [_session(tmp_path, f"L0{i}-001", i, rounds=1) for i in (1, 2)]
     L.build_letter_store(sessions, HandUp(), tmp_path / "store", tagger_sha256="0" * 64)  # type: ignore[arg-type]
     L.fit_letters(open_store(tmp_path / "store"), tmp_path / "letters", LETTER_CFG)
+    with pytest.raises(ConfigError, match="letter model learnt from cuts"):
+        Recognizer.load_letters(tmp_path / "letters" / "letters.pt", files[1], min_signing=0.3)
     rec = Recognizer.load_letters(tmp_path / "letters" / "letters.pt", files[1], min_confidence=0)
     with np.load(sessions[0] / "stream.npz") as doc:
         t_ms, points = doc["t_ms"], doc["points"]

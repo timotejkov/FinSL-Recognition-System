@@ -18,7 +18,7 @@ import numpy as np
 
 from ..data.glosses import sign_name
 from . import features
-from .tagger import Tagger
+from .tagger import MIN_SIGNING, Tagger
 from .train import SPOT_STRIDE, SignModel
 
 STRIDE = SPOT_STRIDE  # frames between steps
@@ -188,15 +188,18 @@ def spot_segments(
     prior_correction: bool = True,
     min_hand_share: float = 0.5,
     single: bool = False,
+    min_signing: float = MIN_SIGNING,
 ) -> list[Detection]:
     """The signs found in ``clip`` (stored features at the model frame rate) by cutting it
     with a tagger and naming each cut with the classifier, as it names a test clip. A cut
     whose best sign stays under ``threshold`` is not reported (with a background model,
     that includes what it takes for no sign), nor one with a detected hand in less than
     ``min_hand_share`` of its frames. The same sign in two cuts that touch is reported
-    once. ``single`` cuts as for signs made one at a time (:meth:`Tagger.cutting`)."""
+    once. ``single`` cuts as for signs made one at a time (:meth:`Tagger.cutting`), and
+    ``min_signing`` is the tagger's probability of a sign above which a frame belongs to
+    one."""
     found: list[Detection] = []
-    for s0, s1 in tagger.segments(clip, begin, single=single):
+    for s0, s1 in tagger.segments(clip, begin, single=single, min_signing=min_signing):
         if np.isfinite(clip[s0:s1][:, _WRISTS, 0]).any(axis=1).mean() < min_hand_share:
             continue
         probs = model.classify(clip, (s0, s1), mirrored, prior_correction)
