@@ -21,6 +21,7 @@ A model bundle names its training data in its model card. Attribute the sources 
 | Corpus of Finnish Sign Language (CFinSL) part 1 and part 2, narratives | University of Jyväskylä, via the Language Bank of Finland | CC BY-NC-SA 4.0 |
 | Suomen Signbank | University of Jyväskylä and the Finnish Association of the Deaf | CC BY-NC-SA 4.0 |
 | Google Isolated Sign Language Recognition data (PopSign ASL), used for pretraining | Georgia Institute of Technology, Rochester Institute of Technology, Google | CC BY 4.0 |
+| ASL Citizen, used as a second training task for the development models of 2026-12-15 | Microsoft Research | ASL Citizen dataset licence (non-commercial research) |
 
 ## What is never distributed
 
