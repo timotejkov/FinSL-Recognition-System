@@ -17,6 +17,11 @@ belongs to the prompt that was on the screen when the cut began, and the first c
 prompt is the answer. Nothing the recogniser makes of a sign decides what is stored or when
 the programme moves on, and the signer is not shown what the recogniser answered.
 
+A prompt names one variant of a sign as Suomen Signbank lists them (``KATSOA(O_eteen)``),
+and the model tells the variants apart. What is counted is the sign
+(:func:`finsl.data.glosses.sign_name`): an answer is right when it is the prompted sign,
+whichever variant the model took it for.
+
 The cuts in ``events.jsonl`` are those of the recogniser that ran at the recording.
 :func:`rescore` plays the stored landmarks to another recogniser and measures that one
 against the same prompts and keys.
@@ -35,11 +40,14 @@ from typing import Any, Protocol
 import numpy as np
 
 from . import __version__
+from .data.glosses import sign_name
 from .errors import ConfigError, DataFormatError, InputMissingError
 from .io_utils import sha256_file, utc_now, write_json
-from .model.spot import answer
+from .model.spot import answer, by_sign, sign_numbers
 
-SESSION_SCHEMA = "finsl.test-session/1"
+# In a /1 session the best signs stored with a cut are classes of the model, the variants
+# of a sign one by one; from /2 they are signs (:func:`best_signs`).
+SESSION_SCHEMA = "finsl.test-session/2"
 # What the signer agrees to, as the privacy notice has it, in Finnish and in English. Shown
 # before anything is stored and kept word for word in session.json.
 CONSENT_FI = [
@@ -178,12 +186,14 @@ def cut_event(first_ms: int, last_ms: int, top: list[list[Any]] | None) -> dict[
 def best_signs(
     probs: np.ndarray | None, signs: list[str], glosses: list[str], n: int = 5
 ) -> list[list[Any]] | None:
-    """The ``n`` likeliest signs of a cut as [sign id, gloss, probability], from the
-    probability of every sign of the model; None for a cut that could not be named."""
+    """The ``n`` likeliest signs of a cut, from the probability of every class of the
+    model (``signs`` and ``glosses`` are their ids and ID-glosses): each as the sign id
+    and gloss of its likeliest variant and the probability of all its variants together.
+    None for a cut that could not be named."""
     if probs is None:
         return None
-    order = np.argsort(-probs, kind="stable")[:n]
-    return [[signs[i], glosses[i], round(float(probs[i]), 4)] for i in order]
+    best = by_sign(probs, list(range(len(signs))), sign_numbers(glosses))[:n]
+    return [[signs[i], glosses[i], round(p, 4)] for i, p in best]
 
 
 def read_events(folder: Path) -> list[dict[str, Any]]:
@@ -197,9 +207,14 @@ def attempts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """One row per appearance of a prompt, from the events of a session: the prompt, its
     ``outcome`` (``answered``, :data:`NOT_CUT`, :data:`UNKNOWN`, or ``open`` when the session
     ended first), the number of ``cuts`` that began while it was on the screen, and the
-    best signs of the first of them as ``top`` ([sign id, probability]; empty when that
-    cut had no hands to name it by, which is an answer all the same) with the ms at which
-    that cut began as ``cut_ms`` (None without a cut). ``retaken`` marks an
+    best signs of the first of them as ``top`` ([sign, probability], the sign by its name
+    without a variant marker; empty when that cut had no hands to name it by, which is an
+    answer all the same) with the ms at which that cut began as ``cut_ms`` (None without a
+    cut). Sessions recorded before variants counted as one sign (``finsl.test-session/1``)
+    list the variants among the best signs one by one: those of one sign are added up
+    here, which leaves out a variant that was not among the five stored, so their
+    :func:`summary` is approximate. :func:`rescore` and :func:`heard` work from the
+    probability of every class and are exact. ``retaken`` marks an
     appearance whose answer the signer took back (:data:`RETAKE`): the prompt then
     appears again, as a later row."""
     shown: list[dict[str, Any]] = []  # every appearance of a prompt, in order
@@ -241,20 +256,29 @@ def attempts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "retaken": RETAKE in p["keys"],
                 "cuts": len(p["cuts"]),
                 "cut_ms": p["cuts"][0]["first"] if p["cuts"] else None,
-                "top": [[sign, prob] for sign, _, prob in first or []],
+                "top": _signs(first or []),
             }
         )
     return rows
 
 
+def _signs(top: list[list[Any]]) -> list[list[Any]]:
+    """The best signs of a cut as [sign, probability] from its stored [sign id, gloss,
+    probability] rows, likeliest first, rows of one sign added up."""
+    total: dict[str, float] = {}
+    for _, gloss, prob in top:
+        total[sign_name(gloss)] = total.get(sign_name(gloss), 0.0) + prob
+    return [[sign, round(p, 4)] for sign, p in sorted(total.items(), key=lambda kv: -kv[1])]
+
+
 def _counts(rows: list[dict[str, Any]], thresholds: tuple[float, ...]) -> dict[str, Any]:
     signed = [r for r in rows if r["outcome"] in ("answered", NOT_CUT)]
-    first = [(r["sign"], r["top"][0] if r["top"] else (None, 0.0)) for r in signed]
+    first = [(sign_name(r["gloss"]), r["top"][0] if r["top"] else (None, 0.0)) for r in signed]
     return {
         "signed": len(signed),
         "one_cut": sum(r["cuts"] == 1 for r in signed),
         "top1": sum(sign == best[0] for sign, best in first),
-        "top5": sum(r["sign"] in [s for s, _ in r["top"][:5]] for r in signed),
+        "top5": sum(sign_name(r["gloss"]) in [s for s, _ in r["top"][:5]] for r in signed),
         # An answer is shown when its probability reaches the threshold.
         "at": {
             f"{th:g}": {
@@ -303,8 +327,10 @@ def _heard(
     allowed: list[int],
     threshold: float,
     strict: bool,
+    sign_of: list[int],
 ) -> dict[str, int]:
-    listened = {signs[i] for i in allowed}
+    number = dict(zip(signs, sign_of, strict=True))  # of the sign, by the id of a variant
+    listened = {sign_of[i] for i in allowed}
     out = {
         "signed": 0, "one_cut": 0, "answered": 0, "right": 0,
         "outside": 0, "outside_answered": 0,
@@ -313,12 +339,12 @@ def _heard(
         if r["outcome"] not in ("answered", NOT_CUT):
             continue  # not known to the signer, or the session ended first
         row = probs.get(r["cut_ms"]) if r["cut_ms"] is not None else None
-        said = None if row is None else answer(row, allowed, threshold, strict)
-        if r["sign"] in listened:
+        said = None if row is None else answer(row, allowed, threshold, strict, sign_of)
+        if number.get(r["sign"]) in listened:
             out["signed"] += 1
             out["one_cut"] += r["cuts"] == 1
             out["answered"] += said is not None
-            out["right"] += said is not None and signs[said[0]] == r["sign"]
+            out["right"] += said is not None and sign_of[said[0]] == number[r["sign"]]
         else:
             out["outside"] += 1
             out["outside_answered"] += said is not None
@@ -333,10 +359,14 @@ def heard(
     threshold: float,
     strict: bool = False,
     round_size: int | None = None,
+    sign_of: list[int] | None = None,
 ) -> dict[str, Any]:
-    """The counts of a session for a caller that listens for the signs ``allowed`` (indices
-    into the model's ``signs``) and takes an answer at ``threshold``
-    (:func:`finsl.model.spot.answer`, also for ``strict``). ``rows`` are the
+    """The counts of a session for a caller that listens for the classes ``allowed``
+    (indices into the model's ``signs``, the ids of its classes) and takes an answer at
+    ``threshold`` (:func:`finsl.model.spot.answer`, also for ``strict``). ``sign_of`` says
+    which classes are variants of one sign (:func:`finsl.model.spot.sign_numbers`); a
+    prompt is for the sign of its variant, and any variant of that sign is the right
+    answer. Without it every class is a sign of its own. ``rows`` are the
     :func:`attempts` of a session scored again and ``probs`` the probabilities of every
     sign for its cuts by the ms at which they began, both from :func:`rescore`.
 
@@ -352,8 +382,10 @@ def heard(
     ``rounds``: prompt ``n`` belongs to round ``(n - 1) // round_size``."""
     last, first = _tries(rows)
 
+    numbers = list(range(len(signs))) if sign_of is None else sign_of
+
     def count(part: list[dict[str, Any]]) -> dict[str, int]:
-        return _heard(part, probs, signs, allowed, threshold, strict)
+        return _heard(part, probs, signs, allowed, threshold, strict, numbers)
 
     out: dict[str, Any] = {"last": count(last), "first": count(first)}
     if round_size is not None:
@@ -429,8 +461,9 @@ def rescore(
     the result measure that recogniser; unlike the live events they hold every cut, also
     those without hands. ``signs`` and ``glosses`` are the model's.
 
-    The events hold the five best signs of a cut. Returned beside them is the whole answer
-    to every cut, by the ms at which it began: the probability of every one of ``signs``,
+    The events hold the five best signs of a cut (:func:`best_signs`). Returned beside
+    them is the whole answer to every cut, by the ms at which it began: the probability of
+    every one of ``signs``, the model's classes,
     None without hands (for :func:`heard`). ``probs_out`` is a file for the same: per cut
     its ``first_ms`` and ``last_ms`` and the probability of every one of ``signs`` (a row
     of NaN for a cut without hands; what a row lacks to 1 is the model's "other sign"

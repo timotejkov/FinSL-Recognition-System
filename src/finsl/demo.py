@@ -37,11 +37,12 @@ from typing import Any
 
 import numpy as np
 
+from .data.glosses import sign_name
 from .errors import BackendError, ConfigError, DataFormatError, InputMissingError
 from .model import features
 from .model.letters import LetterModel
 from .model.segment import L_SHOULDER, POSE, R_SHOULDER, WRISTS, Segment, Segmenter
-from .model.spot import Decoder, Detection, window_scores
+from .model.spot import Decoder, Detection, by_sign, sign_numbers, window_scores
 from .model.tagger import Cutter, Tagger, TagStream
 from .model.train import SignModel
 from .testset import (
@@ -168,6 +169,15 @@ class FramingCheck:
         ]
 
 
+def best_variants(
+    model: SignModel | LetterModel, probs: np.ndarray, n: int
+) -> list[tuple[int, float]]:
+    """The ``n`` likeliest signs for a cut, from the probability of every class of the
+    model: for each the class of its likeliest variant and the probability of all its
+    variants together (:func:`finsl.model.spot.by_sign`)."""
+    return by_sign(probs, list(range(len(model.glosses))), sign_numbers(model.glosses))[:n]
+
+
 @dataclass
 class Recogniser:
     """Segments the stream and classifies each sign."""
@@ -238,8 +248,7 @@ class Recogniser:
         probs = self.model.classify(clip, (s0, s1), mirrored, self.prior_correction)
         if probs is None:
             return []
-        best = np.argsort(-probs)[: self.top]
-        return [(self.model.glosses[i], float(probs[i])) for i in best]
+        return [(self.model.glosses[i], p) for i, p in best_variants(self.model, probs, self.top)]
 
     def confident(self, result: list[tuple[str, float]]) -> bool:
         """Whether a result is sure enough to show."""
@@ -365,13 +374,14 @@ class Guide:
         if self.current is None:
             raise ValueError("the programme is finished")
         expected = self.current[0]
-        glosses = [g for g, _ in result]
+        # The sign counts, whichever of its variants the model took it for.
+        signs = [sign_name(g) for g, _ in result]
         attempt = {
             "n": len(self.attempts) + 1,
             "expected": expected,
             "result": result,
-            "top1": glosses[:1] == [expected],
-            "top3": expected in glosses[:3],
+            "top1": signs[:1] == [sign_name(expected)],
+            "top3": sign_name(expected) in signs[:3],
         }
         self.attempts.append(attempt)
         return attempt
@@ -788,7 +798,12 @@ class TagRecogniser:
     is reported about a third of a second after it ends. A sign the tagger cuts in two is
     reported once, at its first part and with that part's probability (a recording gets
     the best part's). With a letter model in place of the sign model, the cuts are named
-    as letters."""
+    as letters.
+
+    The model has a class for every variant of a sign; a result gives signs, each by the
+    gloss of its likeliest variant with the probability of all its variants together
+    (:func:`best_variants`). ``min_confidence`` is compared with that probability, and a
+    sign cut in two is one sign also when its parts lead with different variants."""
 
     model: SignModel | LetterModel
     tagger: Tagger
@@ -812,7 +827,7 @@ class TagRecogniser:
     _row: dict[str, Any] | None = field(default=None, init=False, repr=False)
     _left: list[list[tuple[str, float]]] | None = field(default=None, init=False, repr=False)
     # The sign last reported with confidence and the frame at which its cut ended.
-    _said: tuple[int, int] | None = field(default=None, init=False, repr=False)
+    _said: tuple[str, int] | None = field(default=None, init=False, repr=False)
     last_cut: tuple[int, int] | None = field(default=None, init=False, repr=False)
     # Every cut of the tagger since take_cuts: first and last ms, and the probability of
     # every sign for it.
@@ -893,10 +908,10 @@ class TagRecogniser:
 
     def _named(
         self, cut: tuple[int, int]
-    ) -> tuple[Segment, list[tuple[str, float]], int, np.ndarray] | None:
+    ) -> tuple[Segment, list[tuple[str, float]], np.ndarray] | None:
         """The frames [first, end) of the stream with a little context, the best signs for
-        them, the index of the best and the probability of every sign; None for a cut
-        without hands."""
+        them (each by the gloss of its likeliest variant) and the probability of every
+        class of the model; None for a cut without hands."""
         lo = max(self._first, cut[0] - self.context)
         hi = min(self._first + len(self._clip), cut[1] + self.context)
         clip = np.stack([self._clip[i - self._first] for i in range(lo, hi)])
@@ -915,24 +930,24 @@ class TagRecogniser:
         probs = self.model.classify(clip, (s0, s1), mirrored, self.prior_correction)
         if probs is None:
             return None
-        order = np.argsort(-probs)[: self.top]
-        result = [(self.model.glosses[i], float(probs[i])) for i in order]
-        return segment, result, int(order[0]), probs
+        best = best_variants(self.model, probs, self.top)
+        return segment, [(self.model.glosses[i], p) for i, p in best], probs
 
     def _classify(self, cut: tuple[int, int]) -> list[tuple[str, float]] | None:
         """Name a cut of the tagger; None for a cut without hands or a repeat."""
         named = self._named(cut)
         ms = 1000.0 / self.model.fps
         times = int(self._t0 + cut[0] * ms), int(self._t0 + (cut[1] - 1) * ms)
-        self._cuts.append((*times, None if named is None else named[3]))
+        self._cuts.append((*times, None if named is None else named[2]))
         if named is None:
             return None
-        segment, result, best, _ = named
+        segment, result, _ = named
         if self.confident(result):
             # The tagger often cuts one sign in two: the sign just reported, again in the
             # cut that follows without a gap, is not a second sign (spot.repeats).
-            again = self._said is not None and self._said == (best, cut[0])
-            self._said = (best, cut[1])
+            sign = sign_name(result[0][0])
+            again = self._said is not None and self._said == (sign, cut[0])
+            self._said = (sign, cut[1])
             if again:
                 if self._row is not None:  # only the trace tells that a cut was left out
                     self._row["repeat"] = result[0][0]

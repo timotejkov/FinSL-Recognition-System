@@ -256,11 +256,16 @@ def test_cut_signs_are_named_by_the_classifier(
     (row,) = session["attempts"]
     assert session["hand"] == "right" and row["cuts"] == len(whole)
     assert row["outcome"] == "answered"
-    assert row["top"][0][0] == model.signs[model.glosses.index(said[0][0][0])]
+    assert row["top"][0][0] == said[0][0][0]  # the sign by its name
     assert len(row["top"]) == min(5, len(model.signs))
     # A caller that listens for every sign at any confidence hears the first guess.
-    right = int(row["top"][0][0] == model.signs[0])
-    assert doc["listening"] == {"vocabulary": len(model.signs), "threshold": 0.0, "strict": False}
+    right = int(row["top"][0][0] == model.glosses[0])
+    assert doc["listening"] == {
+        "vocabulary": len(model.signs),
+        "variants": model.glosses,
+        "threshold": 0.0,
+        "strict": False,
+    }
     assert doc["pooled"] == session["heard"]
     assert session["heard"]["last"] == {
         "signed": 1, "one_cut": int(row["cuts"] == 1), "answered": 1, "right": right, "outside": 0, "outside_answered": 0,
