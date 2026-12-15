@@ -8,7 +8,7 @@ The repository holds the recognition core: the tools that prepare the data, the 
 
 ## Status
 
-Under development. The code is public, and the models the project is currently testing are published as a [development pre-release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-14). They do not meet the accuracy target yet and will be replaced; see [Trying it without training](#trying-it-without-training). To train your own, use the sources listed under [Data](#data).
+Under development. The code is public, and the models the project is currently testing are published as a [development pre-release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-15). They do not meet the accuracy target yet and will be replaced; see [Trying it without training](#trying-it-without-training). To train your own, use the sources listed under [Data](#data).
 
 | Part | State |
 | --- | --- |
@@ -107,7 +107,7 @@ Signs cut out of fluent signing in the corpus by the annotators' marks, on signe
 | First answer right | 0.78 | 0.52 |
 | Right answer among the five best | 0.95 | 0.78 |
 
-The corpus figures are recorded in [#14](https://github.com/timotejkov/FinSL-Recognition-System/issues/14) and the dictionary figures in [#61](https://github.com/timotejkov/FinSL-Recognition-System/issues/61). Finding the signs in continuous signing has no accepted figure yet ([#85](https://github.com/timotejkov/FinSL-Recognition-System/issues/85)), and accuracy with live users has not been measured.
+The corpus figures are recorded in [#14](https://github.com/timotejkov/FinSL-Recognition-System/issues/14) and the dictionary figures in [#61](https://github.com/timotejkov/FinSL-Recognition-System/issues/61). Finding the signs in continuous signing has no accepted figure yet ([#85](https://github.com/timotejkov/FinSL-Recognition-System/issues/85)), and accuracy with live users has so far been measured with one signer ([#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119)); the table above is for the models of 2026-12-14.
 
 ## Getting started
 
@@ -115,10 +115,10 @@ These steps take you from nothing to a model running on your camera. Steps 3 to 
 
 ### Trying it without training
 
-The development models recognise 209 signs made one at a time. They are not a release. A first reading, from one fluent signer outside the training data who made each of 50 signs once: listening for all 209 signs with the confidence cut-off of 0.3, as the command below does, 34 of the 50 signs got an answer and 29 of those were correct, when every variant of a sign was still counted as a sign of its own. Listening only for the model's first 30 signs (`vocabulary=30` in `finsl.Recognizer`) and counting the variants of a sign as one, 33 of the 50 prompts were for those signs, because some signs were shown in more than one variant: 20 of the 33 got an answer and all 20 were correct, while 4 of the 17 other prompts were wrongly given an answer. This recording was first scored with every variant as a sign of its own (19 of 30 answered, all 19 correct, 3 of 20 other signs wrongly answered); the count given here applies the rule adopted afterwards. Expect wrong answers.
+The development models recognise 192 signs made one at a time (209 classes, because several forms of one word count as one sign). They are not a release. A reading from one fluent signer outside the training data, who went through the signs three times: listening only for the model's first 30 signs with the firmer refusal of other signs and the confidence cut-off of 0.3 (`vocabulary=30, strict=True, min_confidence=0.3` in `finsl.Recognizer`), 74 of the 99 prompts for those signs got an answer and 71 of the 74 answers were correct, while 1 of the 51 prompts for other signs was wrongly given an answer. The target is an answer for 90% of the signs, so expect signs without an answer, and some wrong answers. One signer is not a reliable figure; the recordings, the scoring rule and the figures of the earlier models are recorded in [#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119).
 
 1. Do step 1 below: it installs the package and fetches the landmark model.
-2. Download the four `.pt` files from the [development pre-release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-14) into one folder. Its model card says what they were trained on and how they were measured. They are under CC BY-NC-SA 4.0: non-commercial use only.
+2. Download the four `.pt` files from the [development pre-release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-15) into one folder. Its model card says what they were trained on and how they were measured. They are under CC BY-NC-SA 4.0, and because clips of the ASL Citizen dataset were used in training, they are for non-commercial research only. The [models of 2026-12-14](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-14), trained without ASL Citizen, stay available and are used the same way.
 3. Start the demo from that folder:
 
    ```bash
