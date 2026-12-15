@@ -299,6 +299,27 @@ finsl demo --model work/model/model.pt --tagger work/tagger/tagger.pt
 
 The first command stores whole recordings with the positions of their tokens, which is what the tagger learns from. This path is under development and makes more mistakes than signing one sign at a time. When you do sign one sign at a time with a pause in between, add `--single-signs`: a sign is then never split and ends after 0.6 s without signing.
 
+### Training many models at once on rented GPUs
+
+A comparison of training variants needs many trainings (five folds, several seeds), and one computer runs two or three at a time. [`scripts/modal_train.py`](scripts/modal_train.py) runs them side by side on GPUs rented by the second from [Modal](https://modal.com), each training on its own GPU and up to ten at once.
+
+```bash
+pip install modal && modal setup                          # once; opens the browser to sign in
+modal volume put finsl-data work/store-corpus stores/store-corpus
+modal volume put finsl-data data/reports/audit.json stores/audit.json
+modal run --detach scripts/modal_train.py --jobs jobs.tsv
+modal volume get finsl-data runs/seed0 work/seed0
+```
+
+`jobs.tsv` has one training per line, a name and the command separated by a tab. Paths in the command are those on the Modal volume, and the name is the result folder:
+
+```
+seed0	finsl model fit --store stores/store-corpus --audit stores/audit.json --vocabulary-size 30 --seed 0 --out runs/seed0
+seed1	finsl model fit --store stores/store-corpus --audit stores/audit.json --vocabulary-size 30 --seed 1 --out runs/seed1
+```
+
+Run it from the root of the checkout: the script sends the package as it is on disk (`src/` and `pyproject.toml`), uncommitted changes included, and saves the commit and the diff with every result. A training of the 209-sign model takes about ten minutes there. The volume is storage at a third party: the feature stores hold landmarks of identifiable people, so check the terms of your data before uploading, and never upload data whose licence forbids passing it on.
+
 ### Other commands
 
 Every command explains its options with `--help`, for example `finsl model fit --help`.
@@ -340,6 +361,7 @@ src/finsl/letters.py   recording of letter samples at the camera
 src/finsl/benchmark.py speed benchmark of landmark extraction
 src/finsl/schemas/     formal descriptions (JSON Schema) of the files the tool reads and writes
 configs/               training settings
+scripts/               the transfer experiment and training on rented GPUs
 tests/unit/            tests, on synthetic data
 ```
 
