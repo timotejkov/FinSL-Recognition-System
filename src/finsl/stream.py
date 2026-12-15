@@ -103,10 +103,15 @@ def frame_points(parts: dict[str, np.ndarray], aspect: float) -> np.ndarray:
 
 
 def framing_problem(points: np.ndarray) -> str | None:
-    """What is wrong with where the signer is in the picture, as an instruction to them;
-    None when the head, the shoulders and the space in front of the chest are all in it.
-    Only a warning: nothing waits for it to be put right. However signs are found, hands
-    that sign below the edge of the picture cannot be read."""
+    """Say what is wrong with where the signer is in the picture.
+
+    Only a warning: nothing waits for it to be fixed. Hands that sign below the edge of
+    the picture cannot be read, however signs are found.
+
+    Returns:
+        An instruction to the signer, or None when the head, the shoulders and the space
+        in front of the chest are all in the picture.
+    """
     ls, rs = points[L_SHOULDER], points[R_SHOULDER]
     if not (np.isfinite(ls).all() and np.isfinite(rs).all()):
         return "nobody in the picture: your shoulders must be visible"
@@ -122,9 +127,18 @@ def framing_problem(points: np.ndarray) -> str | None:
 def best_variants(
     model: SignModel | LetterModel, probs: np.ndarray, n: int
 ) -> list[tuple[int, float]]:
-    """The ``n`` likeliest signs for a cut, from the probability of every class of the
-    model: for each the class of its likeliest variant and the probability of all its
-    variants together (:func:`finsl.model.spot.by_sign`)."""
+    """The ``n`` likeliest signs for a cut.
+
+    Args:
+        model: The model that named the cut.
+        probs: The probability of every class of the model.
+        n: How many signs to return.
+
+    Returns:
+        ``(class index, probability)`` per sign: the class of the sign's likeliest
+        variant and the probability of all its variants together
+        (:func:`finsl.model.spot.by_sign`).
+    """
     return by_sign(probs, list(range(len(model.glosses))), sign_numbers(model.glosses))[:n]
 
 
@@ -304,18 +318,21 @@ class Spotter:
 
 @dataclass
 class TagRecogniser:
-    """Cuts the stream with a tagger (a model that marks for every frame whether a sign
-    begins, goes on or there is none; :mod:`finsl.model.tagger`) and names each cut with
-    the classifier, as :func:`finsl.model.spot.spot_segments` does for a recording. A sign
-    is reported about a third of a second after it ends. A sign the tagger cuts in two is
-    reported once, at its first part and with that part's probability (a recording gets
-    the best part's). With a letter model in place of the sign model, the cuts are named
-    as letters.
+    """Cuts the stream with a tagger and names each cut with the classifier.
 
-    The model has a class for every variant of a sign; a result gives signs, each by the
+    The tagger (:mod:`finsl.model.tagger`) marks for every frame whether a sign begins,
+    continues, or there is none. Each marked stretch is a cut, and the classifier names
+    it, as :func:`finsl.model.spot.spot_segments` does for a recording. With a letter
+    model in place of the sign model, the cuts are named as letters.
+
+    A sign is reported about a third of a second after it ends. When the tagger cuts one
+    sign in two, the sign is reported once, at its first part and with that part's
+    probability, even if the two parts lead with different variants.
+
+    The model has a class for every variant of a sign. A result lists signs, each by the
     gloss of its likeliest variant with the probability of all its variants together
-    (:func:`best_variants`). ``min_confidence`` is compared with that probability, and a
-    sign cut in two is one sign also when its parts lead with different variants."""
+    (:func:`best_variants`). ``min_confidence`` is compared with that probability.
+    """
 
     model: SignModel | LetterModel
     tagger: Tagger
@@ -473,10 +490,15 @@ class TagRecogniser:
         return bool(result) and result[0][1] >= self.min_confidence
 
     def take_cuts(self) -> list[tuple[int, int, np.ndarray | None]]:
-        """The cuts of the tagger since the last call (the newest 64 at most), each as its
-        first and last ms and the probability of every sign of the model (they sum to less
-        than 1 by the share of an "other sign" class), None for a cut without hands. Unlike what
-        ``feed`` returns, this leaves no cut out: a test recording counts them all."""
+        """Return every cut the tagger made since the last call (the newest 64 at most).
+
+        Unlike :meth:`feed`, this leaves no cut out. A test recording counts them all.
+
+        Returns:
+            ``(first_ms, last_ms, probs)`` per cut. ``probs`` is the probability of every
+            class of the model, or None for a cut without hands. With an "other sign"
+            class, ``1 - sum(probs)`` is its probability.
+        """
         cuts = list(self._cuts)
         self._cuts.clear()
         return cuts

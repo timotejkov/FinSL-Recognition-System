@@ -1,5 +1,4 @@
-"""The library interface: signs made one at a time in front of a camera, in a video or in
-landmarks the caller already has, each returned as a result document.
+"""The library interface: :class:`Recognizer` recognises signs made one at a time.
 
     from finsl import Recognizer
 
@@ -8,17 +7,20 @@ landmarks the caller already has, each returned as a result document.
     for result in rec.stream(camera=0):          # or rec.recognize_video("clip.mp4")
         print(result["status"], result["candidates"][:1])
 
-The recogniser finds where a sign starts and ends itself (:mod:`finsl.model.tagger`), names
-it with the sign classifier and answers among the signs of the caller's ``vocabulary``
-(:func:`finsl.model.spot.answer`): ``status`` is ``recognised`` with the best candidates,
-or ``unknown`` when the best one is below ``min_confidence``, the model takes the movement
-for another sign, or no hand was visible. Everything runs on this computer.
+Input is a camera, a video file, or landmarks the caller already has. A tagger model
+(:mod:`finsl.model.tagger`) finds where each sign starts and ends, and the sign classifier
+names it among the signs of the caller's vocabulary (:func:`finsl.model.spot.answer`).
+Everything runs on this computer.
 
-The model tells the variants of a sign apart as Suomen Signbank lists them
-(``KATSOA(O_eteen)``, ``KATSOA(O_taakse)``); the answer is the sign, with the variant the
-model thinks it saw.
+Each sign is returned as a ``finsl.result/2`` dictionary
+(``finsl/schemas/result.schema.json``). Its ``status`` is ``recognised``, with the best
+candidates, or ``unknown``. It is ``unknown`` when the best candidate is below
+``min_confidence``, when the model takes the movement for another sign, or when no hand
+was visible.
 
-A result is a ``finsl.result/2`` document (``finsl/schemas/result.schema.json``).
+Signbank lists some signs in several variants (``KATSOA(O_eteen)``,
+``KATSOA(O_taakse)``), and the model has a class for each. A result names the sign, with
+the variant the model finds likeliest.
 """
 
 from __future__ import annotations
@@ -48,30 +50,40 @@ _WRISTS = [features.SLICES["right_hand"].start, features.SLICES["left_hand"].sta
 
 
 class Recognizer:
-    """Recognises signs made one at a time.
+    """Recognises signs made one at a time, with a pause between them.
 
-    ``vocabulary`` says which of the model's signs may be answered: None for all, a number
-    N for the first N (the model lists its signs by how often they occur in the corpus),
-    or a list of Signbank ids such as ``"signbank:1591"``. A sign is listened for in all
-    the variants the model has of it, also when the list names one of them. It can be
-    changed at any time with :meth:`listen_for`; the model is not retrained. With ``strict``, a movement the
-    model takes for a sign outside the vocabulary is ``unknown`` even when a sign of the
-    vocabulary would pass ``min_confidence``: for a caller that listens for a few signs
-    while others are made too. ``min_confidence`` and ``strict`` can be set at any time.
-    ``hand`` is the signer's signing hand, ``right`` or ``left``; a change to it takes
-    effect at the next :meth:`reset`. ``model_id`` names the files the model came from
-    in every result.
+    A result is produced for every movement the tagger cuts as a sign. A reach or a
+    scratch can therefore produce a result, and a sign the tagger misses produces none.
+    A model fitted with an "other sign" class can mark such a movement ``unknown``
+    itself; a model without one relies on ``min_confidence``.
 
-    A result is given for every movement the tagger cuts as a sign, so also for a reach or
-    a scratch, and none for a sign it did not cut. A model fitted with an extra class for
-    other signs can call such a movement ``unknown`` by itself; a model without one can
-    only by ``min_confidence``.
+    With a letter model (:meth:`load_letters`) the recogniser names fingerspelled letters
+    instead. Results then have ``task`` ``letters``, a candidate's ``sign_id`` is
+    ``letter:A`` and its ``gloss`` is the letter. A letter model has no class for
+    movements that are not letters.
 
-    With a letter model (:meth:`load_letters`) the same recogniser names fingerspelled
-    letters made one at a time: the results have ``task`` ``letters``, a candidate's
-    ``sign_id`` is ``letter:A`` and its ``gloss`` the letter, and ``vocabulary`` is a
-    number of letters from A or a list of such ids. A letter model has no class for
-    movements that are not letters."""
+    Args:
+        model: The sign model or letter model.
+        tagger: The model that finds where signs start and end.
+        vocabulary: The signs that may be answered. None allows all of them. A number N
+            allows the model's first N signs (signs are listed by how often they occur in
+            the corpus, letters from A). A list allows the ids it names, such as
+            ``"signbank:1591"`` or ``"letter:A"``. A sign is always listened for in all
+            its variants. Change it at any time with :meth:`listen_for`; the model is not
+            retrained.
+        min_confidence: Below this probability the status is ``unknown``. Can be set at
+            any time.
+        strict: If True, a movement the model takes for a sign outside the vocabulary is
+            ``unknown`` even when a sign in the vocabulary passes ``min_confidence``. For
+            a caller that listens for a few signs while others are made too. Can be set
+            at any time.
+        hand: The signer's signing hand, ``"right"`` or ``"left"``. A change takes effect
+            at the next :meth:`reset`.
+        candidates: The most candidates a result lists.
+        model_id: Written into every result to say which files the model came from.
+        landmarks: Settings for the landmark backend that :meth:`stream` and
+            :meth:`recognize_video` use.
+    """
 
     def __init__(
         self,
@@ -108,8 +120,14 @@ class Recognizer:
 
     @classmethod
     def load(cls, models: Iterable[str | Path], tagger: str | Path, **settings: Any) -> Recognizer:
-        """A recogniser from files: one or more fits of the sign model (``finsl model
-        fit``; several are averaged) and a tagger (``finsl model tagger``)."""
+        """Load a recogniser from files.
+
+        Args:
+            models: One or more fits of the sign model (``finsl model fit``). Several are
+                averaged.
+            tagger: A tagger file (``finsl model tagger``).
+            **settings: Passed on to :class:`Recognizer`.
+        """
         paths = [Path(p) for p in models]
         if not paths:
             raise ConfigError("at least one model file is needed")
@@ -119,15 +137,20 @@ class Recognizer:
 
     @classmethod
     def load_letters(cls, letters: str | Path, tagger: str | Path, **settings: Any) -> Recognizer:
-        """A recogniser of fingerspelled letters from files: a letter model (``finsl model
-        letters fit``) and a tagger."""
+        """Load a recogniser of fingerspelled letters from files.
+
+        Args:
+            letters: A letter model file (``finsl model letters fit``).
+            tagger: A tagger file (``finsl model tagger``).
+            **settings: Passed on to :class:`Recognizer`.
+        """
         paths = [Path(letters), Path(tagger)]
         model, cutter = load_letters(paths[0]), load_tagger(paths[1])
         digest = "+".join(sha256_file(p)[:12] for p in paths)
         return cls(model, cutter, model_id=digest, **settings)
 
     def listen_for(self, vocabulary: int | list[str] | None) -> None:
-        """Change the signs that may be answered (see the class)."""
+        """Change the signs that may be answered. See ``vocabulary`` on the class."""
         ids, sign_of = self.model.signs, self._sign_of
         count = max(sign_of) + 1
         if vocabulary is None:
@@ -149,20 +172,28 @@ class Recognizer:
         self._allowed = allowed
 
     def reset(self) -> None:
-        """Forget the stream so far, before frames of another one are fed."""
+        """Forget the stream so far. Call it before feeding frames of another stream."""
         self._live = TagRecogniser(self.model, self.tagger, hand=self.hand, single=True)
         self._hands: deque[tuple[int, bool]] = deque(maxlen=4096)
 
     def feed(self, t_ms: int, points: np.ndarray) -> list[dict[str, Any]]:
-        """Add one frame: its time in ms (increasing) and its landmark points in the
-        stored layout (``finsl.stream.frame_points`` makes them from the landmark backend's
-        output). Returns the results of the signs that ended with it, usually none."""
+        """Add one frame.
+
+        Args:
+            t_ms: The time of the frame in ms. Must increase from frame to frame.
+            points: The landmark points of the frame in the stored layout.
+                :func:`finsl.stream.frame_points` makes them from the landmark backend's
+                output.
+
+        Returns:
+            The results for the signs that ended with this frame. Usually empty.
+        """
         self._hands.append((t_ms, bool(np.isfinite(points[_WRISTS, 0]).any())))
         self._live.feed(t_ms, points)
         return [self._result(*cut) for cut in self._live.take_cuts()]
 
     def end(self) -> list[dict[str, Any]]:
-        """The stream ended: the result of a sign that was still going on, if any."""
+        """Close the stream and return the result of a sign that was still going on, if any."""
         while self._live.end() is not None:
             pass
         return [self._result(*cut) for cut in self._live.take_cuts()]
@@ -170,7 +201,7 @@ class Recognizer:
     def recognize_points(
         self, t_ms: Iterable[int], points: Iterable[np.ndarray]
     ) -> list[dict[str, Any]]:
-        """The results for a whole sequence of landmark frames (see :meth:`feed`)."""
+        """Recognise a whole sequence of landmark frames. See :meth:`feed` for the arguments."""
         self.reset()
         found: list[dict[str, Any]] = []
         for t, p in zip(t_ms, points, strict=True):
@@ -178,7 +209,7 @@ class Recognizer:
         return found + self.end()
 
     def recognize_video(self, path: str | Path) -> list[dict[str, Any]]:
-        """The results for a video file. Needs the ``landmarks`` extra (MediaPipe)."""
+        """Recognise the signs in a video file. Needs the ``landmarks`` extra (MediaPipe)."""
         from .landmarks.video import iter_frames
 
         video = Path(path)
@@ -188,8 +219,11 @@ class Recognizer:
         return [*self._frames(iter_frames(video)), *self.end()]
 
     def stream(self, camera: int = 0) -> Iterator[dict[str, Any]]:  # pragma: no cover
-        """Results from a camera as the signs are made, until the camera stops or the
-        caller stops reading. Needs the ``landmarks`` extra (MediaPipe)."""
+        """Yield results from a camera as signs are made.
+
+        Runs until the camera stops or the caller stops reading. Needs the ``landmarks``
+        extra (MediaPipe).
+        """
         import cv2
 
         cap = open_camera(camera)
