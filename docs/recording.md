@@ -89,4 +89,4 @@ What happens in a session:
 | `k` | Skip a letter the person cannot make |
 | `q` | Quit |
 
-Training a letter model from the samples is described in [training.md](training.md#fingerspelled-letters).
+Training a letter model from the samples is described in [letters.md](letters.md).

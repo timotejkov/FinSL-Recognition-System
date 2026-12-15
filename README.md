@@ -253,7 +253,7 @@ Nothing leaves the computer: landmarks and recognition run locally.
 | --- | --- |
 | [docs/evaluation.md](docs/evaluation.md) | How models are trained and tested, all results so far, and how to measure a model of your own |
 | [docs/recording.md](docs/recording.md) | Guided tests at the camera, saving sessions, recording a test set with signers, recording letter samples |
-| [docs/training.md](docs/training.md) | Training a model for fingerspelled letters, and running many trainings at once on rented GPUs |
+| [docs/letters.md](docs/letters.md) | Training and checking a model for fingerspelled letters |
 
 ## Other commands
 
@@ -305,8 +305,8 @@ src/finsl/letters.py   recording of letter samples at the camera
 src/finsl/benchmark.py speed benchmark of landmark extraction
 src/finsl/schemas/     formal descriptions (JSON Schema) of the files the tool reads and writes
 configs/               training settings
-scripts/               the transfer experiment and training on rented GPUs
-docs/                  guides on evaluation, recording and training
+scripts/               the transfer experiment
+docs/                  guides on evaluation, recording and the letter model
 tests/unit/            tests, on synthetic data
 ```
 

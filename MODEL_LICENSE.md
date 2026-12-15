@@ -31,5 +31,5 @@ recordings or the letter samples.
 Where the project processes video and landmarks is set out in section 5 of its
 [privacy notice](https://github.com/timotejkov/FinSL-Recognition-System/wiki/Privacy-Notice).
 In short: video stays on the data controller's own computers in the European Union, and
-landmarks from the public sources may also be processed at the two service providers the
-notice names, which includes training on rented GPU servers.
+landmarks from the public sources may also be processed at the service providers the
+notice names.
