@@ -79,8 +79,9 @@ class Recognizer:
             at any time.
         min_signing: A frame belongs to a sign when the tagger's probability of a sign
             is above this. A lower value finds signs the tagger is less sure of, such as
-            signs made low in the picture, and cuts more movements that are no sign. A
-            change takes effect at the next :meth:`reset`.
+            signs whose hands leave the picture at the bottom, and cuts more movements
+            that are no sign. For sign models only: a letter model learnt from cuts made
+            at the default. A change takes effect at the next :meth:`reset`.
         hand: The signer's signing hand, ``"right"`` or ``"left"``. A change takes effect
             at the next :meth:`reset`.
         candidates: The most candidates a result lists.
@@ -106,6 +107,11 @@ class Recognizer:
             raise ConfigError("min_confidence must be between 0 and 1")
         if not 0 < min_signing < 1:
             raise ConfigError("min_signing must be between 0 and 1")
+        if isinstance(model, LetterModel) and min_signing != MIN_SIGNING:
+            raise ConfigError(
+                f"a letter model learnt from cuts made at min_signing {MIN_SIGNING:g}: "
+                "the setting is for sign models"
+            )
         if candidates < 1:
             raise ConfigError("candidates must be 1 or more")
         if hand not in ("right", "left"):

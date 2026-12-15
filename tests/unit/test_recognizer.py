@@ -231,6 +231,8 @@ def test_a_letter_model_makes_the_recogniser_name_letters(
     sessions = [_session(tmp_path, f"L0{i}-001", i, rounds=1) for i in (1, 2)]
     L.build_letter_store(sessions, HandUp(), tmp_path / "store", tagger_sha256="0" * 64)  # type: ignore[arg-type]
     L.fit_letters(open_store(tmp_path / "store"), tmp_path / "letters", LETTER_CFG)
+    with pytest.raises(ConfigError, match="letter model learnt from cuts"):
+        Recognizer.load_letters(tmp_path / "letters" / "letters.pt", files[1], min_signing=0.3)
     rec = Recognizer.load_letters(tmp_path / "letters" / "letters.pt", files[1], min_confidence=0)
     with np.load(sessions[0] / "stream.npz") as doc:
         t_ms, points = doc["t_ms"], doc["points"]

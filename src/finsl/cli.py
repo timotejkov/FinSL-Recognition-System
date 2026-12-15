@@ -340,6 +340,13 @@ def _probability(text: str) -> float:
     return value
 
 
+def _inside_unit_interval(text: str) -> float:
+    value = float(text)
+    if not 0 < value < 1:
+        raise argparse.ArgumentTypeError(f"must be above 0 and below 1, not {text}")
+    return value
+
+
 # How far a stream store reaches before a signer's first token and after the last.
 STREAM_MARGIN_MS = 2000
 
@@ -1111,10 +1118,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     demo.add_argument(
         "--min-signing",
-        type=_probability,
+        type=_inside_unit_interval,
         help="with --tagger: a frame belongs to a sign when the tagger's probability of a "
         "sign is above this (default 0.5); lower finds signs it is less sure of, such as "
-        "signs made low in the picture, and cuts more movements that are no sign",
+        "signs whose hands leave the picture at the bottom, and cuts more movements that "
+        "are no sign",
     )
     demo.add_argument(
         "--log",
