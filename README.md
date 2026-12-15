@@ -243,6 +243,7 @@ The full description is in [`result.schema.json`](src/finsl/schemas/result.schem
 | --- | --- |
 | Listen for a few signs only | `vocabulary=["signbank:1591", "signbank:1073"]`, or `rec.listen_for([...])` at any time; a sign is listened for in all its variants, so a candidate can carry the id of another variant than the one you named |
 | Ignore other signs more firmly | `strict=True`: a movement the model takes for a sign outside your list is `unknown` |
+| Find signs the sign finder is less sure of | `min_signing=0.3` (default 0.5), as `--min-signing` above |
 | Recognise a left-handed signer | `hand="left"` |
 | Recognise fingerspelled letters | `Recognizer.load_letters("letters.pt", tagger="tagger.pt")`: results have `task` `letters`, and a candidate's `gloss` is the letter |
 | Use landmarks you already have | `rec.feed(t_ms, points)` for each frame, then `rec.end()` |
