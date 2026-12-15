@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from ..data.glosses import sign_name
 from . import features
 from .tagger import Tagger
 from .train import SPOT_STRIDE, SignModel
@@ -227,34 +228,88 @@ def merged(before: Detection, new: Detection) -> Detection:
     return Detection(best.sign, best.prob, best.at, best.start, best.scores, before.first, new.last)
 
 
+def sign_numbers(glosses: list[str]) -> list[int]:
+    """For each class of a model, by its gloss, the number of its sign. The model has one
+    class per Signbank ID-gloss, and Signbank lists the variants of a sign as ID-glosses
+    of their own: ``KATSOA(O_eteen)`` and ``KATSOA(O_taakse)`` are two classes and one
+    sign (:func:`finsl.data.glosses.sign_name`). Signs are numbered in the order in which
+    the model lists them, a sign with several variants at the place of its first. Two
+    classes have the same number exactly when their glosses have the same sign name, so
+    code that compares names and code that compares numbers mean the same signs."""
+    numbers: dict[str, int] = {}
+    return [numbers.setdefault(sign_name(g), len(numbers)) for g in glosses]
+
+
+def first_signs(sign_of: list[int], n: int) -> list[int]:
+    """The classes of a model's first ``n`` signs, with all their variants."""
+    return [i for i, sign in enumerate(sign_of) if sign < n]
+
+
+def by_sign(
+    probs: np.ndarray, allowed: list[int], sign_of: list[int] | None = None
+) -> list[tuple[int, float]]:
+    """The signs of the classes ``allowed``, likeliest first: for each its likeliest
+    variant (an index into the model's classes) and the probability of its variants
+    together. ``sign_of`` gives the sign of every class of the model
+    (:func:`sign_numbers`); without it every class is a sign of its own. Only the classes
+    in ``allowed`` are looked at, so a caller that means whole signs passes all their
+    variants. Equally likely signs keep the order of ``allowed``."""
+    total: dict[int, float] = {}
+    best: dict[int, int] = {}
+    for i in allowed:
+        sign = i if sign_of is None else sign_of[i]
+        total[sign] = total.get(sign, 0.0) + float(probs[i])
+        if sign not in best or probs[i] > probs[best[sign]]:
+            best[sign] = i
+    return sorted(((best[sign], total[sign]) for sign in total), key=lambda found: -found[1])
+
+
 def answer(
-    probs: np.ndarray, allowed: list[int], threshold: float, strict: bool = False
+    probs: np.ndarray,
+    allowed: list[int],
+    threshold: float,
+    strict: bool = False,
+    sign_of: list[int] | None = None,
 ) -> tuple[int, float] | None:
-    """The answer for a cut sign when only the signs ``allowed`` (valid indices into the
-    model's signs) may be answered, or None for "unknown". ``probs`` are the probabilities
-    of all the model's signs; what they lack to 1 is the model's extra class (another sign,
-    no sign). The answer is the likeliest allowed sign with its probability among the
-    allowed signs and the extra class together: what the model gives to signs that are not
-    allowed is left out, which suits a signer who makes allowed signs only. It is "unknown"
-    when that probability is below ``threshold``, when the extra class is likelier than
-    every allowed sign, and for a cut without probabilities (no hands).
+    """The answer for a cut sign when only the classes ``allowed`` (valid indices into the
+    model's classes) may be answered, or None for "unknown". ``probs`` are the
+    probabilities of all the model's classes; what they lack to 1 is the model's extra
+    class (another sign, no sign). ``sign_of`` says which classes are variants of one sign
+    (:func:`sign_numbers`): a sign's probability is that of its variants together, so a
+    model that is sure of the sign and unsure of the variant answers the sign. A sign is
+    allowed with all its variants or not at all; ``allowed`` with some variants of a sign
+    only is refused. Without ``sign_of`` every class is a sign of its own.
+
+    The answer is the likeliest allowed sign, given as its likeliest variant, with its
+    probability among the allowed classes and the extra class together: what the model
+    gives to classes that are not allowed is left out, which suits a signer who makes
+    allowed signs only. It is "unknown" when that probability is below ``threshold``, when
+    the extra class is likelier than every allowed sign, and for a cut without
+    probabilities (no hands).
 
     ``strict`` is for a caller that listens for some signs while others are made too: it
     is also "unknown" when a sign that is not allowed is likelier than every allowed one.
     On held-out dictionary videos with 20 of 30 signs allowed this let 2% of the other
     signs through instead of 6%, and answered 80% of the allowed ones instead of 90%."""
     if not allowed or len(set(allowed)) != len(allowed):
-        raise ValueError("allowed must name at least one sign, each once")
+        raise ValueError("allowed must name at least one class, each once")
     p = np.asarray(probs, dtype=np.float64)
+    if sign_of is not None:
+        if len(sign_of) != len(p):
+            raise ValueError("sign_of must give a sign for every class")
+        listened = {sign_of[i] for i in allowed}
+        if sum(sign in listened for sign in sign_of) != len(allowed):
+            raise ValueError("allowed must hold every variant of its signs")
     if not np.isfinite(p).all():
         return None
     extra = max(0.0, 1.0 - float(p.sum()))
-    among = p[allowed]
-    best = int(np.argmax(among))
-    total = float(among.sum()) + extra
-    if total <= 0 or among[best] <= extra:
+    variant, mass = by_sign(p, allowed, sign_of)[0]
+    total = float(p[allowed].sum()) + extra
+    if total <= 0 or mass <= extra:
         return None
-    if strict and among[best] < p.max():
-        return None
-    confidence = float(among[best]) / total
-    return (allowed[best], confidence) if confidence >= threshold else None
+    if strict:
+        others = sorted(set(range(len(p))) - set(allowed))
+        if others and by_sign(p, others, sign_of)[0][1] > mass:
+            return None
+    confidence = mass / total
+    return (variant, confidence) if confidence >= threshold else None

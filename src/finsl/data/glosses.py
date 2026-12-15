@@ -18,7 +18,8 @@ Grammatical codes (``@neg``, ``@toisto``, ``@y``, ``@poijul``, ``@sv``, ``@lv``)
 in the gloss value or on the child tier. They do not change the sign class and are removed
 from the gloss used as the class key; ``@sv`` (lexicalised fingerspelling) and ``@lv``
 (loan) remain lexical signs. Variant markers in parentheses, such as ``ISÄ(Ax)``, are kept,
-because Suomen Signbank lists variants as separate ID-glosses.
+because Suomen Signbank lists variants as separate ID-glosses; :func:`sign_name` gives the
+sign that such variants share.
 
 The released corpus may differ from the guidelines in detail. The importer records every
 raw value and the audit reports category counts, so a mismatch is visible.
@@ -57,6 +58,29 @@ def split_codes(value: str) -> tuple[str, tuple[str, ...]]:
     codes = tuple(_CODE_RE.findall(value))
     base = _CODE_RE.sub("", value).strip()
     return base, codes
+
+
+# ID-glosses that share their name with others and are another sign all the same: Suomen
+# Signbank translates them differently from the entries they share the name with. Judged
+# from the translations of the 209 candidate signs; a new vocabulary needs the same check
+# of every name that occurs more than once.
+OWN_SIGNS = frozenset(
+    {
+        "PÄÄ(G)",  # remember, come to mind; PÄÄ(B) is the head
+        "VAPAA(O_ylös)",  # melt, spring, vanish; VAPAA(Vl) is free, to have time
+        "TEHDÄ(SS-L_eteen)",  # stone, smith, to craft; TEHDÄ(BB) is to do, work
+        "PUUTTUA(1T)",  # not to know; PUUTTUA(2T) is to lack, need
+    }
+)
+
+
+def sign_name(gloss: str) -> str:
+    """The sign an ID-gloss is a variant of: the gloss without its variant marker,
+    ``"KATSOA(O_eteen)"`` -> ``"KATSOA"``. A gloss without a marker is its own sign, and
+    so is one of :data:`OWN_SIGNS`, under its whole gloss. Everything from the first
+    parenthesis on is taken for a variant marker; that the entries are one sign is a
+    decision made name by name, not something the marker says."""
+    return gloss if gloss in OWN_SIGNS else gloss.split("(", 1)[0]
 
 
 def classify(value: str, child_codes: tuple[str, ...] | list[str] = ()) -> GlossInfo:

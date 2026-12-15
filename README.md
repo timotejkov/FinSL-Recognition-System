@@ -69,7 +69,7 @@ The code is in [`src/finsl/model/segment.py`](src/finsl/model/segment.py), [`spo
 
 ## Training and evaluation
 
-**Training data.** The models learn from the Corpus of Finnish Sign Language: recordings of signers telling stories to each other, in which annotators have marked every sign with its start, its end and its Signbank label. One such marked occurrence is called a *token*. Dictionary videos, which show one sign made on its own, can be added. A sign becomes a candidate for the vocabulary when the corpus has at least 20 tokens of it from at least 5 signers. Candidates are ranked by token count, and a vocabulary of size N is the first N.
+**Training data.** The models learn from the Corpus of Finnish Sign Language: recordings of signers telling stories to each other, in which annotators have marked every sign with its start, its end and its Signbank label. One such marked occurrence is called a *token*. Dictionary videos, which show one sign made on its own, can be added. A sign becomes a candidate for the vocabulary when the corpus has at least 20 tokens of it from at least 5 signers. Candidates are ranked by token count, and a vocabulary of size N is the first N. Signbank lists some signs in several variants, such as `KATSOA(O_eteen)` (look forward) and `KATSOA(O_taakse)` (look back). The model has a class for each variant, and the variants count as one sign: an answer is the sign with the variant the model finds likeliest, and the first N signs come with all their variants.
 
 **Testing on unseen signers.** A model that is tested on people it was trained on looks far better than it is. The signers (33 in the two corpus parts used here) are therefore divided into five groups, called folds. Five models are trained, each on four folds, and each is tested on the fold it never saw. Signers who were recorded together are always in the same fold, because they retell the same stories to each other. The whole procedure is repeated with three random seeds.
 
@@ -115,7 +115,7 @@ These steps take you from nothing to a model running on your camera. Steps 3 to 
 
 ### Trying it without training
 
-The development models recognise 209 signs made one at a time. They are not a release. A first reading, from one fluent signer outside the training data who made each of 50 signs once: listening for all 209 signs with the confidence cut-off of 0.3, as the command below does, 34 of the 50 signs got an answer and 29 of those were correct. Listening only for the model's first 30 signs (`vocabulary=30` in `finsl.Recognizer`), 19 of the 30 got an answer and all 19 were correct, while 3 of the 20 other signs were wrongly given an answer. Expect wrong answers.
+The development models recognise 209 signs made one at a time. They are not a release. A first reading, from one fluent signer outside the training data who made each of 50 signs once: listening for all 209 signs with the confidence cut-off of 0.3, as the command below does, 34 of the 50 signs got an answer and 29 of those were correct. Listening only for the model's first 30 signs (`vocabulary=30` in `finsl.Recognizer`), 19 of the 30 got an answer and all 19 were correct, while 3 of the 20 other signs were wrongly given an answer. These counts took every variant of a sign for a sign of its own. Expect wrong answers.
 
 1. Do step 1 below: it installs the package and fetches the landmark model.
 2. Download the four `.pt` files from the [development pre-release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-14) into one folder. Its model card says what they were trained on and how they were measured. They are under CC BY-NC-SA 4.0: non-commercial use only.
@@ -232,14 +232,14 @@ rec = Recognizer.load(
 for result in rec.stream(camera=0):   # or rec.recognize_video("clip.mp4")
     if result["status"] == "recognised":
         best = result["candidates"][0]
-        print(best["gloss"], best["p"])
+        print(best["sign"], best["p"])
 ```
 
-Each result is a dictionary: `status` is `recognised` or `unknown` (a model trained with an "other sign" class can say `unknown` by itself; the model of step 6 can only by `min_confidence`), `candidates` holds up to five signs, best first, each with its Signbank id (`sign_id`), its `gloss` and a probability `p`, and `segment` gives the start and end of the sign in milliseconds. The full description is in [`result.schema.json`](src/finsl/schemas/result.schema.json).
+Each result is a dictionary: `status` is `recognised` or `unknown` (a model trained with an "other sign" class can say `unknown` by itself; the model of step 6 can only by `min_confidence`), `candidates` holds up to five signs, best first, each with its name (`sign`, such as `KATSOA`), the Signbank id (`sign_id`) and `gloss` of the variant the model finds likeliest (`KATSOA(O_eteen)`), and a probability `p` for the sign in all its variants, and `segment` gives the start and end of the sign in milliseconds. The full description is in [`result.schema.json`](src/finsl/schemas/result.schema.json).
 
 | You want to | Do this |
 | --- | --- |
-| Listen for a few signs only | `vocabulary=["signbank:1591", "signbank:1073"]`, or `rec.listen_for([...])` at any time |
+| Listen for a few signs only | `vocabulary=["signbank:1591", "signbank:1073"]`, or `rec.listen_for([...])` at any time; a sign is listened for in all its variants, so a candidate can carry the id of another variant than the one you named |
 | Ignore other signs more firmly | `strict=True`: a movement the model takes for a sign outside your list is `unknown` |
 | Recognise a left-handed signer | `hand="left"` |
 | Recognise fingerspelled letters | `Recognizer.load_letters("letters.pt", tagger="tagger.pt")`: results have `task` `letters`, and a candidate's `gloss` is the letter |

@@ -606,6 +606,7 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         replay(recogniser, args.replay)
         return EXIT_OK
     if args.rescore is not None:
+        from .model.spot import first_signs, sign_numbers
         from .testset import attempts, heard, pooled, rescore, round_size, summary
 
         if not isinstance(recogniser, TagRecogniser) or not recogniser.single:
@@ -613,10 +614,11 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         if len({s.name for s in args.rescore}) != len(args.rescore):
             raise ConfigError("--rescore: a session is named twice")
         allowed = None
+        sign_of = sign_numbers(model.glosses)
         if args.vocabulary is not None:
-            if args.vocabulary > len(model.signs):
-                raise ConfigError(f"--vocabulary: the model has {len(model.signs)} signs")
-            allowed = list(range(args.vocabulary))
+            if args.vocabulary > max(sign_of) + 1:
+                raise ConfigError(f"--vocabulary: the model has {max(sign_of) + 1} signs")
+            allowed = first_signs(sign_of, args.vocabulary)
         sessions, counts = [], []
         for folder in args.rescore:
             header = folder / "session.json"
@@ -643,7 +645,14 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             if allowed is not None:
                 size = round_size(session, rows)
                 doc["heard"] = heard(
-                    rows, probs, model.signs, allowed, args.min_confidence, args.strict, size
+                    rows,
+                    probs,
+                    model.signs,
+                    allowed,
+                    args.min_confidence,
+                    args.strict,
+                    size,
+                    sign_of,
                 )
                 counts.append(doc["heard"])
             sessions.append({**doc, "attempts": rows})
@@ -651,6 +660,7 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         if allowed is not None:
             out["listening"] = {
                 "vocabulary": args.vocabulary,
+                "variants": [model.glosses[i] for i in allowed],
                 "threshold": args.min_confidence,
                 "strict": args.strict,
             }
@@ -1156,7 +1166,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_int,
         metavar="N",
         help="with --rescore: also count answered and right prompts for a caller that "
-        "listens for the model's first N signs and takes an answer at --min-confidence",
+        "listens for the model's first N signs (the variants of a sign count as one) and "
+        "takes an answer at --min-confidence",
     )
     demo.add_argument(
         "--strict",

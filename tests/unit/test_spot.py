@@ -12,7 +12,15 @@ from finsl.demo import Recogniser, Spotter, hand_note, replay, save_stream
 from finsl.errors import ConfigError, DataFormatError, InputMissingError
 from finsl.model import train as T
 from finsl.model.segment import span_rule
-from finsl.model.spot import Decoder, answer, spot, window_scores
+from finsl.model.spot import (
+    Decoder,
+    answer,
+    by_sign,
+    first_signs,
+    sign_numbers,
+    spot,
+    window_scores,
+)
 from finsl.model.store import Store, StoreWriter, open_store
 
 from .test_demo import _stream
@@ -605,3 +613,36 @@ def test_an_answer_is_given_among_the_allowed_signs_only() -> None:
         answer(probs, [], 0.3)
     with pytest.raises(ValueError):
         answer(probs, [1, 1], 0.3)
+
+
+def test_the_variants_of_a_sign_answer_together() -> None:
+    glosses = ["KATSOA(O_eteen)", "MIES", "KATSOA(O_taakse)", "MENNÄ", "MENNÄ-ULOS"]
+    # A sign is numbered at the place of its first variant; another gloss is another sign,
+    # and so is a gloss that shares its name with a sign of another meaning.
+    assert sign_numbers(["PÄÄ(B)", "PÄÄ(G)", "HYVÄ(F)", "HYVÄ(B)", "OMA:"]) == [0, 1, 2, 2, 3]
+    sign_of = sign_numbers(glosses)
+    assert sign_of == [0, 1, 0, 2, 3]
+    assert first_signs(sign_of, 2) == [0, 1, 2] and first_signs(sign_of, 4) == [0, 1, 2, 3, 4]
+    # The model is sure of KATSOA and not of its variant; the extra class has 0.1.
+    probs = np.array([0.25, 0.3, 0.3, 0.05, 0.0])
+    everything = [0, 1, 2, 3, 4]
+    assert by_sign(probs, everything, sign_of) == [
+        (2, pytest.approx(0.55)), (1, 0.3), (3, 0.05), (4, 0.0),
+    ]  # fmt: skip
+    # Class by class MIES and a variant tie, and the first in the list answers; by sign
+    # KATSOA does, as its likeliest variant, with what its variants have together.
+    assert answer(probs, everything, 0.5) is None
+    assert answer(probs, everything, 0.5, sign_of=sign_of) == (2, pytest.approx(0.55))
+    # Strict: a sign that is not listened for leads with its variants together.
+    assert answer(probs, [1], 0.3, strict=True) == (1, pytest.approx(0.75))
+    assert answer(probs, [1], 0.3, strict=True, sign_of=sign_of) is None
+    # A sign is allowed with all its variants or not at all.
+    for some in ([0, 1], [2], [0, 3, 4]):
+        with pytest.raises(ValueError, match="every variant"):
+            answer(probs, some, 0.3, sign_of=sign_of)
+    assert answer(probs, [0, 2], 0.3, strict=True, sign_of=sign_of) == (
+        2,
+        pytest.approx(0.55 / 0.65),
+    )
+    with pytest.raises(ValueError, match="every class"):
+        answer(probs, everything, 0.3, sign_of=[0, 1])
