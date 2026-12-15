@@ -1,4 +1,4 @@
-"""Drawing for the camera windows of ``finsl demo`` and ``finsl letters record``:
+"""Drawing for the camera windows of ``finsl demo`` and ``finsl letters``:
 landmarks over the picture, text with Ä and Ö, the window itself and the consent page.
 
 Needs Pillow (the ``demo`` extra) for text.
