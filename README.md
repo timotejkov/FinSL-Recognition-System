@@ -239,7 +239,7 @@ Each result is a dictionary: `status` is `recognised` or `unknown` (a model trai
 
 | You want to | Do this |
 | --- | --- |
-| Listen for a few signs only | `vocabulary=["signbank:1591", "signbank:1073"]`, or `rec.listen_for([...])` at any time; a sign is listened for in all its variants |
+| Listen for a few signs only | `vocabulary=["signbank:1591", "signbank:1073"]`, or `rec.listen_for([...])` at any time; a sign is listened for in all its variants, so a candidate can carry the id of another variant than the one you named |
 | Ignore other signs more firmly | `strict=True`: a movement the model takes for a sign outside your list is `unknown` |
 | Recognise a left-handed signer | `hand="left"` |
 | Recognise fingerspelled letters | `Recognizer.load_letters("letters.pt", tagger="tagger.pt")`: results have `task` `letters`, and a candidate's `gloss` is the letter |

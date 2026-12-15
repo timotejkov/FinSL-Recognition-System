@@ -631,11 +631,13 @@ def test_the_variants_of_a_sign_answer_together() -> None:
     # KATSOA does, as its likeliest variant, with what its variants have together.
     assert answer(probs, everything, 0.5) is None
     assert answer(probs, everything, 0.5, sign_of=sign_of) == (2, pytest.approx(0.55))
-    # Only the allowed variants of a sign count for it.
-    assert answer(probs, [0, 1], 0.3, sign_of=sign_of) == (1, pytest.approx(0.3 / 0.65))
-    # Strict: the variant that is not allowed is a sign that is not listened for.
+    # Strict: a sign that is not listened for leads with its variants together.
     assert answer(probs, [1], 0.3, strict=True) == (1, pytest.approx(0.75))
     assert answer(probs, [1], 0.3, strict=True, sign_of=sign_of) is None
+    # A sign is allowed with all its variants or not at all.
+    for some in ([0, 1], [2], [0, 3, 4]):
+        with pytest.raises(ValueError, match="every variant"):
+            answer(probs, some, 0.3, sign_of=sign_of)
     assert answer(probs, [0, 2], 0.3, strict=True, sign_of=sign_of) == (
         2,
         pytest.approx(0.55 / 0.65),

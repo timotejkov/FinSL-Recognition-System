@@ -62,7 +62,9 @@ def split_codes(value: str) -> tuple[str, tuple[str, ...]]:
 
 def sign_name(gloss: str) -> str:
     """The sign an ID-gloss is a variant of: the gloss without its variant marker,
-    ``"KATSOA(O_eteen)"`` -> ``"KATSOA"``. A gloss without a marker is its own sign."""
+    ``"KATSOA(O_eteen)"`` -> ``"KATSOA"``. A gloss without a marker is its own sign.
+    Everything from the first parenthesis on is taken for a variant marker: ID-glosses
+    that agree before it are one sign by decision, whatever the marker describes."""
     return gloss.split("(", 1)[0]
 
 

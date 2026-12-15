@@ -724,7 +724,8 @@ class TagRecogniser:
 
     The model has a class for every variant of a sign; a result gives signs, each by the
     gloss of its likeliest variant with the probability of all its variants together
-    (:func:`best_variants`)."""
+    (:func:`best_variants`). ``min_confidence`` is compared with that probability, and a
+    sign cut in two is one sign also when its parts lead with different variants."""
 
     model: SignModel | LetterModel
     tagger: Tagger

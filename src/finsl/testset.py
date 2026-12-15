@@ -45,7 +45,9 @@ from .errors import ConfigError, DataFormatError, InputMissingError
 from .io_utils import sha256_file, utc_now, write_json
 from .model.spot import answer, by_sign, sign_numbers
 
-SESSION_SCHEMA = "finsl.test-session/1"
+# In a /1 session the best signs stored with a cut are classes of the model, the variants
+# of a sign one by one; from /2 they are signs (:func:`best_signs`).
+SESSION_SCHEMA = "finsl.test-session/2"
 # What the signer agrees to, as the privacy notice has it, in Finnish and in English. Shown
 # before anything is stored and kept word for word in session.json.
 CONSENT_FI = [
@@ -204,8 +206,11 @@ def attempts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     best signs of the first of them as ``top`` ([sign, probability], the sign by its name
     without a variant marker; empty when that cut had no hands to name it by, which is an
     answer all the same) with the ms at which that cut began as ``cut_ms`` (None without a
-    cut). Sessions recorded before variants counted as one sign list the variants among
-    the best signs one by one: those of one sign are added up here. ``retaken`` marks an
+    cut). Sessions recorded before variants counted as one sign (``finsl.test-session/1``)
+    list the variants among the best signs one by one: those of one sign are added up
+    here, which leaves out a variant that was not among the five stored, so their
+    :func:`summary` is approximate. :func:`rescore` and :func:`heard` work from the
+    probability of every class and are exact. ``retaken`` marks an
     appearance whose answer the signer took back (:data:`RETAKE`): the prompt then
     appears again, as a later row."""
     shown: list[dict[str, Any]] = []  # every appearance of a prompt, in order
