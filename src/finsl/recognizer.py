@@ -39,6 +39,7 @@ from .model.letters import LetterModel, load_letters
 from .model.spot import answer, by_sign, first_signs, sign_numbers
 from .model.tagger import Tagger, load_tagger
 from .model.train import SignModel, load_models
+from .stream import TagRecogniser, frame_points, frames, open_camera
 
 RESULT_SCHEMA = "finsl.result/2"
 # The models are trained on data under CC BY-NC-SA 4.0 and carry its terms.
@@ -149,14 +150,12 @@ class Recognizer:
 
     def reset(self) -> None:
         """Forget the stream so far, before frames of another one are fed."""
-        from .demo import TagRecogniser  # the cutting and naming the demo shows
-
         self._live = TagRecogniser(self.model, self.tagger, hand=self.hand, single=True)
         self._hands: deque[tuple[int, bool]] = deque(maxlen=4096)
 
     def feed(self, t_ms: int, points: np.ndarray) -> list[dict[str, Any]]:
         """Add one frame: its time in ms (increasing) and its landmark points in the
-        stored layout (``finsl.demo.frame_points`` makes them from the landmark backend's
+        stored layout (``finsl.stream.frame_points`` makes them from the landmark backend's
         output). Returns the results of the signs that ended with it, usually none."""
         self._hands.append((t_ms, bool(np.isfinite(points[_WRISTS, 0]).any())))
         self._live.feed(t_ms, points)
@@ -193,24 +192,17 @@ class Recognizer:
         caller stops reading. Needs the ``landmarks`` extra (MediaPipe)."""
         import cv2
 
-        from .demo import _frames
-
-        cap = cv2.VideoCapture(camera)
-        if not cap.isOpened():
-            raise InputMissingError(f"camera {camera} cannot be opened")
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)  # as the demo asks of the camera
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        cap = open_camera(camera)
         self.reset()
         try:
-            rgb = ((t, cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)) for t, bgr in _frames(cv2, cap, True))
+            rgb = ((t, cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)) for t, bgr in frames(cap, live=True))
             yield from self._frames(rgb)
             yield from self.end()
         finally:
             cap.release()
 
-    def _frames(self, frames: Iterable[tuple[int, np.ndarray]]) -> Iterator[dict[str, Any]]:
+    def _frames(self, pictures: Iterable[tuple[int, np.ndarray]]) -> Iterator[dict[str, Any]]:
         """Results for (t_ms, RGB picture) frames, through the landmark backend."""
-        from .demo import frame_points
         from .landmarks.backends import make_backend
 
         if self._backend is None:
@@ -218,7 +210,7 @@ class Recognizer:
         shape: list[tuple[int, ...]] = []
 
         def seen() -> Iterator[tuple[int, np.ndarray]]:
-            for t, picture in frames:
+            for t, picture in pictures:
                 shape[:] = [picture.shape]
                 yield t, picture
 

@@ -113,7 +113,7 @@ def test_the_page_shows_the_letter_large_and_closes_when_through() -> None:
 
 
 def test_the_consent_page_of_letter_samples_has_its_own_text() -> None:
-    from finsl.demo import consent_page
+    from finsl.ui import consent_page
 
     page = consent_page("L01", (L.CONSENT_FI, L.CONSENT))
     assert page.shape == (760, 1280, 3)

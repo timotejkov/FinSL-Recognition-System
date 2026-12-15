@@ -112,8 +112,8 @@ def test_the_library_answers_as_a_recorded_test_is_scored(
     files: tuple[Path, Path, Store], tmp_path: Path
 ) -> None:
     from finsl import testset
-    from finsl.demo import TagRecogniser, save_stream
     from finsl.model.spot import answer
+    from finsl.stream import TagRecogniser, save_stream
 
     model_path, tagger_path, streams = files
     clip = streams.clip(1)
@@ -173,7 +173,7 @@ def test_the_variants_of_a_sign_are_answered_as_the_sign(files: tuple[Path, Path
 def test_pictures_go_through_the_landmark_backend(files: tuple[Path, Path, Store]) -> None:
     from collections.abc import Iterable, Iterator
 
-    from finsl.demo import frame_points
+    from finsl.stream import frame_points
 
     from .test_demo import _face, _signer_frames
 

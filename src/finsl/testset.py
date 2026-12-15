@@ -7,7 +7,7 @@ A session is a folder ``<signer>-NNN`` with
   its seed, the code version and the model and tagger files by SHA-256;
 - ``events.jsonl``: in order, each prompt as it appeared, each cut the recogniser made with
   its best signs (sign id, gloss, probability), and each key the signer pressed;
-- ``stream.npz``: the landmarks of every frame (:func:`finsl.demo.save_stream`).
+- ``stream.npz``: the landmarks of every frame (:func:`finsl.stream.save_stream`).
 
 No picture and no video is stored. The landmarks are personal data all the same.
 
@@ -439,7 +439,7 @@ def pooled(counts: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 class Cuts(Protocol):
-    """What :func:`rescore` needs of a recogniser (:class:`finsl.demo.TagRecogniser`)."""
+    """What :func:`rescore` needs of a recogniser (:class:`finsl.stream.TagRecogniser`)."""
 
     def feed(self, t_ms: int, points: np.ndarray) -> Any: ...
 

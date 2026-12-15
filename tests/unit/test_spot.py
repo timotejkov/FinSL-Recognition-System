@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from finsl.demo import Recogniser, Spotter, hand_note, replay, save_stream
+from finsl.demo import hand_note
 from finsl.errors import ConfigError, DataFormatError, InputMissingError
 from finsl.model import train as T
 from finsl.model.segment import span_rule
@@ -22,6 +22,7 @@ from finsl.model.spot import (
     window_scores,
 )
 from finsl.model.store import Store, StoreWriter, open_store
+from finsl.stream import Recogniser, Spotter, replay, save_stream
 
 from .test_demo import _stream
 from .test_model import _cv_store

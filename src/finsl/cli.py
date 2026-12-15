@@ -571,18 +571,10 @@ def cmd_model_fit(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
 
 def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    from .demo import (
-        Guide,
-        Recogniser,
-        Spotter,
-        TagRecogniser,
-        guide_items,
-        programme_items,
-        replay,
-        run,
-    )
+    from .demo import Guide, guide_items, programme_items, run
     from .landmarks.backends import make_backend
     from .model.train import load_models
+    from .stream import Recogniser, Spotter, TagRecogniser, replay
 
     model = load_models(args.model)
     settings: dict[str, Any] = {
