@@ -69,7 +69,11 @@ def test_a_session_is_a_folder_of_its_own_without_pictures(tmp_path: Path) -> No
     assert sorted(p.name for p in folder.iterdir()) == ["events.jsonl", "session.json"]
     kinds = [e["event"] for e in S.read_events(folder)]
     assert kinds == ["prompt", "cut", "cut", "cut", "finished", "end"]
-    assert S.Recording(tmp_path / "sets", "S01", {}).start().name == "S01-002"
+    assert "framing" not in header  # a recording from a video has no framing check
+    framing = {"passed": True, "shoulder_width": 0.34, "shoulders_y": 0.4, "wrists_y": [0.8, 0.8]}
+    second = S.Recording(tmp_path / "sets", "S01", {}).start(framing=framing)
+    assert second.name == "S01-002"
+    assert json.loads((second / "session.json").read_text(encoding="utf-8"))["framing"] == framing
     # A session that was deleted leaves a gap: no name is given twice.
     folder.rename(tmp_path / "gone")
     assert S.Recording(tmp_path / "sets", "S01", {}).start().name == "S01-003"

@@ -90,6 +90,84 @@ def framing_problem(points: np.ndarray) -> str | None:
     return None
 
 
+# With the hands at rest a wrist counts as in the picture down to this height of it.
+REST_INSIDE = 0.95
+FRAMING_HELD_MS = 2000
+
+
+def rest_problem(points: np.ndarray, aspect: float) -> str | None:
+    """:func:`framing_problem` for a signer whose hands are at rest, who is also told when
+    a resting hand is out of the picture: no sign is made lower than where the hands rest,
+    so a picture that holds them holds every sign."""
+    problem = framing_problem(points)
+    if problem is not None:
+        return problem
+    wrists = points[list(WRISTS)]
+    if not np.isfinite(wrists).all():
+        return "a resting hand is not found: rest both hands where the camera sees them"
+    if (wrists[:, 1] > REST_INSIDE).any():
+        return "your resting hands are below the picture: move back or tilt the camera down"
+    if (wrists[:, 0] < 0).any() or (wrists[:, 0] > aspect).any():
+        return "a resting hand is beside the picture: move to the middle or move back"
+    return None
+
+
+@dataclass
+class FramingCheck:
+    """The first step of a test recording at a camera: the signer rests their hands, and
+    the recording can start once head, shoulders and both resting hands have been in the
+    picture for ``FRAMING_HELD_MS`` without a break. Once passed it stays passed (the
+    signer moves to press the key). ``measured`` goes into the session's header."""
+
+    problem: str | None = "nobody in the picture: your shoulders must be visible"
+    passed: bool = False
+    measured: dict[str, Any] | None = None
+    _since: int | None = None
+    _rows: list[np.ndarray] = field(default_factory=list)
+
+    def feed(self, t_ms: int, points: np.ndarray, aspect: float) -> None:
+        if self.passed:
+            return
+        self.problem = rest_problem(points, aspect)
+        if self.problem is not None:
+            self._since, self._rows = None, []
+            return
+        if self._since is None:
+            self._since = t_ms
+        self._rows.append(points[[L_SHOULDER, R_SHOULDER, *WRISTS]])
+        if t_ms - self._since >= FRAMING_HELD_MS:
+            ls, rs, lw, rw = np.median(np.stack(self._rows), axis=0)
+            self.passed = True
+            self.measured = {
+                "passed": True,
+                "shoulder_width": round(float(np.linalg.norm(ls - rs)), 3),
+                "shoulders_y": round(float((ls[1] + rs[1]) / 2), 3),
+                "wrists_y": [round(float(lw[1]), 3), round(float(rw[1]), 3)],
+            }
+
+    def override(self) -> None:
+        """The operator starts the recording although the check has not passed; the
+        header says so, with what was wrong."""
+        if not self.passed:
+            self.passed = True
+            self.measured = {"passed": False, "problem": self.problem}
+
+    def lines(self) -> list[tuple[str, int]]:
+        """What the signer is told, as (text, font size)."""
+        if self.passed:
+            state = "kuva kunnossa, välilyönti: aloita / framing is fine, space: start"
+        elif self.problem is not None:
+            state = self.problem
+        else:
+            state = "hyvä, pysy hetki paikallasi / good, stay like this for a moment"
+        return [
+            ("Kuvan tarkistus / Framing check", 30),
+            ("Anna käsien levätä (sylissä tai sivuilla).", 22),
+            ("Let your hands rest (in your lap or hanging).", 22),
+            (state, 26),
+        ]
+
+
 @dataclass
 class Recogniser:
     """Segments the stream and classifies each sign."""
@@ -1035,11 +1113,13 @@ def run(
     prompted = -1  # the place in the programme of the prompt last written to the record
     finished_at: int | None = None  # when the programme of a test recording was through
     open_window(cv2)
-    if record is not None:
-        if not agreed(cv2, record.signer):
-            cap.release()
-            cv2.destroyAllWindows()
-            return
+    if record is not None and not agreed(cv2, record.signer):
+        cap.release()
+        cv2.destroyAllWindows()
+        return
+    # At a camera a recording begins with the framing check; nothing is stored before it.
+    check = FramingCheck() if record is not None and video is None else None
+    if record is not None and check is None:
         stream_path = record.start(camera_rate(cap)) / "stream.npz"
     reference: Any = None  # the open reference video and the item it belongs to
     reference_of: tuple[str, Path] | None = None
@@ -1062,6 +1142,23 @@ def run(
                 h, w = bgr.shape[:2]
             recogniser.frame_size(aspect)
             points = frame_points(parts, aspect)
+            if check is not None:
+                check.feed(t, points, aspect)
+                draw_landmarks(cv2, bgr, points, aspect)
+                # Read from where the signer sits: type as large as a third of the view holds.
+                told = guide_text(h // 3, w, [(s, n * h // 480) for s, n in check.lines()])
+                cv2.imshow(WINDOW, fitted(np.vstack([told, cv2.flip(bgr, 1)]), window))
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord("q"), 27):
+                    break
+                if key == ord("o"):
+                    check.override()
+                    print(f"framing check overridden: {check.problem}", flush=True)
+                if check.passed and key in (ord(" "), ord("o")):
+                    assert record is not None
+                    stream_path = record.start(camera_rate(cap), check.measured) / "stream.npz"
+                    check = None
+                continue
             if log is not None or record is not None:
                 stream_t.append(t)
                 stream_points.append(points)

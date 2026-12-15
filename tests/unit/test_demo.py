@@ -169,6 +169,73 @@ def test_framing_problems_are_named() -> None:
     assert "too close" in (framing_problem(close) or "")
 
 
+def _resting() -> np.ndarray:
+    """A frame with head, shoulders and both wrists in a 16:9 picture."""
+    points = _stream([0])[20][1].copy()
+    pose = features.SLICES["pose"].start
+    points[pose + features.L_WRIST] = points[pose + features.L_SHOULDER] + [0.0, 0.3]
+    points[pose + features.R_WRIST] = points[pose + features.R_SHOULDER] + [0.0, 0.3]
+    return points
+
+
+def test_resting_hands_out_of_the_picture_are_a_framing_problem() -> None:
+    from finsl.demo import rest_problem
+
+    pose = features.SLICES["pose"].start
+    ok = _resting()
+    assert rest_problem(ok, 16 / 9) is None
+    low = ok.copy()
+    low[pose + features.R_WRIST, 1] = 0.97
+    assert "below" in (rest_problem(low, 16 / 9) or "")
+    beside = ok.copy()
+    beside[pose + features.L_WRIST, 0] = 16 / 9 + 0.01
+    assert "beside" in (rest_problem(beside, 16 / 9) or "")
+    lost = ok.copy()
+    lost[pose + features.L_WRIST] = np.nan
+    assert "not found" in (rest_problem(lost, 16 / 9) or "")
+    headless = ok.copy()
+    headless[pose, 1] = -0.1
+    assert "head" in (rest_problem(headless, 16 / 9) or "")
+
+
+def test_the_framing_check_passes_after_two_unbroken_seconds_and_stays_passed() -> None:
+    from finsl.demo import FRAMING_HELD_MS, FramingCheck
+
+    pose = features.SLICES["pose"].start
+    ok, low = _resting(), _resting()
+    low[pose + features.R_WRIST, 1] = 1.2
+    check = FramingCheck()
+    assert not check.passed and check.problem
+    for t in range(0, FRAMING_HELD_MS, 40):
+        check.feed(t, ok, 16 / 9)
+    assert not check.passed and check.problem is None
+    check.feed(FRAMING_HELD_MS - 40, low, 16 / 9)  # a break: the two seconds start again
+    assert "below" in (check.problem or "")
+    for t in range(FRAMING_HELD_MS, 2 * FRAMING_HELD_MS, 40):
+        check.feed(t, ok, 16 / 9)
+    assert not check.passed
+    check.feed(2 * FRAMING_HELD_MS, ok, 16 / 9)
+    assert check.passed and check.measured is not None and check.measured["passed"]
+    width = float(np.linalg.norm(ok[pose + features.L_SHOULDER] - ok[pose + features.R_SHOULDER]))
+    assert check.measured["shoulder_width"] == round(width, 3)
+    assert len(check.measured["wrists_y"]) == 2
+    check.feed(2 * FRAMING_HELD_MS + 40, low, 16 / 9)  # the signer reaches for the key
+    assert check.passed and "space" in check.lines()[-1][0]
+
+
+def test_an_overridden_framing_check_says_so_in_what_it_measured() -> None:
+    from finsl.demo import FramingCheck
+
+    low = _resting()
+    low[features.SLICES["pose"].start + features.R_WRIST, 1] = 1.2
+    check = FramingCheck()
+    check.feed(0, low, 16 / 9)
+    check.override()
+    assert check.passed
+    assert check.measured == {"passed": False, "problem": check.problem}
+    assert "below" in check.measured["problem"]
+
+
 def test_the_input_ending_closes_the_sign_in_progress() -> None:
     seg = Segmenter(aspect=1.0)
     for t, p in _stream([2])[:40]:

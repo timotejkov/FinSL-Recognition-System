@@ -113,8 +113,11 @@ class Recording:
         taken = [int(p.name[-3:]) for p in self.root.glob(f"{self.signer}-[0-9][0-9][0-9]")]
         return max(taken, default=0) + 1
 
-    def start(self, camera: dict[str, Any] | None = None) -> Path:
-        """Make the session folder; ``camera`` is what was measured of the camera."""
+    def start(
+        self, camera: dict[str, Any] | None = None, framing: dict[str, Any] | None = None
+    ) -> Path:
+        """Make the session folder; ``camera`` is what was measured of the camera and
+        ``framing`` what the framing check before the recording found (None: no check)."""
         self.root.mkdir(parents=True, exist_ok=True)
         self.folder = self.root / f"{self.signer}-{self.number():03d}"
         self.folder.mkdir()
@@ -127,6 +130,7 @@ class Recording:
                 "consent": self.consent,
                 "code_version": __version__,
                 "camera": camera,
+                **({} if framing is None else {"framing": framing}),
                 **self.header,
             },
         )
