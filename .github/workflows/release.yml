@@ -19,8 +19,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv build
+      # uv writes a .gitignore into dist/; it is not a release file.
       - name: Checksums
-        run: cd dist && sha256sum * > SHA256SUMS
+        run: rm -f dist/.gitignore && cd dist && sha256sum * > SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
