@@ -94,9 +94,12 @@ def test_the_caller_chooses_what_is_answered(files: tuple[Path, Path, Store]) ->
         assert heard["status"] == ("recognised" if leads else "unknown")
     assert strict[0]["status"] == "unknown"
     # A lead no sign can have: strict then refuses nothing more than without it.
-    rec.lead = 1e9
+    rec.strict_lead = 1e9
     assert [r["status"] for r in rec.recognize_points(times, clip)] == [r["status"] for r in one]
-    rec.lead = 1.0
+    for bad in (0.5, float("nan")):
+        with pytest.raises(ConfigError, match="strict_lead"):
+            rec.strict_lead = bad
+    rec.strict_lead = 1.0
     # The first N signs of the model, and a threshold nothing reaches.
     rec.strict = False
     rec.listen_for(2)
@@ -213,8 +216,8 @@ def test_the_recogniser_refuses_what_it_cannot_use(files: tuple[Path, Path, Stor
         Recognizer.load([model_path], tagger_path, min_confidence=1.5)
     with pytest.raises(ConfigError, match="min_signing"):
         Recognizer.load([model_path], tagger_path, min_signing=0)
-    with pytest.raises(ConfigError, match="lead"):
-        Recognizer.load([model_path], tagger_path, strict=True, lead=0.5)
+    with pytest.raises(ConfigError, match="strict_lead"):
+        Recognizer.load([model_path], tagger_path, strict=True, strict_lead=0.5)
     assert Recognizer.load([model_path], tagger_path, min_signing=0.3)._live.min_signing == 0.3
     with pytest.raises(ConfigError, match="at least one model"):
         Recognizer.load([], tagger_path)

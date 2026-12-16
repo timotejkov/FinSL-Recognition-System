@@ -77,11 +77,13 @@ class Recognizer:
             ``unknown`` even when a sign in the vocabulary passes ``min_confidence``. For
             a caller that listens for a few signs while others are made too. Can be set
             at any time.
-        lead: With ``strict``: how many times likelier than the best sign in the
+        strict_lead: With ``strict``: how many times likelier than the best sign in the
             vocabulary the outside sign must be for the status to be ``unknown``. At 1
             any lead counts; 2 answers signs whose look-alike is outside the vocabulary,
-            and answers more signs the model was never trained on. Can be set at any
-            time.
+            and answers more signs the model was never trained on. A result can then be
+            ``recognised`` although the model's likeliest sign is outside the vocabulary:
+            ``probability`` leaves that sign out, as it does without ``strict``. Can be
+            set at any time; a value below 1 is refused.
         min_signing: A frame belongs to a sign when the tagger's probability of a sign
             is above this. A lower value finds signs the tagger is less sure of, such as
             signs whose hands leave the picture at the bottom, and cuts more movements
@@ -102,7 +104,7 @@ class Recognizer:
         vocabulary: int | list[str] | None = None,
         min_confidence: float = 0.5,
         strict: bool = False,
-        lead: float = 1.0,
+        strict_lead: float = 1.0,
         min_signing: float = MIN_SIGNING,
         hand: str = "right",
         candidates: int = 5,
@@ -111,8 +113,6 @@ class Recognizer:
     ) -> None:
         if not 0 <= min_confidence <= 1:
             raise ConfigError("min_confidence must be between 0 and 1")
-        if lead < 1:
-            raise ConfigError("lead must be 1 or more")
         if not 0 < min_signing < 1:
             raise ConfigError("min_signing must be between 0 and 1")
         if isinstance(model, LetterModel) and min_signing != MIN_SIGNING:
@@ -132,7 +132,7 @@ class Recognizer:
             )
         self.model, self.tagger = model, tagger
         self.min_confidence, self.strict, self.hand = min_confidence, strict, hand
-        self.lead = lead
+        self.strict_lead = strict_lead
         self.min_signing = min_signing
         self.candidates, self.model_id = candidates, model_id
         self._landmarks = landmarks or {}
@@ -171,6 +171,16 @@ class Recognizer:
         model, cutter = load_letters(paths[0]), load_tagger(paths[1])
         digest = "+".join(sha256_file(p)[:12] for p in paths)
         return cls(model, cutter, model_id=digest, **settings)
+
+    @property
+    def strict_lead(self) -> float:
+        return self._strict_lead
+
+    @strict_lead.setter
+    def strict_lead(self, value: float) -> None:
+        if not value >= 1:
+            raise ConfigError("strict_lead must be 1 or more")
+        self._strict_lead = float(value)
 
     def listen_for(self, vocabulary: int | list[str] | None) -> None:
         """Change the signs that may be answered. See ``vocabulary`` on the class."""
@@ -289,7 +299,12 @@ class Recognizer:
             None
             if probs is None
             else answer(
-                probs, self._allowed, self.min_confidence, self.strict, self._sign_of, self.lead
+                probs,
+                self._allowed,
+                self.min_confidence,
+                self.strict,
+                self._sign_of,
+                self._strict_lead,
             )
         )
         ranked: list[dict[str, Any]] = []

@@ -268,7 +268,7 @@ def test_a_session_is_counted_for_a_caller_that_listens_for_some_signs() -> None
     # Strict: the sign that leads the outside prompt is not listened for, so no answer.
     assert S.heard(rows, probs, signs, [0, 1], 0.3, strict=True)["last"]["outside_answered"] == 0
     # It leads 0.7 to 0.2: a lead of 4 lets the answer through again.
-    lenient = S.heard(rows, probs, signs, [0, 1], 0.3, strict=True, lead=4)
+    lenient = S.heard(rows, probs, signs, [0, 1], 0.3, strict=True, strict_lead=4)
     assert lenient["last"]["outside_answered"] == 1
     assert S.heard(rows, probs, signs, [0, 1], 0.7)["last"]["answered"] == 1
     twice = S.pooled([got, got])

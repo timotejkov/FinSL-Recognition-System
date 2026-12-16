@@ -273,7 +273,7 @@ def answer(
     threshold: float,
     strict: bool = False,
     sign_of: list[int] | None = None,
-    lead: float = 1.0,
+    strict_lead: float = 1.0,
 ) -> tuple[int, float] | None:
     """The answer for a cut sign when only the classes ``allowed`` (valid indices into the
     model's classes) may be answered, or None for "unknown". ``probs`` are the
@@ -296,14 +296,19 @@ def answer(
     On held-out dictionary videos with 20 of 30 signs allowed this let 2% of the other
     signs through instead of 6%, and answered 80% of the allowed ones instead of 90%.
 
-    ``lead`` softens ``strict``: the sign that is not allowed must be more than ``lead``
-    times as likely as the likeliest allowed one. At 1 any lead counts. A sign and its
-    look-alike often lie close together, and a caller that listens for one of the two
-    then gets no answer for it; a ``lead`` of 2 answers those."""
+    ``strict_lead`` softens ``strict``: the sign that is not allowed must be more than
+    ``strict_lead`` times as likely as the likeliest allowed one. At 1 any lead counts. A
+    sign and its look-alike often lie close together, and a caller that listens for one of
+    the two then gets no answer for it; a lead of 2 answers those. On videos of people
+    outside the training data it let 2.5% of the other vocabulary signs through instead
+    of 2.0%, and gave about 10% of signs the model was never trained on an answer instead
+    of 8%. An answer can then be a sign that is not the model's likeliest one: its
+    probability still leaves out what the model gives to signs that are not allowed, so
+    it does not say how close the other sign was."""
     if not allowed or len(set(allowed)) != len(allowed):
         raise ValueError("allowed must name at least one class, each once")
-    if lead < 1:
-        raise ValueError("lead must be 1 or more")
+    if not strict_lead >= 1:
+        raise ValueError("strict_lead must be 1 or more")
     p = np.asarray(probs, dtype=np.float64)
     if sign_of is not None:
         if len(sign_of) != len(p):
@@ -320,7 +325,7 @@ def answer(
         return None
     if strict:
         others = sorted(set(range(len(p))) - set(allowed))
-        if others and by_sign(p, others, sign_of)[0][1] > lead * mass:
+        if others and by_sign(p, others, sign_of)[0][1] > strict_lead * mass:
             return None
     confidence = mass / total
     return (variant, confidence) if confidence >= threshold else None
