@@ -29,7 +29,7 @@ data_sources:
   - name: ASL Citizen (https://www.microsoft.com/en-us/research/project/asl-citizen/)
     owner: Microsoft Research
     licence: ASL Citizen dataset licence
-    use: second training task of the development models of 2026-12-15 (landmarks); its terms allow non-commercial research and no redistribution of the data; not needed by the code in this repository
+    use: second training task of the models of 2026-12-15 and release v0.1.0 (landmarks); its terms allow non-commercial research and no redistribution of the data; not needed by the code in this repository
   - name: GESRes (Gesture Exploration and Synthesis Resource), the videos it licenses for reuse
     owner: Hensel, Cheng and Marsella; hosted on OSF (doi:10.17605/OSF.IO/9ZKFM)
     licence: CC-BY-NC-SA-4.0

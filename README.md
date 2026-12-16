@@ -8,13 +8,13 @@ The repository holds the recognition core: the tools that prepare the data, the 
 
 ## Status
 
-Under development. The code is public, and the models the project is currently testing are published as a [development pre-release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-15). They do not meet the accuracy target yet and will be replaced; see [Quick start](#quick-start). To train your own, use the sources listed under [Data](#data).
+First release: [v0.1.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0), with trained models for 192 signs made one at a time; see [Quick start](#quick-start). On public videos from sources outside the training data they come close to the accuracy target (on the same videos their settings were chosen on, so these figures are likely somewhat high), but they have not yet been tested against it with fluent signers at a camera, which needs at least three ([#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119)). To train your own, use the sources listed under [Data](#data).
 
 | Part | State |
 | --- | --- |
 | Data import, landmark extraction, data audit | Working |
 | Sign classifier: training and testing on signers it has never seen | Working; close to the accuracy target at 30 to 50 signs, see [Results so far](#results-so-far) |
-| Camera demo | Working, not yet formally tested with signers |
+| Camera demo | Working; tested with one fluent signer during development, test with three or more to come |
 | Interface for other programs (`finsl.Recognizer`) | Working for single signs |
 | Finding where signs start and end in continuous signing | Built, accuracy not yet good enough |
 | Larger vocabulary, test set recorded with fluent signers | In progress |
@@ -27,14 +27,14 @@ Requirements and milestones are in the [PRD](https://github.com/timotejkov/FinSL
 
 ## Quick start
 
-This runs the published development models on your camera, without any training. The models know 192 signs made one at a time. They are not a release: expect signs without an answer and some wrong answers. [docs/evaluation.md](docs/evaluation.md) says how well they do.
+This runs the released models on your camera, without any training. The models know 192 signs made one at a time. Expect signs without an answer and some wrong answers; [Results so far](#results-so-far) says how often.
 
 You need Python 3.10, 3.11 or 3.12 on Linux, macOS or Windows. On Linux, also install the system libraries `libgl1`, `libegl1` and `libgles2`.
 
 1. Install the package and fetch the MediaPipe landmark model:
 
    ```bash
-   git clone https://github.com/timotejkov/FinSL-Recognition-System.git
+   git clone --branch v0.1.0 https://github.com/timotejkov/FinSL-Recognition-System.git
    cd FinSL-Recognition-System
    python -m venv .venv
    source .venv/bin/activate          # on Windows: .venv\Scripts\activate
@@ -44,19 +44,21 @@ You need Python 3.10, 3.11 or 3.12 on Linux, macOS or Windows. On Linux, also in
 
    `finsl --version` should now print a version number.
 
-2. Download the four `.pt` files from the [development pre-release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-15) into one folder. Read the licence note below before you use them.
+2. Download the four `.pt` files from the [release v0.1.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0) into one folder. `SHA256SUMS.txt` there lets you check them. Read the licence note below before you use them.
 
 3. Start the demo from that folder:
 
    ```bash
-   finsl demo --model sign-model-209-seed0.pt sign-model-209-seed1.pt sign-model-209-seed2.pt --tagger sign-finder.pt --single-signs --min-confidence 0.3
+   finsl demo --model sign-model-209-seed0.pt sign-model-209-seed1.pt sign-model-209-seed2.pt --tagger sign-finder.pt --single-signs --min-confidence 0.3 --min-signing 0.3
    ```
+
+   The demo listens for all 192 signs. The figures under [Results so far](#results-so-far) are for a program that listens for 30 signs at a time; see [Using it from your own program](#using-it-from-your-own-program).
 
 4. Sit so that your head, your shoulders and both hands are in the picture, also when your hands rest. Make one sign, then lower your hands and keep them down. The answer appears about a second after the hands stop. Press `q` to quit.
 
 On macOS the terminal needs camera permission (System Settings > Privacy & Security > Camera). Left-handed signers add `--hand left`.
 
-**Licence of the models.** The models are under CC BY-NC-SA 4.0: non-commercial use only. Clips of the ASL Citizen dataset, which Microsoft licenses for non-commercial research, were used in training. The project gives no assurance that a use beyond non-commercial research fits that dataset's terms. The [models of 2026-12-14](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-14), trained without ASL Citizen, stay available and are used the same way. Each pre-release has a model card that says what the models were trained on and how they were measured.
+**Licence of the models.** The models are under CC BY-NC-SA 4.0: non-commercial use only. Clips of the ASL Citizen dataset, which Microsoft licenses for non-commercial research, were used in training. The project gives no assurance that a use beyond non-commercial research fits that dataset's terms. The development [models of 2026-12-14](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/models-dev-2026-12-14), trained without ASL Citizen, stay available and are used the same way. The release has a model card that says what the models were trained on and how they were measured.
 
 The same files work from your own program; see [Using it from your own program](#using-it-from-your-own-program).
 
@@ -112,7 +114,18 @@ The full method is in [docs/evaluation.md](docs/evaluation.md).
 
 ## Results so far
 
-Single signs from dictionary videos of signers the model was not trained on, with a confidence cut-off of 0.3:
+**The released models**, with the settings of [Using it from your own program](#using-it-from-your-own-program), on 259 single-sign videos from sources outside the training data (the Kipo corpus lexicon of Suomen Signbank, the archived Suvi dictionary and SignWiki Suomi), listening for 30 signs at a time:
+
+| | Share |
+| --- | --- |
+| Listened signs that get an answer | 89% |
+| Answers that are right | 96% |
+| Other signs of the vocabulary that get an answer | 3% |
+| Signs the models were never trained on that get an answer | about 10% |
+
+The settings were chosen on these same videos, so the figures are likely somewhat high; the per-source figures are in [docs/evaluation.md](docs/evaluation.md#the-released-models). These are figures on public videos, not the test of the accuracy target, which is made with fluent signers at a camera ([#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119)). The target is an answer for at least 90% of the signs with at least 95% of the answers right and at most 5% of other signs answered.
+
+**Earlier figures.** Single signs from dictionary videos of signers the model was not trained on, with a confidence cut-off of 0.3:
 
 | Vocabulary | Videos | First answer right, no cut-off | Signs answered | Answers right |
 | --- | --- | --- | --- | --- |
@@ -207,7 +220,7 @@ finsl demo --model work/model/model.pt --tagger work/tagger/tagger.pt
 
 The first command stores whole recordings with the positions of their tokens, which is what the tagger learns from. Continuous signing is under development and makes more mistakes than signing one sign at a time. When you sign one sign at a time with a pause in between, add `--single-signs`: a sign is then never split, and it ends after 0.6 s without signing.
 
-The sign finder takes a frame for part of a sign when its probability of a sign is above 0.5. It is less sure of a sign when the hands leave the picture at the bottom, which the recordings it learnt from never show. Framing comes first: keep both hands in the picture, also at rest. For signs it still misses, lower the line with `--min-signing 0.3`. On 259 dictionary videos of people outside the training data, the videos in which no sign was found fell from 19 to 2 with that value. It has a cost: on 101 minutes of footage without signing the finder cut 1,246 movements instead of 1,134, although the answers shown stayed at 29, and signs the model does not know were answered in 7.9% of videos instead of 7.5% (#164). This has not been measured on webcam recordings yet, so the default stays at 0.5.
+The sign finder takes a frame for part of a sign when its probability of a sign is above 0.5. It is less sure of a sign when the hands leave the picture at the bottom, which the recordings it learnt from never show. Framing comes first: keep both hands in the picture, also at rest. For signs it still misses, lower the line with `--min-signing 0.3`. On 259 dictionary videos of people outside the training data, the videos in which no sign was found fell from 19 to 2 with that value. It has a cost: on 101 minutes of footage without signing the finder cut 1,246 movements instead of 1,134, although the answers shown stayed at 29, and signs the model does not know were answered in 7.9% of videos instead of 7.5% (#164). The release's settings use 0.3, chosen on those videos; the default stays at 0.5 until the value has been measured on webcam recordings of new signers.
 
 ## Using it from your own program
 
@@ -229,6 +242,20 @@ The package gives your program a result for every sign a person makes, with a pa
        if result["status"] == "recognised":
            best = result["candidates"][0]
            print(best["sign"], best["p"])
+   ```
+
+3. With the models of the [release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0), these are the settings it was measured with:
+
+   ```python
+   rec = Recognizer.load(
+       models=["sign-model-209-seed0.pt", "sign-model-209-seed1.pt", "sign-model-209-seed2.pt"],
+       tagger="sign-finder.pt",
+       vocabulary=30,                    # or the signs your program asks for
+       min_confidence=0.3,
+       strict=True,                      # other signs are refused ...
+       strict_lead=2,                    # ... when they are more than twice as likely
+       min_signing=0.3,                  # finds signs the sign finder is less sure of
+   )
    ```
 
 Each result is a dictionary:
