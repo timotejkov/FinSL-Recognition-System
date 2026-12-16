@@ -53,9 +53,21 @@ Corpus signs, cut by the annotators' marks, from signers the models were not tra
 
 The corpus figures are recorded in [#14](https://github.com/timotejkov/FinSL-Recognition-System/issues/14) and the dictionary figures in [#61](https://github.com/timotejkov/FinSL-Recognition-System/issues/61). Finding the signs in continuous signing has no accepted figure yet ([#85](https://github.com/timotejkov/FinSL-Recognition-System/issues/85)), and accuracy with live users has so far been measured with one signer ([#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119)); both tables above predate the models of 2026-12-15.
 
+### The released models
+
+The [release v0.1.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0) holds the recipe 2 models of 2026-12-15 (the same files as that development pre-release) and is meant to be used with `vocabulary=30, min_confidence=0.3, strict=True, strict_lead=2, min_signing=0.3`. These settings were chosen on public videos only, each with its decision rule fixed before its result was read, and registered for the next test signers on [#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119):
+
+| Settings, first 30 signs and 20 random sets of 30 | Listened signs answered | Answers right | Other vocabulary signs answered |
+| --- | --- | --- | --- |
+| Firmer refusal (`strict=True`) | 77.6% | 96.3% | 2.0% |
+| ... with `strict_lead=2` | 80.8% | 96.2% | 2.5% |
+| ... and `min_signing=0.3` (the release) | 89.1% | 96.4% | 3.0% |
+
+The videos are 259 single signs of people in no training data: 122 from the Kipo corpus lexicon of Suomen Signbank, 105 from the archived Suvi dictionary and 32 from SignWiki Suomi. Signs the models were never trained on get one of the 30 signs as an answer in 10.5% of 1,112 Suvi videos, 7.9% of 979 SignWiki videos and 11.0% of 698 dictionary videos held apart. On 101 minutes of people talking and gesturing without signing, 33 movements got an answer. The reasons for the choices are in [#164](https://github.com/timotejkov/FinSL-Recognition-System/issues/164) and [#167](https://github.com/timotejkov/FinSL-Recognition-System/issues/167).
+
 ### One live signer
 
-One fluent signer outside the training data made the signs at a camera, in two recordings with three rounds in all. The recogniser listened only for the model's first 30 signs, with a confidence cut-off of 0.3. "Strict" means `strict=True` in `finsl.Recognizer`: a movement the model takes for a sign outside the 30 gets no answer.
+One fluent signer outside the training data made the signs at a camera, in two recordings with three rounds in all. These recordings are now used to find out why signs fail, so they no longer count for the accuracy target. With the release's settings 81 of the 99 prompts for the 30 signs got an answer, 78 of them right, and 1 of the 51 prompts for other signs. The recogniser listened only for the model's first 30 signs, with a confidence cut-off of 0.3. "Strict" means `strict=True` in `finsl.Recognizer`: a movement the model takes for a sign outside the 30 gets no answer.
 
 | Models | Prompts for the 30 signs answered | Answers right | Prompts for other signs wrongly answered |
 | --- | --- | --- | --- |
@@ -65,7 +77,7 @@ One fluent signer outside the training data made the signs at a camera, in two r
 
 The target is an answer for 90% of the signs, so expect signs without an answer, and some wrong answers. One signer is not a reliable figure. The recordings and the scoring rule are recorded in [#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119).
 
-The development models recognise 192 signs (209 classes, because several forms of one word count as one sign). The demo command in the README's quick start listens for all of them and is not strict. There is no live figure for the models in that setting; the figures above need `finsl.Recognizer` with `vocabulary=30, strict=True, min_confidence=0.3`.
+The models recognise 192 signs (209 classes, because several forms of one word count as one sign). The demo command in the README's quick start listens for all of them and is not strict. There is no figure for the models in that setting; the figures above need `finsl.Recognizer` with `vocabulary=30` and the settings given.
 
 ## Measuring a model of your own
 
