@@ -8,7 +8,7 @@ The repository holds the recognition core: the tools that prepare the data, the 
 
 ## Status
 
-First release: [v0.1.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0), with trained models for 192 signs made one at a time; see [Quick start](#quick-start). On public videos of people outside the training data they come close to the accuracy target, but they have not yet been tested against it with fluent signers at a camera, which needs at least three ([#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119)). To train your own, use the sources listed under [Data](#data).
+First release: [v0.1.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0), with trained models for 192 signs made one at a time; see [Quick start](#quick-start). On public videos from sources outside the training data they come close to the accuracy target (on the same videos their settings were chosen on, so these figures are likely somewhat high), but they have not yet been tested against it with fluent signers at a camera, which needs at least three ([#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119)). To train your own, use the sources listed under [Data](#data).
 
 | Part | State |
 | --- | --- |
@@ -34,7 +34,7 @@ You need Python 3.10, 3.11 or 3.12 on Linux, macOS or Windows. On Linux, also in
 1. Install the package and fetch the MediaPipe landmark model:
 
    ```bash
-   git clone https://github.com/timotejkov/FinSL-Recognition-System.git
+   git clone --branch v0.1.0 https://github.com/timotejkov/FinSL-Recognition-System.git
    cd FinSL-Recognition-System
    python -m venv .venv
    source .venv/bin/activate          # on Windows: .venv\Scripts\activate
@@ -114,16 +114,16 @@ The full method is in [docs/evaluation.md](docs/evaluation.md).
 
 ## Results so far
 
-**The released models**, with the settings of [Using it from your own program](#using-it-from-your-own-program), on 259 single-sign videos of people in no training data (from the Kipo corpus lexicon of Suomen Signbank, the archived Suvi dictionary and SignWiki Suomi), listening for 30 signs at a time:
+**The released models**, with the settings of [Using it from your own program](#using-it-from-your-own-program), on 259 single-sign videos from sources outside the training data (the Kipo corpus lexicon of Suomen Signbank, the archived Suvi dictionary and SignWiki Suomi), listening for 30 signs at a time:
 
 | | Share |
 | --- | --- |
 | Listened signs that get an answer | 89% |
 | Answers that are right | 96% |
 | Other signs of the vocabulary that get an answer | 3% |
-| Signs the models were never trained on that get an answer | 8 to 11% |
+| Signs the models were never trained on that get an answer | about 10% |
 
-These are figures on public videos, not the test of the accuracy target, which is made with fluent signers at a camera ([#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119)). The target is an answer for at least 90% of the signs with at least 95% of the answers right and at most 5% of other signs answered.
+The settings were chosen on these same videos, so the figures are likely somewhat high; the per-source figures are in [docs/evaluation.md](docs/evaluation.md#the-released-models). These are figures on public videos, not the test of the accuracy target, which is made with fluent signers at a camera ([#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119)). The target is an answer for at least 90% of the signs with at least 95% of the answers right and at most 5% of other signs answered.
 
 **Earlier figures.** Single signs from dictionary videos of signers the model was not trained on, with a confidence cut-off of 0.3:
 

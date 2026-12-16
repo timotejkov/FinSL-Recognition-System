@@ -55,7 +55,7 @@ The corpus figures are recorded in [#14](https://github.com/timotejkov/FinSL-Rec
 
 ### The released models
 
-The [release v0.1.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0) holds the recipe 2 models of 2026-12-15 (the same files as that development pre-release) and is meant to be used with `vocabulary=30, min_confidence=0.3, strict=True, strict_lead=2, min_signing=0.3`. These settings were chosen on public videos only, each with its decision rule fixed before its result was read, and registered for the next test signers on [#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119):
+The [release v0.1.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0) holds the recipe 2 models of 2026-12-15 (the same files as that development pre-release) and is meant to be used with `vocabulary=30, min_confidence=0.3, strict=True, strict_lead=2, min_signing=0.3`. These settings were chosen on public videos only, each with its decision rule fixed before its result was read, and registered for the next test signers on [#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119). The fixed rules protect the choice, not the level: the figures below are measured on the same videos the settings were chosen on, so they are likely somewhat high. The registration gives the gain of the lower sign-finder line with an interval: with `strict_lead=2`, 8.1 points more of the listened signs answered and right (95% interval 3.3 to 13.9).
 
 | Settings, first 30 signs and 20 random sets of 30 | Listened signs answered | Answers right | Other vocabulary signs answered |
 | --- | --- | --- | --- |
@@ -63,11 +63,13 @@ The [release v0.1.0](https://github.com/timotejkov/FinSL-Recognition-System/rele
 | ... with `strict_lead=2` | 80.8% | 96.2% | 2.5% |
 | ... and `min_signing=0.3` (the release) | 89.1% | 96.4% | 3.0% |
 
-The videos are 259 single signs of people in no training data: 122 from the Kipo corpus lexicon of Suomen Signbank, 105 from the archived Suvi dictionary and 32 from SignWiki Suomi. Signs the models were never trained on get one of the 30 signs as an answer in 10.5% of 1,112 Suvi videos, 7.9% of 979 SignWiki videos and 11.0% of 698 dictionary videos held apart. On 101 minutes of people talking and gesturing without signing, 33 movements got an answer. The reasons for the choices are in [#164](https://github.com/timotejkov/FinSL-Recognition-System/issues/164) and [#167](https://github.com/timotejkov/FinSL-Recognition-System/issues/167).
+The videos are 259 single signs from sources outside the training data: 122 from the Kipo corpus lexicon of Suomen Signbank, 105 from the archived Suvi dictionary and 32 from SignWiki Suomi. The test videos share no file and no dictionary entry with the training videos. The sources do not record who signs each video, so that the signers are not among the training signers rests on the sources being separate recordings, not on a check of each person. Signs the models were never trained on get one of the 30 signs as an answer in 10.5% of 1,112 Suvi videos, 7.9% of 979 SignWiki videos and 11.0% of 698 dictionary videos held apart. On 101 minutes of people talking and gesturing without signing, 33 movements got an answer. The reasons for the choices are in [#164](https://github.com/timotejkov/FinSL-Recognition-System/issues/164) and [#167](https://github.com/timotejkov/FinSL-Recognition-System/issues/167).
 
 ### One live signer
 
 One fluent signer outside the training data made the signs at a camera, in two recordings with three rounds in all. These recordings are now used to find out why signs fail, so they no longer count for the accuracy target. With the release's settings 81 of the 99 prompts for the 30 signs got an answer, 78 of them right, and 1 of the 51 prompts for other signs. The recogniser listened only for the model's first 30 signs, with a confidence cut-off of 0.3. "Strict" means `strict=True` in `finsl.Recognizer`: a movement the model takes for a sign outside the 30 gets no answer.
+
+Earlier readings of the same recordings, under the rules of their time:
 
 | Models | Prompts for the 30 signs answered | Answers right | Prompts for other signs wrongly answered |
 | --- | --- | --- | --- |
