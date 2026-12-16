@@ -287,6 +287,7 @@ def test_cut_signs_are_named_by_the_classifier(
         "variants": model.glosses,
         "threshold": 0.0,
         "strict": False,
+        "lead": 1.0,
     }
     assert doc["pooled"] == session["heard"] and doc["min_signing"] == 0.5
     assert session["heard"]["last"] == {
@@ -310,6 +311,14 @@ def test_cut_signs_are_named_by_the_classifier(
     with np.load(tmp_path / "p" / "S01-001.npz") as kept:
         assert kept["probs"].shape == (len(whole), len(model.signs))
         assert kept["signs"].tolist() == model.signs
+    # The lead softens --strict, so it goes with it and is recorded beside it.
+    assert main(["demo", *files, *both, *listening, "--lead", "2"]) == 2
+    assert main(["demo", *files, "--single-signs", "--strict", "--lead", "2"]) == 2
+    capsys.readouterr()
+    assert main(["demo", *files, *both, *listening, "--strict", "--lead", "2"]) == 0
+    assert json.loads(capsys.readouterr().out)["listening"]["lead"] == 2.0
+    with pytest.raises(SystemExit):
+        main(["demo", *files, *both, *listening, "--strict", "--lead", "0.5"])
 
 
 def test_tagger_refuses_what_it_cannot_use(streams: Store, tmp_path: Path) -> None:

@@ -610,6 +610,13 @@ def test_an_answer_is_given_among_the_allowed_signs_only() -> None:
     # A sign that is not listened for leads: an answer all the same, unless strict.
     assert answer(probs, [1, 2], 0.3, strict=True) is None
     assert answer(probs, [0, 2], 0.3, strict=True) == (0, pytest.approx(0.5 / 0.66))
+    # With a lead the outside sign (0.5) must be that many times likelier than the best
+    # allowed one (0.3): at 2 it is not, so the allowed sign answers as without strict.
+    assert answer(probs, [1, 2], 0.3, strict=True, lead=1.6) is None
+    assert answer(probs, [1, 2], 0.3, strict=True, lead=2) == answer(probs, [1, 2], 0.3)
+    assert answer(probs, [1, 2], 0.3, lead=2) == answer(probs, [1, 2], 0.3)  # no effect alone
+    with pytest.raises(ValueError, match="lead"):
+        answer(probs, [1, 2], 0.3, strict=True, lead=0.5)
     # A cut without hands has no probabilities.
     assert answer(np.full(4, np.nan), [0, 1], 0.0) is None
     # A tie with the extra class is no answer.

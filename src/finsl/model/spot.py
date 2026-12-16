@@ -273,6 +273,7 @@ def answer(
     threshold: float,
     strict: bool = False,
     sign_of: list[int] | None = None,
+    lead: float = 1.0,
 ) -> tuple[int, float] | None:
     """The answer for a cut sign when only the classes ``allowed`` (valid indices into the
     model's classes) may be answered, or None for "unknown". ``probs`` are the
@@ -293,9 +294,16 @@ def answer(
     ``strict`` is for a caller that listens for some signs while others are made too: it
     is also "unknown" when a sign that is not allowed is likelier than every allowed one.
     On held-out dictionary videos with 20 of 30 signs allowed this let 2% of the other
-    signs through instead of 6%, and answered 80% of the allowed ones instead of 90%."""
+    signs through instead of 6%, and answered 80% of the allowed ones instead of 90%.
+
+    ``lead`` softens ``strict``: the sign that is not allowed must be more than ``lead``
+    times as likely as the likeliest allowed one. At 1 any lead counts. A sign and its
+    look-alike often lie close together, and a caller that listens for one of the two
+    then gets no answer for it; a ``lead`` of 2 answers those."""
     if not allowed or len(set(allowed)) != len(allowed):
         raise ValueError("allowed must name at least one class, each once")
+    if lead < 1:
+        raise ValueError("lead must be 1 or more")
     p = np.asarray(probs, dtype=np.float64)
     if sign_of is not None:
         if len(sign_of) != len(p):
@@ -312,7 +320,7 @@ def answer(
         return None
     if strict:
         others = sorted(set(range(len(p))) - set(allowed))
-        if others and by_sign(p, others, sign_of)[0][1] > mass:
+        if others and by_sign(p, others, sign_of)[0][1] > lead * mass:
             return None
     confidence = mass / total
     return (variant, confidence) if confidence >= threshold else None

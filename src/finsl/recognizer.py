@@ -77,6 +77,11 @@ class Recognizer:
             ``unknown`` even when a sign in the vocabulary passes ``min_confidence``. For
             a caller that listens for a few signs while others are made too. Can be set
             at any time.
+        lead: With ``strict``: how many times likelier than the best sign in the
+            vocabulary the outside sign must be for the status to be ``unknown``. At 1
+            any lead counts; 2 answers signs whose look-alike is outside the vocabulary,
+            and answers more signs the model was never trained on. Can be set at any
+            time.
         min_signing: A frame belongs to a sign when the tagger's probability of a sign
             is above this. A lower value finds signs the tagger is less sure of, such as
             signs whose hands leave the picture at the bottom, and cuts more movements
@@ -97,6 +102,7 @@ class Recognizer:
         vocabulary: int | list[str] | None = None,
         min_confidence: float = 0.5,
         strict: bool = False,
+        lead: float = 1.0,
         min_signing: float = MIN_SIGNING,
         hand: str = "right",
         candidates: int = 5,
@@ -105,6 +111,8 @@ class Recognizer:
     ) -> None:
         if not 0 <= min_confidence <= 1:
             raise ConfigError("min_confidence must be between 0 and 1")
+        if lead < 1:
+            raise ConfigError("lead must be 1 or more")
         if not 0 < min_signing < 1:
             raise ConfigError("min_signing must be between 0 and 1")
         if isinstance(model, LetterModel) and min_signing != MIN_SIGNING:
@@ -124,6 +132,7 @@ class Recognizer:
             )
         self.model, self.tagger = model, tagger
         self.min_confidence, self.strict, self.hand = min_confidence, strict, hand
+        self.lead = lead
         self.min_signing = min_signing
         self.candidates, self.model_id = candidates, model_id
         self._landmarks = landmarks or {}
@@ -279,7 +288,9 @@ class Recognizer:
         said = (
             None
             if probs is None
-            else answer(probs, self._allowed, self.min_confidence, self.strict, self._sign_of)
+            else answer(
+                probs, self._allowed, self.min_confidence, self.strict, self._sign_of, self.lead
+            )
         )
         ranked: list[dict[str, Any]] = []
         if probs is not None:

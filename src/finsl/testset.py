@@ -376,6 +376,7 @@ def _heard(
     threshold: float,
     strict: bool,
     sign_of: list[int],
+    lead: float,
 ) -> dict[str, int]:
     number = dict(zip(signs, sign_of, strict=True))  # of the sign, by the id of a variant
     listened = {sign_of[i] for i in allowed}
@@ -387,7 +388,7 @@ def _heard(
         if r["outcome"] not in ("answered", NOT_CUT):
             continue  # not known to the signer, or the session ended first
         row = probs.get(r["cut_ms"]) if r["cut_ms"] is not None else None
-        said = None if row is None else answer(row, allowed, threshold, strict, sign_of)
+        said = None if row is None else answer(row, allowed, threshold, strict, sign_of, lead)
         if number.get(r["sign"]) in listened:
             out["signed"] += 1
             out["one_cut"] += r["cuts"] == 1
@@ -408,6 +409,7 @@ def heard(
     strict: bool = False,
     round_size: int | None = None,
     sign_of: list[int] | None = None,
+    lead: float = 1.0,
 ) -> dict[str, Any]:
     """Count how a session went for a caller that listens for part of the vocabulary.
 
@@ -424,6 +426,7 @@ def heard(
         sign_of: For each class, the number of its sign
             (:func:`finsl.model.spot.sign_numbers`), so that any variant of the prompted
             sign is the right answer. If None, every class is a sign of its own.
+        lead: As in :func:`finsl.model.spot.answer`.
 
     Returns:
         ``last`` and ``first`` (as in :func:`summary`), each a dict of counts:
@@ -447,7 +450,7 @@ def heard(
     numbers = list(range(len(signs))) if sign_of is None else sign_of
 
     def count(part: list[dict[str, Any]]) -> dict[str, int]:
-        return _heard(part, probs, signs, allowed, threshold, strict, numbers)
+        return _heard(part, probs, signs, allowed, threshold, strict, numbers, lead)
 
     out: dict[str, Any] = {"last": count(last), "first": count(first)}
     if round_size is not None:
