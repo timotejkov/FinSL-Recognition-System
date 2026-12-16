@@ -243,6 +243,7 @@ The full description is in [`result.schema.json`](src/finsl/schemas/result.schem
 | --- | --- |
 | Listen for a few signs only | `vocabulary=["signbank:1591", "signbank:1073"]`, or `rec.listen_for([...])` at any time; a sign is listened for in all its variants, so a candidate can carry the id of another variant than the one you named |
 | Ignore other signs more firmly | `strict=True`: a movement the model takes for a sign outside your list is `unknown` |
+| Still answer a sign whose look-alike is outside your list | `strict=True, strict_lead=2`: `unknown` only when the outside sign is more than twice as likely as your best one. Signs the model was never trained on are then answered more often (about 10% instead of 8%, [#167](https://github.com/timotejkov/FinSL-Recognition-System/issues/167)), and a candidate's `p` does not show how close the outside sign was ([#169](https://github.com/timotejkov/FinSL-Recognition-System/issues/169)) |
 | Find signs the sign finder is less sure of | `min_signing=0.3` (default 0.5), as `--min-signing` above; for sign models only |
 | Recognise a left-handed signer | `hand="left"` |
 | Recognise fingerspelled letters | `Recognizer.load_letters("letters.pt", tagger="tagger.pt")`: results have `task` `letters`, and a candidate's `gloss` is the letter |

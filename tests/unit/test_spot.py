@@ -610,6 +610,19 @@ def test_an_answer_is_given_among_the_allowed_signs_only() -> None:
     # A sign that is not listened for leads: an answer all the same, unless strict.
     assert answer(probs, [1, 2], 0.3, strict=True) is None
     assert answer(probs, [0, 2], 0.3, strict=True) == (0, pytest.approx(0.5 / 0.66))
+    # With a lead the outside sign (0.5) must be that many times likelier than the best
+    # allowed one (0.3): at 2 it is not, so the allowed sign answers as without strict.
+    assert answer(probs, [1, 2], 0.3, strict=True, strict_lead=1.6) is None
+    lenient = answer(probs, [1, 2], 0.3, strict=True, strict_lead=2)
+    assert lenient == answer(probs, [1, 2], 0.3)
+    assert answer(probs, [1, 2], 0.3, strict_lead=2) == lenient  # no effect without strict
+    # "More than": an outside sign exactly that many times as likely is no refusal.
+    even = np.array([0.5, 0.25, 0.2, 0.0])
+    assert answer(even, [1, 2], 0.3, strict=True, strict_lead=2) == (1, pytest.approx(0.5))
+    assert answer(even, [1, 2], 0.3, strict=True, strict_lead=1.99) is None
+    for bad in (0.5, float("nan")):
+        with pytest.raises(ValueError, match="strict_lead"):
+            answer(probs, [1, 2], 0.3, strict=True, strict_lead=bad)
     # A cut without hands has no probabilities.
     assert answer(np.full(4, np.nan), [0, 1], 0.0) is None
     # A tie with the extra class is no answer.
@@ -641,6 +654,13 @@ def test_the_variants_of_a_sign_answer_together() -> None:
     # Strict: a sign that is not listened for leads with its variants together.
     assert answer(probs, [1], 0.3, strict=True) == (1, pytest.approx(0.75))
     assert answer(probs, [1], 0.3, strict=True, sign_of=sign_of) is None
+    # The lead is counted on the sign too: KATSOA has 0.55 to MIES's 0.3, no variant twice
+    # as much as MIES alone, and still under a lead of 2 only by its variants together.
+    assert answer(probs, [1], 0.3, strict=True, sign_of=sign_of, strict_lead=1.8) is None
+    assert answer(probs, [1], 0.3, strict=True, sign_of=sign_of, strict_lead=2) == (
+        1,
+        pytest.approx(0.75),
+    )
     # A sign is allowed with all its variants or not at all.
     for some in ([0, 1], [2], [0, 3, 4]):
         with pytest.raises(ValueError, match="every variant"):

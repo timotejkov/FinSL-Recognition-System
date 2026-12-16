@@ -340,6 +340,13 @@ def _probability(text: str) -> float:
     return value
 
 
+def _one_or_more(text: str) -> float:
+    value = float(text)
+    if not value >= 1:
+        raise argparse.ArgumentTypeError(f"must be 1 or more, not {text}")
+    return value
+
+
 def _inside_unit_interval(text: str) -> float:
     value = float(text)
     if not 0 < value < 1:
@@ -616,6 +623,8 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             raise ConfigError("--rescore needs --tagger with --single-signs")
         if len({s.name for s in args.rescore}) != len(args.rescore):
             raise ConfigError("--rescore: a session is named twice")
+        if args.strict_lead is not None and not args.strict:
+            raise ConfigError("--strict-lead goes with --strict")
         allowed = None
         sign_of = sign_numbers(model.glosses)
         if args.vocabulary is not None:
@@ -656,6 +665,7 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                     args.strict,
                     size,
                     sign_of,
+                    args.strict_lead or 1.0,
                 )
                 counts.append(doc["heard"])
             sessions.append({**doc, "attempts": rows})
@@ -666,12 +676,15 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 "variants": [model.glosses[i] for i in allowed],
                 "threshold": args.min_confidence,
                 "strict": args.strict,
+                "strict_lead": args.strict_lead or 1.0,
             }
             out["pooled"] = pooled(counts)
         _emit(out)
         return EXIT_OK
     if args.probs is not None or args.vocabulary is not None or args.strict:
         raise ConfigError("--probs, --vocabulary and --strict go with --rescore")
+    if args.strict_lead is not None:
+        raise ConfigError("--strict-lead goes with --rescore and --strict")
     guide = None
     # A test recording goes through the signs three times unless told otherwise, each time
     # in another order: one try per sign says little about a signer.
@@ -1185,6 +1198,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--strict",
         action="store_true",
         help="with --vocabulary: no answer either when a sign outside the N leads",
+    )
+    demo.add_argument(
+        "--strict-lead",
+        type=_one_or_more,
+        metavar="K",
+        help="with --strict: the sign outside the N must be more than K times as likely as "
+        "the best of the N (default 1: any lead counts)",
     )
     demo.add_argument(
         "--no-prior-correction",
