@@ -465,8 +465,10 @@ def train_model(
     model = SignNet(n_classes, cfg.net)
     if init_backbone is not None:
         model.load_backbone(init_backbone)
+    # Registered on the model so that they move, train and are clipped with it.
+    aux_heads = nn.ModuleList(nn.Linear(cfg.net.dim, k) for k in aux_classes or [])
     if aux_classes:
-        model.aux_heads = nn.ModuleList(nn.Linear(cfg.net.dim, k) for k in aux_classes)
+        model.aux_heads = aux_heads
     model.to(device)
     groups: dict[tuple[bool, float], list[nn.Parameter]] = {}
     for n, p in model.named_parameters():
@@ -512,7 +514,7 @@ def train_model(
             g["lr"] = _lr_at(k, total, warmup, cfg.lr) * g["scale"]
         x, mask, y = x.to(device), mask.to(device), y.to(device)
         if aux_classes:
-            loss = _joint_loss(model, x, mask, y, n_classes, aux_classes, loss_each)
+            loss = _joint_loss(model, aux_heads, x, mask, y, n_classes, aux_classes, loss_each)
         else:
             loss = loss_fn(model(x, mask), y)
         opt.zero_grad(set_to_none=True)
@@ -555,6 +557,7 @@ def train_model(
 
 def _joint_loss(
     model: SignNet,
+    aux_heads: nn.ModuleList,
     x: torch.Tensor,
     mask: torch.Tensor,
     y: torch.Tensor,
@@ -570,7 +573,7 @@ def _joint_loss(
     each = loss_each(model.head(e), torch.where(y < n_classes, y, torch.zeros_like(y)))
     loss = (each * own).sum() / own.sum().clamp(min=1)
     lo = n_classes
-    for k, head in zip(aux_classes, model.aux_heads, strict=True):
+    for k, head in zip(aux_classes, aux_heads, strict=True):
         sel = (y >= lo) & (y < lo + k)
         each = loss_each(head(e), torch.where(sel, y - lo, torch.zeros_like(y)))
         loss = loss + (each * sel.float()).sum() / sel.float().sum().clamp(min=1)
