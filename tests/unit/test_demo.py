@@ -661,3 +661,53 @@ def test_the_consent_page_shows_the_signers_code_and_every_line() -> None:
     # The code is what a signer gives to have the recording deleted: it is on the page.
     assert (consent_page("S02") != page).any()
     assert any("withdraw" in line for line in CONSENT) and any("code" in line for line in CONSENT)
+
+
+def test_signs_outside_the_model_are_prompted_and_kept_apart(
+    tmp_path: Path, model_path: Path
+) -> None:
+    from finsl.demo import Guide, outside_items
+    from finsl.errors import InputMissingError
+    from finsl.model.train import load_model
+
+    model = load_model(model_path)
+    model.glosses = ["KOIRA", "TULLA(B)", "SAMA(L_alas)"]
+    model.signs = ["s:1", "s:2", "s:3"]
+    videos = tmp_path / "videos"
+    for name in ("KO/KOIRA-100_vid7.mp4", "KY/KYN%C3%84-1245_vid2246.mp4"):
+        (videos / name).parent.mkdir(parents=True, exist_ok=True)
+        (videos / name).touch()
+    items, ids = outside_items(model, [("s:9", "KYNÄ", "KYN%C3%84-1245_vid2246.mp4")], videos)
+    assert [(g, v.name) for g, v in items] == [("KYNÄ", "KYN%C3%84-1245_vid2246.mp4")]
+    assert ids == {"KYNÄ": "s:9"}
+    # A sign of the model is no sign outside it, under its id or its gloss.
+    with pytest.raises(ConfigError, match="is a sign of this model"):
+        outside_items(model, [("s:1", "KOIRA_x", "KOIRA-100_vid7.mp4")], videos)
+    with pytest.raises(ConfigError, match="is a sign of this model"):
+        outside_items(model, [("s:8", "KOIRA", "KOIRA-100_vid7.mp4")], videos)
+    # Nor is a variant of one: the guide would take an answer of the model's sign as right.
+    with pytest.raises(ConfigError, match="is a sign of this model"):
+        outside_items(model, [("s:8", "SAMA(R_ylos)", "KOIRA-100_vid7.mp4")], videos)
+    with pytest.raises(InputMissingError, match="is not in"):
+        outside_items(model, [("s:9", "KYNÄ", "KYN%C3%84-1245_vid1.mp4")], videos)
+    with pytest.raises(ConfigError, match="listed twice"):
+        twice = [("s:9", "KYNÄ", "KYN%C3%84-1245_vid2246.mp4")] * 2
+        outside_items(model, [twice[0], ("s:10", *twice[1][1:])], videos)
+
+    koira = (model.glosses[0], videos / "KO/KOIRA-100_vid7.mp4")
+    guide = Guide([koira, *items], outside=ids)
+    assert guide.sign_id(model, "KOIRA") == "s:1" and guide.sign_id(model, "KYNÄ") == "s:9"
+    assert guide.record([("KOIRA", 0.9)])["top1"]
+    said = guide.record([("KOIRA", 0.6)])  # an answer for a sign the model does not know
+    assert said["outside"] and not said["top1"]
+    assert guide.summary() == (
+        "1 of 1 right, 1 of 1 in the top 3; 1 of 1 signs outside the model named"
+    )
+
+
+def test_signs_outside_the_model_go_with_a_guided_test(model_path: Path, tmp_path: Path) -> None:
+    from finsl.cli import main
+
+    listed = tmp_path / "outside.tsv"
+    listed.write_text("sign_id\tgloss\tvideo\ns:9\tKYNÄ\tk.mp4\n", encoding="utf-8")
+    assert main(["demo", "--model", str(model_path), "--outside-file", str(listed)]) == 2

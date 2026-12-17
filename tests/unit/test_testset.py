@@ -262,8 +262,10 @@ def test_a_session_is_counted_for_a_caller_that_listens_for_some_signs() -> None
     rows = S.attempts(events)
     assert [r["cut_ms"] for r in rows] == [1500, 2500, 3500, 4500, None, None]
     got = S.heard(rows, probs, signs, [0, 1], 0.3)
+    none = {"outside_model": 0, "outside_model_answered": 0}  # every prompt is a model sign
     assert got["last"] == got["first"] == {
         "signed": 4, "one_cut": 2, "answered": 2, "right": 1, "outside": 1, "outside_answered": 1,
+        **none,
     }  # fmt: skip
     # Strict: the sign that leads the outside prompt is not listened for, so no answer.
     assert S.heard(rows, probs, signs, [0, 1], 0.3, strict=True)["last"]["outside_answered"] == 0
@@ -277,8 +279,10 @@ def test_a_session_is_counted_for_a_caller_that_listens_for_some_signs() -> None
     by_round = S.heard(rows, probs, signs, [0, 1], 0.3, round_size=3)
     assert by_round["last"] == got["last"]
     assert [r["last"] for r in by_round["rounds"]] == [
-        {"signed": 2, "one_cut": 2, "answered": 2, "right": 1, "outside": 1, "outside_answered": 1},
-        {"signed": 2, "one_cut": 0, "answered": 0, "right": 0, "outside": 0, "outside_answered": 0},
+        {"signed": 2, "one_cut": 2, "answered": 2, "right": 1, "outside": 1, "outside_answered": 1}
+        | none,
+        {"signed": 2, "one_cut": 0, "answered": 0, "right": 0, "outside": 0, "outside_answered": 0}
+        | none,
     ]
     # A session that stopped after its first round adds nothing to the second.
     short = S.heard(rows[:3], probs, signs, [0, 1], 0.3, round_size=3)
@@ -319,6 +323,7 @@ def test_the_variants_of_a_sign_count_as_one_sign() -> None:
     got = S.heard(rows, probs, signs, [0, 1], 0.5, sign_of=sign_of)["last"]
     assert got == {
         "signed": 2, "one_cut": 2, "answered": 2, "right": 2, "outside": 1, "outside_answered": 1,
+        "outside_model": 0, "outside_model_answered": 0,
     }  # fmt: skip
     # Each class a sign of its own: the first is a wrong answer and the second none.
     alone = S.heard(rows, probs, signs, [0, 1], 0.5)["last"]
@@ -380,3 +385,50 @@ def test_a_last_answer_taken_back_reopens_the_programme() -> None:
         (True, "answered", [["G9", 0.9]]),
         (False, "answered", [["G1", 0.8]]),
     ]
+
+
+def test_signs_outside_the_model_are_counted_apart(tmp_path: Path) -> None:
+    # Two signs of the model in the programme, the caller listens for the first; one sign
+    # the model does not know follows after the last round.
+    signs = ["s:1", "s:2"]
+    programme = [["s:1", "G1", "1.mp4"], ["s:2", "G2", "2.mp4"]]
+    outside = [["x:9", "VIERAS", "9.mp4"]]
+    header = {"programme": programme, "rounds": 2, "outside": outside}
+    record = S.Recording(tmp_path, "S01", header)
+    folder = record.start()
+    shown = [*programme, *programme, *outside]
+    probs: dict[int, np.ndarray | None] = {}
+    for k, (sign, gloss, video) in enumerate(shown):
+        record.prompt(k + 1, sign, gloss, video, k * 1000)
+        # Every prompt is taken for the first sign, the outside one too.
+        row = np.array([0.8, 0.2])
+        top = S.best_signs(row, signs, ["G1", "G2"])
+        assert record.cut(k * 1000 + 100, k * 1000 + 500, top)
+        probs[k * 1000 + 100] = row
+    record.finished(6000)
+    session = json.loads((folder / "session.json").read_text(encoding="utf-8"))
+    rows = S.attempts(S.read_events(folder))
+    size = S.round_size(session, rows)
+    assert size == 2
+    got = S.heard(rows, probs, signs, [0], 0.3, round_size=size)
+    assert got["last"] == {
+        "signed": 2, "one_cut": 2, "answered": 2, "right": 2, "outside": 3,
+        "outside_answered": 3, "outside_model": 1, "outside_model_answered": 1,
+    }  # fmt: skip
+    # The outside signs form a round of their own after the programme's.
+    assert len(got["rounds"]) == 3
+    assert got["rounds"][2]["last"]["outside_model"] == 1
+    assert got["rounds"][2]["last"]["signed"] == 0
+    assert S.pooled([got, got])["last"]["outside_model_answered"] == 2
+    # Without the ids of the model the summary counts every prompt; with them the sign the
+    # model cannot know is left out and counted apart.
+    assert S.summary(rows)["last"]["signed"] == 5
+    known = S.summary(rows, known=set(signs))
+    assert known["outside_model"] == 1
+    assert (known["last"]["signed"], known["last"]["top1"]) == (4, 2)
+    # A header whose outside sign is also in the programme cannot tell the rounds apart.
+    with pytest.raises(DataFormatError, match="once a round"):
+        S.round_size({**session, "outside": [programme[0]]}, rows)
+    with pytest.raises(DataFormatError, match="more signs outside"):
+        many = [[f"x:{k}", f"X{k}", "x.mp4"] for k in range(3)]
+        S.round_size({**session, "rounds": 3, "outside": many}, rows)

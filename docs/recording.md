@@ -41,6 +41,8 @@ finsl demo --model M --tagger T --single-signs --guide-file FILE --videos DIR --
 
 `S01` is a code for the signer, not a name. The session is saved as `SETS/S01-001`. Without `--rounds`, the recording goes through the signs three times, each time in another order.
 
+`--outside-file FILE` adds signs that are no sign of the model, in the format of `--guide-file`. Each is prompted once after the last round, in an order of the signer's own, and `session.json` lists them under `outside`. They test that the recogniser names nothing for a sign it does not know. A sign of the model, or a variant of one, is refused.
+
 What happens in a session:
 
 1. **Consent.** The signer reads on the screen what is stored and agrees with space.
@@ -63,7 +65,7 @@ Recordings can be scored again with other models, without the signers:
 finsl demo --model M --tagger T --single-signs --rescore SETS/S01-001 SETS/S02-001
 ```
 
-With `--vocabulary 30 --min-confidence 0.3` it also counts the result for a caller that listens for the model's first 30 signs and takes an answer from a confidence of 0.3: how many of the signs were answered and how many answers were right. The counts are given per recording and together, and for each time through the signs. To score with another line for the sign finder, add `--min-signing` (see the README); the output names the value under `min_signing`. Scoring uses the value of the command. The `min_signing` in a recording's `session.json` is what the signer saw while recording; a recording without that key was made at 0.5.
+With `--vocabulary 30 --min-confidence 0.3` it also counts the result for a caller that listens for the model's first 30 signs and takes an answer from a confidence of 0.3: how many of the signs were answered and how many answers were right. The counts are given per recording and together, and for each time through the signs; the signs outside the model count as one more time through. They are counted apart, as `outside_model` and `outside_model_answered`: every answer for one is wrong. To score with another line for the sign finder, add `--min-signing` (see the README); the output names the value under `min_signing`. Scoring uses the value of the command. The `min_signing` in a recording's `session.json` is what the signer saw while recording; a recording without that key was made at 0.5.
 
 ## Letter samples
 
