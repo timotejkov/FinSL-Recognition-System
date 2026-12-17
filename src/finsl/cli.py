@@ -585,7 +585,7 @@ def cmd_model_fit(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
 
 
 def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
-    from .demo import Guide, guide_items, programme_items, run
+    from .demo import Guide, guide_items, outside_items, programme_items, run
     from .landmarks.backends import make_backend
     from .model.train import load_models
     from .stream import Recogniser, Spotter, TagRecogniser, replay
@@ -652,7 +652,7 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 "session": folder.name,
                 "signer": session.get("signer"),
                 "hand": hand,
-                "summary": summary(rows),
+                "summary": summary(rows, known=set(model.signs)),
             }
             if allowed is not None:
                 size = round_size(session, rows)
@@ -691,17 +691,25 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     rounds = args.rounds or (3 if args.record is not None else 1)
     if args.guide is not None and args.guide_file is not None:
         raise ConfigError("give the signs as --guide or as --guide-file, not both")
+    if args.outside_file is not None and args.guide is None and args.guide_file is None:
+        raise ConfigError("--outside-file goes with the signs of a guided test")
+    outside: list[tuple[str, Path]] = []
+    outside_ids: dict[str, str] = {}
     if args.guide is not None or args.guide_file is not None:
+        from .testset import read_programme
+
         if args.videos is None:
             raise ConfigError("a guided test needs --videos, the folder of reference videos")
         if args.guide_file is not None:
-            from .testset import read_programme
-
             items = programme_items(model, read_programme(args.guide_file), args.videos)
         else:
             glosses = [g.strip() for g in args.guide.split(",") if g.strip()]
             items = guide_items(model, glosses, args.videos)
-        guide = Guide(items * rounds)
+        if args.outside_file is not None:
+            listed = read_programme(args.outside_file)
+            outside, outside_ids = outside_items(model, listed, args.videos)
+        # The signs outside the model come once, after the last round.
+        guide = Guide(items * rounds + outside, outside=outside_ids)
     record = None
     if args.record is not None:
         from .model.tagger import SINGLE_PAUSE_MS
@@ -716,7 +724,10 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
             raise ConfigError("--record stores no pictures: it does not go with --log")
         record = Recording(args.record, args.signer, {})
         seed = programme_seed(args.signer, record.number())
-        guide = Guide(shuffled(items, rounds, seed))
+        # The outside signs in an order of their own too, drawn after the rounds'.
+        guide = Guide(
+            shuffled(items, rounds, seed) + shuffled(outside, 1, seed + 1), outside=outside_ids
+        )
         assert isinstance(recogniser, TagRecogniser)
         recogniser.top = 5
         record.header = {
@@ -735,6 +746,10 @@ def cmd_demo(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
                 for gloss, video in items
             ],
         }
+        if outside:
+            record.header["outside"] = [
+                [outside_ids[gloss], gloss, video.name] for gloss, video in outside
+            ]
     run(
         make_backend(cfg["landmarks"]),
         recogniser,
@@ -1170,6 +1185,15 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="TSV",
         help="the signs of a guided test from a file instead of --guide: tab-separated "
         "with the columns sign_id, gloss, video (file name of the reference video)",
+    )
+    demo.add_argument(
+        "--outside-file",
+        type=Path,
+        metavar="TSV",
+        help="with the signs of a guided test: signs that are no sign of the model, in a "
+        "file with the columns of --guide-file, each prompted once after the last round "
+        "(with --record in an order of the signer's own); they test that nothing is "
+        "answered",
     )
     demo.add_argument(
         "--probs",

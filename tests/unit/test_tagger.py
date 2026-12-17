@@ -292,6 +292,7 @@ def test_cut_signs_are_named_by_the_classifier(
     assert doc["pooled"] == session["heard"] and doc["min_signing"] == 0.5
     assert session["heard"]["last"] == {
         "signed": 1, "one_cut": int(row["cuts"] == 1), "answered": 1, "right": right, "outside": 0, "outside_answered": 0,
+        "outside_model": 0, "outside_model_answered": 0,
     }  # fmt: skip
     # Two sessions in one call are each cut from their own beginning: the same landmarks
     # give the same rows a second time, and the counts add up.

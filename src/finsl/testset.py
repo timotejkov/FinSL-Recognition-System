@@ -4,7 +4,8 @@ time. A session stores enough to score any recogniser on it later.
 A session is a folder ``<signer>-NNN`` with
 
 - ``session.json``: the signer (a code, never a name), the hand, the programme and its
-  seed, the code version, and the SHA-256 of the model and tagger files;
+  seed, the code version, and the SHA-256 of the model and tagger files. A session can
+  also list signs ``outside`` the model, prompted once each after the last round;
 - ``events.jsonl``: in order, each prompt as it appeared, each cut the recogniser made with
   its best signs (sign id, gloss, probability), and each key the signer pressed;
 - ``stream.npz``: the landmarks of every frame (:func:`finsl.stream.save_stream`).
@@ -327,13 +328,18 @@ def _counts(rows: list[dict[str, Any]], thresholds: tuple[float, ...]) -> dict[s
 
 
 def summary(
-    rows: list[dict[str, Any]], thresholds: tuple[float, ...] = (0.3, 0.5, 0.7, 0.9)
+    rows: list[dict[str, Any]],
+    thresholds: tuple[float, ...] = (0.3, 0.5, 0.7, 0.9),
+    known: set[str] | None = None,
 ) -> dict[str, Any]:
     """Count how a session went.
 
     Args:
         rows: The rows from :func:`attempts`.
         thresholds: The confidence cut-offs to count answers at.
+        known: The ids of the model's classes. Prompts for other signs cannot be
+            recognised; they are left out of the counts and counted as ``outside_model``.
+            None: every prompt is counted.
 
     Returns:
         ``prompts``, ``unknown`` and ``retakes`` as numbers, and two dicts of counts.
@@ -346,15 +352,21 @@ def summary(
           among the first five.
         - ``at``: per threshold, how many answers would be ``shown`` and how many of
           those are ``right``.
+
+        With ``known``, also ``outside_model``: the prompts for signs outside the model.
+        How many of those got an answer is counted by :func:`heard`.
     """
     last, first = _tries(rows)
-    return {
+    out: dict[str, Any] = {
         "prompts": len(first),
         "unknown": sum(r["outcome"] == UNKNOWN for r in last),
         "retakes": sum(r["retaken"] for r in rows),
-        "last": _counts(last, thresholds),
-        "first": _counts(first, thresholds),
     }
+    if known is not None:
+        out["outside_model"] = sum(r["sign"] not in known for r in first)
+        last = [r for r in last if r["sign"] in known]
+        first = [r for r in first if r["sign"] in known]
+    return {**out, "last": _counts(last, thresholds), "first": _counts(first, thresholds)}
 
 
 def _tries(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -382,7 +394,7 @@ def _heard(
     listened = {sign_of[i] for i in allowed}
     out = {
         "signed": 0, "one_cut": 0, "answered": 0, "right": 0,
-        "outside": 0, "outside_answered": 0,
+        "outside": 0, "outside_answered": 0, "outside_model": 0, "outside_model_answered": 0,
     }  # fmt: skip
     for r in rows:
         if r["outcome"] not in ("answered", NOT_CUT):
@@ -399,6 +411,9 @@ def _heard(
         else:
             out["outside"] += 1
             out["outside_answered"] += said is not None
+            if r["sign"] not in number:  # no class of the model at all
+                out["outside_model"] += 1
+                out["outside_model_answered"] += said is not None
     return out
 
 
@@ -440,6 +455,8 @@ def heard(
         - ``right``: how many answers were the prompted sign.
         - ``outside``: prompts for signs the caller does not listen for.
         - ``outside_answered``: how many of those got an answer. Each is a wrong answer.
+        - ``outside_model``, ``outside_model_answered``: the same for the prompts among
+          them whose sign is no class of the model (a session's ``outside`` signs).
 
         With ``round_size``, also ``rounds``: the same counts for each time through the
         programme. Prompt ``n`` belongs to round ``(n - 1) // round_size``.
@@ -474,7 +491,9 @@ def round_size(session: dict[str, Any], rows: list[dict[str, Any]]) -> int | Non
 
     Args:
         session: The contents of ``session.json``. Its ``programme`` lists every sign
-            once, and the session went through it ``rounds`` times.
+            once, and the session went through it ``rounds`` times. Signs ``outside`` the
+            model follow once after the last round: with :func:`heard` they form one more
+            round of their own.
         rows: The rows from :func:`attempts`.
 
     Returns:
@@ -482,15 +501,20 @@ def round_size(session: dict[str, Any], rows: list[dict[str, Any]]) -> int | Non
 
     Raises:
         DataFormatError: If the programme lists a sign twice, or the session holds more
-            prompts than programme times rounds. The rounds could then not be told apart.
+            prompts than programme times rounds and the outside signs. The rounds could
+            then not be told apart.
     """
     programme = session.get("programme")
     if not programme:
         return None
     signs = [row[0] for row in programme]
+    outside = [row[0] for row in session.get("outside", [])]
+    most = len(signs) * int(session.get("rounds", 1)) + len(outside)
     prompts = max((r["n"] for r in rows), default=0)
-    if len(set(signs)) != len(signs) or prompts > len(signs) * int(session.get("rounds", 1)):
+    if len(set(signs + outside)) != len(signs) + len(outside) or prompts > most:
         raise DataFormatError("session.json: the programme does not list each sign once a round")
+    if outside and len(outside) > len(signs):
+        raise DataFormatError("session.json: more signs outside the model than in a round")
     return len(signs)
 
 

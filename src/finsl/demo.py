@@ -151,6 +151,9 @@ class Guide:
 
     items: list[tuple[str, Path]]  # (gloss, reference video)
     attempts: list[dict[str, Any]] = field(default_factory=list)
+    # The sign id of each gloss in ``items`` that is no sign of the model (:func:`outside_items`):
+    # prompts that test that nothing is answered, never that the sign is recognised.
+    outside: dict[str, str] = field(default_factory=dict)
 
     @property
     def current(self) -> tuple[str, Path] | None:
@@ -172,6 +175,8 @@ class Guide:
             "top1": signs[:1] == [sign_name(expected)],
             "top3": sign_name(expected) in signs[:3],
         }
+        if expected in self.outside:
+            attempt["outside"] = True
         self.attempts.append(attempt)
         return attempt
 
@@ -193,10 +198,20 @@ class Guide:
 
     def summary(self) -> str:
         made = [a for a in self.attempts if not a.get("unknown")]
+        outside = [a for a in made if a.get("outside")]
+        made = [a for a in made if not a.get("outside")]
         n = len(made)
         top1 = sum(a["top1"] for a in made)
         top3 = sum(a["top3"] for a in made)
-        return f"{top1} of {n} right, {top3} of {n} in the top 3"
+        text = f"{top1} of {n} right, {top3} of {n} in the top 3"
+        if outside:
+            named = sum(bool(a["result"]) for a in outside)
+            text += f"; {named} of {len(outside)} signs outside the model named"
+        return text
+
+    def sign_id(self, model: SignModel, gloss: str) -> str:
+        """The sign id of a gloss of the programme, the model's or one outside it."""
+        return self.outside.get(gloss) or model.signs[model.glosses.index(gloss)]
 
 
 def guide_items(
@@ -249,6 +264,38 @@ def programme_items(
             raise InputMissingError(f"reference video {video} of {gloss} is not in {videos}")
         items.append((model.glosses[model.signs.index(sign)], found[0]))
     return items
+
+
+def outside_items(
+    model: SignModel, rows: list[tuple[str, str, str]], videos: Path
+) -> tuple[list[tuple[str, Path]], dict[str, str]]:
+    """The prompts for signs the model does not know, from the (sign id, gloss, video file
+    name) rows of a programme file (:func:`finsl.testset.read_programme`). They test that
+    the recogniser stays silent for a sign it was never taught as one of its own.
+
+    Returns:
+        The (gloss, reference video) of each row, and the sign id of each gloss.
+
+    Raises:
+        ConfigError: If a sign or gloss is one of the model's: it would be scored as a
+            sign the caller does not listen for, not as one outside the model. Or if a
+            gloss is listed twice: its prompts could not be told apart.
+        InputMissingError: If a video is not under ``videos``.
+    """
+    if not videos.is_dir():
+        raise InputMissingError(f"no reference videos at {videos}")
+    items, ids = [], {}
+    for sign, gloss, video in rows:
+        if sign in model.signs or gloss in model.glosses:
+            raise ConfigError(f"{sign} ({gloss}) is a sign of this model, not one outside it")
+        if gloss in ids:
+            raise ConfigError(f"{gloss} is listed twice among the signs outside the model")
+        found = sorted(videos.rglob(video))
+        if not found:
+            raise InputMissingError(f"reference video {video} of {gloss} is not in {videos}")
+        items.append((gloss, found[0]))
+        ids[gloss] = sign
+    return items, ids
 
 
 def guide_lines(
@@ -546,7 +593,7 @@ def run(
                 item = guide.current
                 if record is not None and item is not None and len(guide.attempts) != prompted:
                     prompted = len(guide.attempts)
-                    sign = recogniser.model.signs[recogniser.model.glosses.index(item[0])]
+                    sign = guide.sign_id(recogniser.model, item[0])
                     record.prompt(prompted + 1, sign, item[0], item[1].name, t)
                 if item != reference_of:
                     if reference is not None:
