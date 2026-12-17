@@ -196,6 +196,21 @@ finsl model fit --store work/store-corpus --audit data/reports/audit.json \
 
 The first command turns the landmarks of every token into features and packs them into one folder, so that training does not have to read the cache again. The second trains a classifier for the 30 most frequent candidate signs and saves it as `work/model/model.pt`. Training settings are in [`configs/cv.yaml`](configs/cv.yaml).
 
+**How the released models were trained.** The models of release v0.1.0 were trained with more data and options than the command above:
+
+```bash
+finsl model fit --store work/store-corpus --audit data/reports/audit.json \
+  --vocabulary-size 209 --train-config configs/cv.yaml --lr 0.001 --epochs 60 \
+  --backbone work/pretrain/backbone.pt \
+  --dictionary-store work/store-dictionary --dictionary-repeat 10 \
+  --background 3 --background-store work/store-background --other-signs-only \
+  --aux-store work/store-aslcitizen --seed 0 --out work/model-seed0
+```
+
+`--backbone` starts from a network pretrained with `finsl model pretrain`. `--dictionary-store` adds dictionary videos of the vocabulary and `--dictionary-repeat` shows each of them ten times an epoch. `--background` trains a "no sign" class, here on whole signs outside the vocabulary and on the items of `--background-store`. `--aux-store` adds a second training task: a store of labelled single signs, built with `finsl model store dictionary` and typically of another sign language (ASL Citizen for the release). Its clips are trained on in the same batches through an output layer of their own, which is dropped when the model is saved, so the saved file is the same kind of model as without the option. The release holds three such models, trained with seeds 0, 1 and 2.
+
+The code state that produced the released files was not kept. A model trained with this command follows the same procedure but will not equal the released files.
+
 ### Step 7: try it on the camera
 
 ```bash
