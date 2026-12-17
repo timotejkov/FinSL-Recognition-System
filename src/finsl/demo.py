@@ -209,7 +209,7 @@ class Guide:
             text += f"; {named} of {len(outside)} signs outside the model named"
         return text
 
-    def sign_id(self, model: SignModel, gloss: str) -> str:
+    def sign_id(self, model: SignModel | LetterModel, gloss: str) -> str:
         """The sign id of a gloss of the programme, the model's or one outside it."""
         return self.outside.get(gloss) or model.signs[model.glosses.index(gloss)]
 
@@ -277,16 +277,19 @@ def outside_items(
         The (gloss, reference video) of each row, and the sign id of each gloss.
 
     Raises:
-        ConfigError: If a sign or gloss is one of the model's: it would be scored as a
-            sign the caller does not listen for, not as one outside the model. Or if a
+        ConfigError: If a sign is one of the model's, or a gloss is a variant of one of
+            the model's signs (:func:`finsl.data.glosses.sign_name`): it would be scored as
+            a sign the caller does not listen for, or as right, not as one outside the
+            model. Or if a
             gloss is listed twice: its prompts could not be told apart.
         InputMissingError: If a video is not under ``videos``.
     """
     if not videos.is_dir():
         raise InputMissingError(f"no reference videos at {videos}")
     items, ids = [], {}
+    own = {sign_name(g) for g in model.glosses}
     for sign, gloss, video in rows:
-        if sign in model.signs or gloss in model.glosses:
+        if sign in model.signs or sign_name(gloss) in own:
             raise ConfigError(f"{sign} ({gloss}) is a sign of this model, not one outside it")
         if gloss in ids:
             raise ConfigError(f"{gloss} is listed twice among the signs outside the model")

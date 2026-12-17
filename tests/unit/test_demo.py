@@ -685,6 +685,9 @@ def test_signs_outside_the_model_are_prompted_and_kept_apart(
         outside_items(model, [("s:1", "KOIRA_x", "KOIRA-100_vid7.mp4")], videos)
     with pytest.raises(ConfigError, match="is a sign of this model"):
         outside_items(model, [("s:8", "KOIRA", "KOIRA-100_vid7.mp4")], videos)
+    # Nor is a variant of one: the guide would take an answer of the model's sign as right.
+    with pytest.raises(ConfigError, match="is a sign of this model"):
+        outside_items(model, [("s:8", "SAMA(R_ylos)", "KOIRA-100_vid7.mp4")], videos)
     with pytest.raises(InputMissingError, match="is not in"):
         outside_items(model, [("s:9", "KYNÄ", "KYN%C3%84-1245_vid1.mp4")], videos)
     with pytest.raises(ConfigError, match="listed twice"):
