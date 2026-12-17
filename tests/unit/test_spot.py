@@ -551,6 +551,76 @@ def test_dictionary_clips_can_be_shown_several_times_an_epoch(
                 T.cross_validate(corpus, VOCAB, cfg, tmp_path / "cv", seeds=[0], arms={"s": None})
 
 
+def _other_language(out: Path, signs: int = 2, clips: int = 3) -> Store:
+    """Single signs of another sign language, with labels of their own."""
+    w = StoreWriter(out, 25.0)
+    for cls in range(signs):
+        for k in range(clips):
+            frames = _stream([cls], sign_frames=SIGN, rest_frames=REST)
+            w.add(
+                np.stack([p for _, p in frames]),
+                {
+                    "clip_id": f"other:{cls}:{k}",
+                    "label": f"other:{cls}",
+                    "source": "other",
+                    "signer_id": None,
+                    "fold": None,
+                    "span": [REST, REST + SIGN],
+                },
+            )
+    w.close({"source_kind": "dictionary", "context_ms": 0, "span_rule": span_rule()})
+    return open_store(out)
+
+
+def test_a_second_task_is_trained_alongside_and_not_saved(
+    stores: tuple[Store, Store], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+
+    import torch
+    import yaml
+
+    from finsl.cli import main
+
+    corpus, dictionary = stores
+    cfg = T.TrainConfig.from_dict({**CFG.to_dict(), "background": 0.5, "epochs": 2})
+    plain = T.fit(corpus, VOCAB, {}, cfg, tmp_path / "plain", dictionary=dictionary)
+    first, second = _other_language(tmp_path / "a"), _other_language(tmp_path / "b", 3, 2)
+    tasks = [first, second]
+    joint = T.fit(
+        corpus, VOCAB, {}, cfg, tmp_path / "joint", dictionary=dictionary, aux_stores=tasks
+    )
+    # Every clip of each task is an example once an epoch; the share of "no sign" examples
+    # and the class counts are those of the model's own examples.
+    assert joint["train_clips"] == plain["train_clips"] + 6 + 6
+    assert joint["background_clips"] == plain["background_clips"]
+    assert [(t["items"], t["classes"]) for t in joint["second_tasks"]] == [(6, 2), (6, 3)]
+    assert joint["second_tasks"][0]["store_sha256"] and plain["second_tasks"] == []
+    # The report names a task's store by its hash, not by a path on the machine that trained.
+    assert set(joint["second_tasks"][0]) == {"store_sha256", "items", "classes"}
+    # The file is the same kind of model: no extra output layers, the same outputs.
+    saved = [torch.load(tmp_path / d / "model.pt", weights_only=True) for d in ("plain", "joint")]
+    assert saved[0]["state"].keys() == saved[1]["state"].keys()
+    assert saved[0]["class_counts"] == saved[1]["class_counts"]
+    a, b = (T.load_model(tmp_path / d / "model.pt") for d in ("plain", "joint"))
+    assert a.signs == b.signs and b.net.head.out_features == len(VOCAB) + 1
+    assert not hasattr(b.net, "aux_heads")
+    # A store of another feature layout is refused.
+    odd = dataclasses.replace(first, meta={**first.meta, "layout": {"other": True}})
+    with pytest.raises(DataFormatError, match="layout"):
+        T.fit(corpus, VOCAB, {}, cfg, tmp_path / "odd", dictionary=dictionary, aux_stores=[odd])
+    # The command line takes the option once per task.
+    audit = {"candidates": [{"rank": k, "sign_id": s, "gloss": s} for k, s in enumerate(VOCAB)]}
+    (tmp_path / "audit.json").write_text(json.dumps(audit), encoding="utf-8")
+    (tmp_path / "train.yaml").write_text(yaml.safe_dump(cfg.to_dict()), encoding="utf-8")
+    command = ["model", "fit", "--store", str(corpus.root), "--audit", str(tmp_path / "audit.json"),
+               "--vocabulary-size", "2", "--train-config", str(tmp_path / "train.yaml"), "--quiet",
+               "--dictionary-store", str(dictionary.root), "--aux-store", str(first.root),
+               "--aux-store", str(second.root), "--out", str(tmp_path / "cli")]  # fmt: skip
+    assert main(command) == 0
+    assert [t["items"] for t in json.loads(capsys.readouterr().out)["second_tasks"]] == [6, 6]
+
+
 def test_the_status_line_names_the_hand_the_signer_is_taken_to_have(model: T.SignModel) -> None:
     assert hand_note(model, "right") == "right-handed"
     assert hand_note(model, "left") == "left-handed"

@@ -438,6 +438,7 @@ def train_model(
     init_backbone: dict[str, torch.Tensor] | None = None,
     log: Callable[[str], None] | None = None,
     select: Callable[[SignNet], float] | None = None,
+    aux_classes: list[int] | None = None,
 ) -> tuple[SignNet, int, float | None]:
     """Train and return the model, the epoch whose weights it holds and their score.
 
@@ -445,6 +446,15 @@ def train_model(
     every ``cfg.val_every`` epochs and after the last, and the best-scoring weights are
     returned; otherwise the weights of the last epoch and no score. A loaded backbone
     trains at ``cfg.backbone_lr_scale`` times ``cfg.lr``, the classifier at ``cfg.lr``.
+
+    With ``aux_classes`` (second training tasks, see :func:`fit`): an example labelled
+    ``n_classes`` or above belongs to a second task. Task ``j`` has ``aux_classes[j]``
+    classes, numbered on from those of the tasks before it, and an output layer of its own
+    on the same clip embedding. The model's own output layer learns from its own examples
+    only. The loss is the mean over the model's own examples plus, for each task, the mean
+    over that task's examples in the batch. The extra output layers are not in the
+    returned model. Like the model's own output layer, they start untrained and train at
+    ``cfg.lr`` also when a backbone is loaded.
     """
     if not examples:
         raise DataFormatError("no training examples")
@@ -455,13 +465,15 @@ def train_model(
     model = SignNet(n_classes, cfg.net)
     if init_backbone is not None:
         model.load_backbone(init_backbone)
+    if aux_classes:
+        model.aux_heads = nn.ModuleList(nn.Linear(cfg.net.dim, k) for k in aux_classes)
     model.to(device)
     groups: dict[tuple[bool, float], list[nn.Parameter]] = {}
     for n, p in model.named_parameters():
         decays = p.ndim >= 2 and n != "pos"
         scale = (
             cfg.backbone_lr_scale
-            if init_backbone is not None and not n.startswith("head.")
+            if init_backbone is not None and not n.startswith(("head.", "aux_heads."))
             else 1.0
         )
         groups.setdefault((decays, scale), []).append(p)
@@ -473,6 +485,7 @@ def train_model(
         lr=cfg.lr,
     )
     loss_fn = nn.CrossEntropyLoss(label_smoothing=cfg.label_smoothing)
+    loss_each = nn.CrossEntropyLoss(label_smoothing=cfg.label_smoothing, reduction="none")
     steps_per_epoch = max(1, len(examples) // cfg.batch_size)
     total = steps_per_epoch * cfg.epochs
     warmup = steps_per_epoch * cfg.warmup_epochs
@@ -497,7 +510,11 @@ def train_model(
     for k, (x, mask, y) in enumerate(loader):
         for g in opt.param_groups:
             g["lr"] = _lr_at(k, total, warmup, cfg.lr) * g["scale"]
-        loss = loss_fn(model(x.to(device), mask.to(device)), y.to(device))
+        x, mask, y = x.to(device), mask.to(device), y.to(device)
+        if aux_classes:
+            loss = _joint_loss(model, x, mask, y, n_classes, aux_classes, loss_each)
+        else:
+            loss = loss_fn(model(x, mask), y)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
@@ -521,13 +538,44 @@ def train_model(
                     log(f"epoch {epoch}: validation score {score:.4f}")
                 # Ties go to the later epoch, which has had more of the schedule.
                 if best is None or score >= best[0]:
-                    state = {n: t.detach().cpu().clone() for n, t in model.state_dict().items()}
+                    state = {
+                        n: t.detach().cpu().clone()
+                        for n, t in model.state_dict().items()
+                        if not n.startswith("aux_heads.")
+                    }
                     best = (score, epoch, state)
     model = model.cpu()
+    if aux_classes:
+        del model.aux_heads
     if best is None:
         return model, cfg.epochs, None
     model.load_state_dict(best[2])
     return model, best[1], best[0]
+
+
+def _joint_loss(
+    model: SignNet,
+    x: torch.Tensor,
+    mask: torch.Tensor,
+    y: torch.Tensor,
+    n_classes: int,
+    aux_classes: list[int],
+    loss_each: nn.CrossEntropyLoss,
+) -> torch.Tensor:
+    """Loss of a batch that mixes the model's own examples with those of second tasks
+    (``train_model``). Shapes stay fixed (no boolean indexing), which keeps the step
+    cheap on devices that compile a graph per input shape."""
+    e = model.head_drop(model.embed_clip(x, mask))
+    own = (y < n_classes).float()
+    each = loss_each(model.head(e), torch.where(y < n_classes, y, torch.zeros_like(y)))
+    loss = (each * own).sum() / own.sum().clamp(min=1)
+    lo = n_classes
+    for k, head in zip(aux_classes, model.aux_heads, strict=True):
+        sel = (y >= lo) & (y < lo + k)
+        each = loss_each(head(e), torch.where(sel, y - lo, torch.zeros_like(y)))
+        loss = loss + (each * sel.float()).sum() / sel.float().sum().clamp(min=1)
+        lo += k
+    return loss
 
 
 @torch.no_grad()
@@ -733,6 +781,7 @@ def fit(
     backbone: Path | None = None,
     dictionary: Store | None = None,
     background_store: Store | None = None,
+    aux_stores: list[Store] | None = None,
     log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Train one model on the corpus tokens of every fold (plus dictionary clips) and save
@@ -747,6 +796,14 @@ def fit(
     With ``cfg.background`` above 0 the model gets one more output after the signs, "no
     sign" (:func:`background_examples`); ``background_store`` is a corpus store of what is
     not a sign, which gives a fixed share of those examples.
+
+    ``aux_stores`` are second training tasks: stores of labelled single signs of the same
+    feature layout, typically of another sign language. Every item of each is trained on in
+    the same batches as the model's own examples, once an epoch, through an output layer
+    of its own (see :func:`train_model`); the network that computes the clip embedding is
+    shared. The extra output layers are dropped when the model is saved, so the file is
+    the same kind of model as without them. The second tasks lengthen every epoch, and
+    they count neither in the class counts nor in the share of "no sign" examples.
     """
     if corpus.meta.get("source_kind") != "corpus":
         raise DataFormatError(f"{corpus.root}: not a corpus store")
@@ -789,7 +846,32 @@ def fit(
             raise DataFormatError("no clips to train the background class on")
         examples += negatives
     init = load_backbone(backbone, cfg, corpus) if backbone is not None else None
-    model, _, _ = train_model(examples, len(vocabulary) + bool(kinds), cfg, seed, init, log)
+    n_own = len(vocabulary) + bool(kinds)
+    aux_classes: list[int] = []
+    aux_report: list[dict[str, Any]] = []
+    for st in aux_stores or []:
+        if st.meta["layout"] != corpus.meta["layout"] or float(st.meta["fps"]) != float(
+            corpus.meta["fps"]
+        ):
+            raise DataFormatError(
+                f"{st.root}: feature layout or frame rate differs from the corpus store's"
+            )
+        task = sorted({it["label"] for it in st.items})
+        if not task:
+            raise DataFormatError(f"{st.root}: no items to train a second task on")
+        number = {s: n_own + sum(aux_classes) + i for i, s in enumerate(task)}
+        examples += [Example(st, i, number[it["label"]]) for i, it in enumerate(st.items)]
+        aux_classes.append(len(task))
+        aux_report.append(
+            {
+                "store_sha256": sha256_file(st.root / "store.json"),
+                "items": len(st.items),
+                "classes": len(task),
+            }
+        )
+    model, _, _ = train_model(
+        examples, n_own, cfg, seed, init, log, aux_classes=aux_classes or None
+    )
     out.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
@@ -819,6 +901,7 @@ def fit(
         "background_store_sha256": sha256_file(background_store.root / "store.json")
         if background_store is not None
         else None,
+        "second_tasks": aux_report,
         "pretrained": backbone is not None,
         "seed": seed,
         "config": cfg.to_dict(),

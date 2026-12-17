@@ -578,6 +578,7 @@ def cmd_model_fit(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         backbone=args.backbone,
         dictionary=open_store(args.dictionary_store) if args.dictionary_store else None,
         background_store=open_store(args.background_store) if args.background_store else None,
+        aux_stores=[open_store(p) for p in args.aux_store or []],
         log=_progress(args),
     )
     _emit(doc)
@@ -1047,6 +1048,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--background-store",
         type=Path,
         help="a corpus store of what is not a sign: a fixed share of such examples",
+    )
+    fit.add_argument(
+        "--aux-store",
+        type=Path,
+        action="append",
+        help="a second training task: a store of labelled single signs (such as another sign "
+        "language) trained in the same batches through an output layer of its own, which is "
+        "not saved with the model; repeatable",
     )
     fit.add_argument(
         "--spot-windows",
