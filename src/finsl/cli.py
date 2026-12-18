@@ -527,6 +527,27 @@ def cmd_model_tagger(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     return EXIT_OK
 
 
+def cmd_model_match_fit(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
+    """Scratch (A2, 15.12): matching fit, see finsl.model.match."""
+    from dataclasses import replace
+
+    from .model.match import match_fit
+    from .model.store import open_store
+    from .model.train import load_train_config
+
+    train_cfg = load_train_config(args.train_config)
+    if args.workers is not None:
+        train_cfg = replace(train_cfg, workers=args.workers)
+    doc = match_fit(
+        open_store(args.store), _vocabulary(args), train_cfg, args.out, seed=args.seed, backbone=args.backbone,
+        dictionary=open_store(args.dictionary_store) if args.dictionary_store else None,
+        aux_stores=[open_store(p) for p in (args.aux_store or [])], steps=args.steps,
+        source_adversary=args.source_adversary, own_share=args.own_share, log=_progress(args),
+    )
+    _emit(doc)
+    return EXIT_OK
+
+
 def cmd_model_fit(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     from dataclasses import replace
 
@@ -554,9 +575,17 @@ def cmd_model_fit(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
     glosses = {
         candidate["sign_id"]: candidate["gloss"] for candidate in audit.get("candidates") or []
     }
+    vocabulary = _vocabulary(args)
+    extra_stores = [open_store(p) for p in (args.extra_store or [])]
+    if args.extra_classes_store:
+        # Scratch (G1, 15.12): every label of this store becomes a class of its own after the vocabulary,
+        # trained on its items like corpus tokens (corpus tokens of those labels count too).
+        xs = open_store(args.extra_classes_store)
+        vocabulary = vocabulary + sorted({it["label"] for it in xs.items} - set(vocabulary))
+        extra_stores.append(xs)
     doc = fit(
         open_store(args.store),
-        _vocabulary(args),
+        vocabulary,
         glosses,
         train_cfg,
         args.out,
@@ -564,6 +593,8 @@ def cmd_model_fit(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         backbone=args.backbone,
         dictionary=open_store(args.dictionary_store) if args.dictionary_store else None,
         background_store=open_store(args.background_store) if args.background_store else None,
+        aux_stores=[open_store(p) for p in (args.aux_store or [])],
+        extra_stores=extra_stores,
         log=_progress(args),
     )
     _emit(doc)
@@ -812,7 +843,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     signbank.add_argument("--source", type=Path, required=True, help="export file (.jsonl)")
     signbank.add_argument("--out", type=Path, required=True)
-    signbank.add_argument("--source-name", choices=["signbank", "suvi", "spot"])
+    signbank.add_argument("--source-name", choices=["signbank", "suvi", "spot", "signwiki", "aslcitizen", "slovo", "ytsl25"])
     signbank.add_argument("--source-version")
     signbank.add_argument("--licence")
     signbank.set_defaults(func=cmd_import_signbank)
@@ -945,6 +976,22 @@ def build_parser() -> argparse.ArgumentParser:
     pretrain.add_argument("--out", type=Path, required=True)
     pretrain.add_argument("--quiet", action="store_true")
     pretrain.set_defaults(func=cmd_model_pretrain)
+    match_p = model_commands.add_parser("match-fit", help="scratch: matching (InfoNCE) fit of the encoder")
+    match_p.add_argument("--store", type=Path, required=True)
+    match_p.add_argument("--audit", type=Path, required=True)
+    match_p.add_argument("--vocabulary-size", type=int)
+    match_p.add_argument("--dictionary-store", type=Path)
+    match_p.add_argument("--aux-store", type=Path, action="append")
+    match_p.add_argument("--backbone", type=Path)
+    match_p.add_argument("--train-config", type=Path)
+    match_p.add_argument("--seed", type=_non_negative_int, default=0)
+    match_p.add_argument("--steps", type=int, default=12000)
+    match_p.add_argument("--workers", type=int)
+    match_p.add_argument("--source-adversary", type=float, default=0.0)
+    match_p.add_argument("--own-share", type=float, help="share of each batch's signs drawn from the own (non --aux-store) labels")
+    match_p.add_argument("--out", type=Path, required=True)
+    match_p.add_argument("--quiet", action="store_true")
+    match_p.set_defaults(func=cmd_model_match_fit)
     for name, helptext, func in (
         ("cv", "cross-validation by signer, with and without pretraining", cmd_model_cv),
         ("summarise", "rebuild cv-results.json from finished runs", cmd_model_summarise),
@@ -1005,6 +1052,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--background-store",
         type=Path,
         help="a corpus store of what is not a sign: a fixed share of such examples",
+    )
+    fit.add_argument(
+        "--aux-store",
+        type=Path,
+        action="append",
+        help="joint training: a labelled single-sign store (another sign language) trained in the "
+        "same batches through a head of its own, which is dropped from the saved model; repeatable",
+    )
+    fit.add_argument(
+        "--extra-classes-store",
+        type=Path,
+        help="scratch: a store whose labels become classes of their own after the vocabulary",
+    )
+    fit.add_argument(
+        "--extra-store",
+        type=Path,
+        action="append",
+        help="more tokens of our signs (labels as in the vocabulary), trained on like corpus "
+        "tokens; repeatable",
     )
     fit.add_argument(
         "--spot-windows",

@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Any
 
+import math
+
 import torch
 from torch import nn
 
@@ -32,11 +34,17 @@ class NetConfig:
     # middle-finger knuckle), to the frame inputs (issue 53). Changes the input width, so a
     # backbone pretrained without it does not load.
     hand_centric: bool = False
+    # With hand_centric: the hand's size is the median wrist-to-middle-knuckle distance over
+    # the clip's frames where it is found, instead of each frame's own (a size that does not
+    # jitter with the frame-to-frame landmark noise).
+    hand_size_median: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         if not d["hand_centric"]:  # files without the option stay as before
             del d["hand_centric"]
+        if not d["hand_size_median"]:
+            del d["hand_size_median"]
         return d
 
 
@@ -52,7 +60,7 @@ def in_features(cfg: NetConfig) -> int:
     return IN_FEATURES + (HAND_CENTRIC_FEATURES if cfg.hand_centric else 0)
 
 
-def hand_centric_inputs(x: torch.Tensor) -> torch.Tensor:
+def hand_centric_inputs(x: torch.Tensor, median_size: bool = False) -> torch.Tensor:
     """(B, T, N_POINTS, 2) -> (B, T, HAND_CENTRIC_FEATURES): every hand point minus the
     hand's wrist, divided by the wrist-to-middle-knuckle distance; zero where the hand is
     missing or degenerate (its presence flag is already in the frame inputs)."""
@@ -62,6 +70,9 @@ def hand_centric_inputs(x: torch.Tensor) -> torch.Tensor:
         h = x[:, :, sl]  # (B, T, 21, 2)
         wrist = h[:, :, :1]
         size = torch.linalg.vector_norm(h[:, :, HAND_MIDDLE_KNUCKLE] - h[:, :, 0], dim=-1)
+        if median_size:  # one size per clip: the median over the frames with the hand
+            med = torch.nanmedian(torch.where(size > 1e-4, size, torch.full_like(size, math.nan)), dim=1).values
+            size = torch.where(torch.isfinite(size), med[:, None].expand_as(size), size)
         ok = torch.isfinite(size) & (size > 1e-4)
         rel = (h - wrist) / torch.where(ok, size, torch.ones_like(size))[..., None, None]
         rel = torch.where(ok[..., None, None], torch.nan_to_num(rel, nan=0.0), torch.zeros_like(rel))
@@ -144,7 +155,7 @@ class SignNet(nn.Module):
         t = x.shape[1]
         f = frame_inputs(x)
         if self.cfg.hand_centric:
-            f = torch.cat([f, hand_centric_inputs(x)], dim=-1)
+            f = torch.cat([f, hand_centric_inputs(x, self.cfg.hand_size_median)], dim=-1)
         h = self.embed(f) + self.pos[:, :t]
         h = h * mask.unsqueeze(-1)
         for conv, attn in zip(self.convs, self.attn, strict=True):
@@ -160,6 +171,14 @@ class SignNet(nn.Module):
         return {k: v for k, v in self.state_dict().items() if not k.startswith("head.")}
 
     def load_backbone(self, state: dict[str, torch.Tensor]) -> None:
+        # A backbone trained without the hand-centric inputs loads into a network with them:
+        # the weights of the new input columns start at zero, so the loaded network computes
+        # exactly what the backbone did until training moves them.
+        w = state.get("embed.0.weight")
+        own = self.embed[0].weight
+        if w is not None and w.shape[0] == own.shape[0] and w.shape[1] < own.shape[1]:
+            state = dict(state)
+            state["embed.0.weight"] = torch.cat([w, torch.zeros(w.shape[0], own.shape[1] - w.shape[1], dtype=w.dtype)], dim=1)
         missing, unexpected = self.load_state_dict(state, strict=False)
         bad = [k for k in missing if not k.startswith("head.")]
         if bad or unexpected:

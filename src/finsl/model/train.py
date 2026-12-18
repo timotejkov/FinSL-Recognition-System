@@ -23,6 +23,7 @@ import itertools
 import math
 import os
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -109,6 +110,18 @@ class TrainConfig:
     # any other: they count as training clips of their sign in the prior correction, and
     # the "no sign" class (``background``, a share of the sign examples) grows with them.
     dictionary_repeat: int = 1
+    # Body-proportion augmentation of sign views (training only; see proportions): hands
+    # resized about their wrists, arms' reach rescaled about the shoulders, head moved and
+    # resized, as bodies differ between signers. False: views as before, bit for bit.
+    proportions: bool = False
+    # Signer-adversarial training: the largest weight (reached by the end of training) of a
+    # gradient-reversed signer classifier on the clip embedding of the corpus training
+    # signers' items; 0: none.
+    adversary: float = 0.0
+    # A final fit (``fit``): hold out the signers of val_groups recording groups and keep
+    # the epoch whose weights score best on them (as cross-validation does) instead of the
+    # last. False: the last epoch, as before, whatever val_groups says.
+    select_epoch: bool = False
     net: NetConfig = field(default_factory=NetConfig)
 
     def __post_init__(self) -> None:
@@ -335,6 +348,8 @@ def train_view(
         if keep.sum() >= 2:
             clip = clip[keep]
     clip = clip.copy()
+    if cfg.proportions and view == "sign":
+        clip = proportions(clip, rng)
     a = math.radians(rng.uniform(-cfg.rotate_deg, cfg.rotate_deg))
     s = rng.uniform(*cfg.scale)
     rot = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]], np.float32) * s
@@ -345,6 +360,40 @@ def train_view(
             drop = rng.random(len(clip)) < cfg.hand_drop
             clip[drop, features.SLICES[part]] = np.nan
     return _fit_length(clip.astype(np.float32), cfg.net.max_len)
+
+
+_POSE0 = features.SLICES["pose"].start
+_ARM = [_POSE0 + 13, _POSE0 + 14, _POSE0 + 15, _POSE0 + 16]  # elbows, wrists
+_SHOULDERS = [_POSE0 + features.L_SHOULDER, _POSE0 + features.R_SHOULDER]
+_HEAD = list(range(_POSE0, _POSE0 + 11)) + list(range(features.SLICES["lips"].start, features.SLICES["lips"].stop))
+
+
+def proportions(clip: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Body proportions of another signer, on a normalised view (shoulder-width units):
+    (a) both hands scaled about their own wrist by one factor, log-uniform in [0.8, 1.25];
+    (b) elbows, wrists and all hand points scaled about the shoulder midpoint by
+    independent x and y factors, uniform in [0.9, 1.1] (reach, and where the hands sit
+    against the face; face and lips stay); (c) the head (pose points 0-10 and the lips)
+    moved vertically by up to 0.1 shoulder widths and scaled about its own centroid by
+    [0.85, 1.15]. Missing (NaN) points stay missing."""
+    out = clip.copy()
+    f = math.exp(rng.uniform(math.log(0.8), math.log(1.25)))
+    sx, sy = rng.uniform(0.9, 1.1), rng.uniform(0.9, 1.1)
+    dy, hs = rng.uniform(-0.1, 0.1), rng.uniform(0.85, 1.15)
+    with np.errstate(invalid="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for part in ("right_hand", "left_hand"):  # (a)
+            sl = features.SLICES[part]
+            wrist = out[:, sl.start : sl.start + 1]
+            out[:, sl] = wrist + (out[:, sl] - wrist) * f
+        mid = np.nanmean(out[:, _SHOULDERS], axis=1, keepdims=True)  # (b), per frame
+        mid = np.where(np.isfinite(mid), mid, 0.0)
+        arm = _ARM + list(range(features.SLICES["left_hand"].stop))
+        out[:, arm] = mid + (out[:, arm] - mid) * np.array([sx, sy], np.float32)
+        c = np.nanmean(out[:, _HEAD], axis=1, keepdims=True)  # (c)
+        c = np.where(np.isfinite(c), c, 0.0)
+        out[:, _HEAD] = c + (out[:, _HEAD] - c) * hs + np.array([0.0, dy], np.float32)
+    return out.astype(np.float32)
 
 
 def collate(clips: list[np.ndarray]) -> tuple[torch.Tensor, torch.Tensor]:
@@ -399,6 +448,17 @@ def _store_at(root: str) -> Store:
     return _OPEN_STORES[root]
 
 
+class _GradReverse(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx: Any, x: torch.Tensor, lam: float) -> torch.Tensor:
+        ctx.lam = lam
+        return x.view_as(x)
+
+    @staticmethod
+    def backward(ctx: Any, g: torch.Tensor) -> tuple[torch.Tensor, None]:
+        return -ctx.lam * g, None
+
+
 class _Batches(torch.utils.data.Dataset):
     """Every training batch of a run, epoch after epoch, as one sequence.
 
@@ -408,9 +468,15 @@ class _Batches(torch.utils.data.Dataset):
     """
 
     def __init__(
-        self, refs: list[tuple[str, int, str]], labels: np.ndarray, cfg: TrainConfig, seed: int
+        self,
+        refs: list[tuple[str, int, str]],
+        labels: np.ndarray,
+        cfg: TrainConfig,
+        seed: int,
+        signers: np.ndarray | None = None,
     ) -> None:
         self.refs, self.labels, self.cfg, self.seed = refs, labels, cfg, seed
+        self.signers = signers if signers is not None else np.full(len(refs), -1, np.int64)
         self.per_epoch = max(1, len(refs) // cfg.batch_size)
         self._order: tuple[int, np.ndarray] | None = None
 
@@ -432,7 +498,7 @@ class _Batches(torch.utils.data.Dataset):
             for root, item, view in (self.refs[i] for i in idx)
         ]
         x, mask = collate(clips)
-        return x, mask, torch.from_numpy(self.labels[idx]).long()
+        return x, mask, torch.from_numpy(self.labels[idx]).long(), torch.from_numpy(self.signers[idx]).long()
 
 
 def train_model(
@@ -443,6 +509,8 @@ def train_model(
     init_backbone: dict[str, torch.Tensor] | None = None,
     log: Callable[[str], None] | None = None,
     select: Callable[[SignNet], float] | None = None,
+    aux_classes: list[int] | None = None,
+    adv_signers: set[str] | None = None,
 ) -> tuple[SignNet, int, float | None]:
     """Train and return the model, the epoch whose weights it holds and their score.
 
@@ -460,6 +528,14 @@ def train_model(
     model = SignNet(n_classes, cfg.net)
     if init_backbone is not None:
         model.load_backbone(init_backbone)
+    # Joint training: examples labelled n_classes + offset_j + c belong to auxiliary store j and
+    # train its own head; our head sees only our examples.
+    aux_heads = nn.ModuleList(nn.Linear(cfg.net.dim, k) for k in (aux_classes or []))
+    model.aux_heads = aux_heads
+    # Signer-adversarial head (cfg.adversary): signers of the corpus training items, by index.
+    signer_ids = sorted(adv_signers or ()) if cfg.adversary > 0 else []
+    if signer_ids:
+        model.adv_head = nn.Linear(cfg.net.dim, len(signer_ids))
     model.to(device)
     groups: dict[tuple[bool, float], list[nn.Parameter]] = {}
     for n, p in model.named_parameters():
@@ -478,6 +554,7 @@ def train_model(
         lr=cfg.lr,
     )
     loss_fn = nn.CrossEntropyLoss(label_smoothing=cfg.label_smoothing)
+    loss_none = nn.CrossEntropyLoss(label_smoothing=cfg.label_smoothing, reduction="none")
     steps_per_epoch = max(1, len(examples) // cfg.batch_size)
     total = steps_per_epoch * cfg.epochs
     warmup = steps_per_epoch * cfg.warmup_epochs
@@ -486,7 +563,12 @@ def train_model(
     for e in examples:
         _OPEN_STORES.setdefault(str(e.store.root), e.store)
         refs.append((str(e.store.root), e.index, e.view))
-    data = _Batches(refs, labels, cfg, seed)
+    sig = None
+    if signer_ids:
+        si = {s_: i for i, s_ in enumerate(signer_ids)}
+        sig = np.array([si.get(e.store.items[e.index].get("signer_id"), -1) for e in examples], np.int64)
+    data = _Batches(refs, labels, cfg, seed, sig)
+    adv_hits = adv_seen = 0
     loader = torch.utils.data.DataLoader(
         data,
         batch_size=None,
@@ -499,10 +581,40 @@ def train_model(
     t0 = time.perf_counter()
     losses: list[torch.Tensor] = []
     best: tuple[float, int, dict[str, torch.Tensor]] | None = None
-    for k, (x, mask, y) in enumerate(loader):
+    for k, (x, mask, y, s_) in enumerate(loader):
         for g in opt.param_groups:
             g["lr"] = _lr_at(k, total, warmup, cfg.lr) * g["scale"]
-        loss = loss_fn(model(x.to(device), mask.to(device)), y.to(device))
+        x, mask, y = x.to(device), mask.to(device), y.to(device)
+        if signer_ids:
+            # DANN: the signer head learns at full rate; the backbone gets its gradient
+            # reversed and scaled by a weight that ramps 0 -> cfg.adversary (2/(1+e^-10p)-1).
+            s_ = s_.to(device)
+            e0 = model.embed_clip(x, mask)
+            lam = cfg.adversary * (2.0 / (1.0 + math.exp(-10.0 * k / max(1, total))) - 1.0)
+            logits = model.adv_head(_GradReverse.apply(e0, lam))
+            has = (s_ >= 0).float()
+            adv = (loss_none(logits, s_.clamp(min=0)) * has).sum() / has.sum().clamp(min=1)
+            if (k + 1) > total - data.per_epoch:  # signer-head accuracy over the last epoch
+                adv_hits += int(((logits.argmax(1) == s_) & (s_ >= 0)).sum())
+                adv_seen += int((s_ >= 0).sum())
+            e = model.head_drop(e0)
+            if aux_classes:
+                raise ConfigError("adversary and auxiliary stores are not combined")
+            loss = loss_fn(model.head(e), y) + adv
+        elif aux_classes:
+            # Fixed shapes (no boolean indexing): MPS would compile a new graph per batch.
+            e = model.head_drop(model.embed_clip(x, mask))
+            own = (y < n_classes).float()
+            per = loss_none(model.head(e), torch.where(y < n_classes, y, torch.zeros_like(y)))
+            loss = (per * own).sum() / own.sum().clamp(min=1)
+            lo = n_classes
+            for n_aux, h in zip(aux_classes, model.aux_heads):
+                sel = (y >= lo) & (y < lo + n_aux)
+                per = loss_none(h(e), torch.where(sel, y - lo, torch.zeros_like(y)))
+                loss = loss + (per * sel.float()).sum() / sel.float().sum().clamp(min=1)
+                lo += n_aux
+        else:
+            loss = loss_fn(model(x, mask), y)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
@@ -526,9 +638,26 @@ def train_model(
                     log(f"epoch {epoch}: validation score {score:.4f}")
                 # Ties go to the later epoch, which has had more of the schedule.
                 if best is None or score >= best[0]:
-                    state = {n: t.detach().cpu().clone() for n, t in model.state_dict().items()}
+                    state = {
+                        n: t.detach().cpu().clone()
+                        for n, t in model.state_dict().items()
+                        if not n.startswith(("aux_heads.", "adv_head."))
+                    }
                     best = (score, epoch, state)
     model = model.cpu()
+    if aux_classes:
+        # Scratch hook (SW-phon sanity figure): keep the auxiliary heads in a side file before they are dropped.
+        side = os.environ.get("FINSL_AUX_HEADS_OUT")
+        if side:
+            torch.save({"aux_classes": list(aux_classes), "state": model.aux_heads.state_dict()}, side)
+        del model.aux_heads
+    if signer_ids:
+        del model.adv_head
+        model.adversary_report = {
+            "signers": len(signer_ids),
+            "signer_head_accuracy_last_epoch": round(adv_hits / max(1, adv_seen), 4),
+            "chance": round(1 / len(signer_ids), 4),
+        }
     if best is None:
         return model, cfg.epochs, None
     model.load_state_dict(best[2])
@@ -633,7 +762,12 @@ def load_backbone(path: Path, cfg: TrainConfig, store: Store) -> dict[str, torch
     doc = torch.load(path, map_location="cpu", weights_only=True)
     if doc.get("schema") != "finsl.backbone/1":
         raise DataFormatError(f"{path}: not a finsl backbone")
-    if doc["net"] != cfg.net.to_dict():
+    # Shapes must match; dropout rates and the hand-centric inputs (whose new input weights
+    # start at zero, see SignNet.load_backbone) may differ.
+    shape = ("dim", "blocks", "heads", "ff_mult", "kernel", "max_len")
+    if any(doc["net"].get(k) != getattr(cfg.net, k) for k in shape) or (
+        doc["net"].get("hand_centric", False) and not cfg.net.hand_centric
+    ):
         raise ConfigError(f"{path}: network settings differ from the configuration's")
     if doc["layout"] != store.meta["layout"] or float(doc["fps"]) != float(store.meta["fps"]):
         raise DataFormatError(f"{path}: feature layout or frame rate differs from the store's")
@@ -738,6 +872,8 @@ def fit(
     backbone: Path | None = None,
     dictionary: Store | None = None,
     background_store: Store | None = None,
+    aux_stores: list[Store] | None = None,
+    extra_stores: list[Store] | None = None,
     log: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Train one model on the corpus tokens of every fold (plus dictionary clips) and save
@@ -761,13 +897,29 @@ def fit(
             "(--lr) instead of lr_candidates"
         )
     lab = {s: i for i, s in enumerate(vocabulary)}
+    # With cfg.val_groups: the signers of that many recording groups of the training signers
+    # are held out, and the epoch (checked every val_every) whose weights give their tokens'
+    # true signs the highest class-balanced log-probability is kept instead of the last.
+    train_idx = [i for i, it in enumerate(corpus.items) if it["label"] in lab and it.get("fold") is not None]
+    val_signers: set[str] = set()
+    if cfg.select_epoch and cfg.val_groups:
+        val_signers = _validation_split(corpus.items, train_idx, cfg.val_groups, np.random.default_rng([seed, 7]))
+    val_idx = [i for i in train_idx if corpus.items[i]["signer_id"] in val_signers]
     examples = [
-        Example(corpus, i, lab[it["label"]])
-        for i, it in enumerate(corpus.items)
-        if it["label"] in lab and it.get("fold") is not None
+        Example(corpus, i, lab[corpus.items[i]["label"]])
+        for i in train_idx
+        if corpus.items[i]["signer_id"] not in val_signers
     ]
     dict_ex = dictionary_examples(dictionary, lab, set())
     examples += dict_ex * cfg.dictionary_repeat
+    # Extra stores: more tokens of our signs (such as examples mined from captioned video),
+    # trained on like corpus tokens and counted in the prior.
+    extra_counts: dict[str, int] = {}
+    for st in extra_stores or []:
+        if st.meta["layout"] != corpus.meta["layout"]:
+            raise DataFormatError(f"{st.root}: not of the corpus store's layout")
+        ex = [Example(st, i, lab[it["label"]]) for i, it in enumerate(st.items) if it["label"] in lab]
+        examples += ex; extra_counts[str(st.root)] = len(ex)
     counts = np.bincount([e.label for e in examples], minlength=len(vocabulary))
     if (counts == 0).any():
         missing = [s for s, c in zip(vocabulary, counts, strict=True) if c == 0]
@@ -794,7 +946,31 @@ def fit(
             raise DataFormatError("no clips to train the background class on")
         examples += negatives
     init = load_backbone(backbone, cfg, corpus) if backbone is not None else None
-    model, _, _ = train_model(examples, len(vocabulary) + bool(kinds), cfg, seed, init, log)
+    n_own = len(vocabulary) + bool(kinds)
+    aux_classes: list[int] = []
+    aux_counts: dict[str, int] = {}
+    lo = n_own
+    for st in aux_stores or []:
+        if st.meta["layout"] != corpus.meta["layout"]:
+            raise DataFormatError(f"{st.root}: not of the corpus store's layout")
+        labels = sorted({it["label"] for it in st.items})
+        al = {k: i for i, k in enumerate(labels)}
+        examples += [Example(st, i, lo + al[it["label"]]) for i, it in enumerate(st.items)]
+        aux_classes.append(len(labels)); aux_counts[str(st.root)] = len(st.items); lo += len(labels)
+    select = None
+    if val_idx:
+        y_val = np.array([lab[corpus.items[i]["label"]] for i in val_idx], np.int64)
+
+        def select(model: SignNet) -> float:
+            probs = predict(model, corpus, val_idx, cfg.min_window, device=cfg.device)
+            logp = np.log(np.clip(probs[np.arange(len(y_val)), y_val], 1e-12, None))
+            return _class_mean(logp, y_val)
+
+    adv_signers = {corpus.items[i]["signer_id"] for i in train_idx if corpus.items[i]["signer_id"] not in val_signers}
+    model, chosen_epoch, val_score = train_model(
+        examples, n_own, cfg, seed, init, log, select=select, aux_classes=aux_classes or None,
+        adv_signers=adv_signers if cfg.adversary > 0 else None,
+    )
     out.mkdir(parents=True, exist_ok=True)
     torch.save(
         {
@@ -821,6 +997,11 @@ def fit(
         "dictionary_clips": len(dict_ex),
         "dictionary_repeat": cfg.dictionary_repeat,
         "background_clips": kinds,
+        "aux_stores": aux_counts,
+        "extra_stores": extra_counts,
+        "validation": {"signers": len(val_signers), "tokens": len(val_idx), "chosen_epoch": chosen_epoch,
+                       "score": val_score} if val_idx else None,
+        "adversary": getattr(model, "adversary_report", None),
         "background_store_sha256": sha256_file(background_store.root / "store.json")
         if background_store is not None
         else None,
@@ -1008,6 +1189,12 @@ def run_fingerprint(
         del learn["both_views"]
     if learn["dictionary_repeat"] == 1:
         del learn["dictionary_repeat"]
+    if not learn["proportions"]:
+        del learn["proportions"]
+    if not learn["adversary"]:
+        del learn["adversary"]
+    if not learn["select_epoch"]:
+        del learn["select_epoch"]
     return {
         "vocabulary_sha256": _digest(vocabulary),
         "train_config_sha256": _digest(learn),

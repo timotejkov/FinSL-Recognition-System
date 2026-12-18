@@ -20,6 +20,7 @@ from typing import Any
 
 from ..errors import ConfigError, DataFormatError, FinslError, InputMissingError
 from ..io_utils import iter_jsonl, sha256_file, utc_now
+from .manifest import DICTIONARY_SOURCES
 from ..schemas_api import validation_errors
 
 INDEX_NAME = "signbank_index.json"
@@ -123,9 +124,9 @@ def _safe_relative(path: str | None) -> str | None:
 class DictionaryImporter:
     def __init__(self, cfg: dict[str, Any]):
         self.cfg = cfg
-        if cfg["source"] not in ("signbank", "suvi", "spot"):
+        if cfg["source"] not in DICTIONARY_SOURCES:
             raise ConfigError(
-                f"dictionary source must be signbank, suvi or spot, not {cfg['source']!r}"
+                f"dictionary source must be one of {sorted(DICTIONARY_SOURCES)}, not {cfg['source']!r}"
             )
         self.source = cfg["source"]
         self.languages = set(cfg.get("languages") or [])
@@ -193,7 +194,10 @@ class DictionaryImporter:
                     "licence": self.cfg["licence"],
                     "signer_id": entry.get("signer_id"),
                     "fold": None,
-                    "sign_id": f"signbank:{gid}",
+                    # Foreign or community sources keep their own ID space unless the export
+                    # maps the entry to a Signbank gloss (sign_id).
+                    "sign_id": entry.get("sign_id")
+                    or (f"signbank:{gid}" if self.source in ("signbank", "suvi", "spot") else f"{self.source}:{gid}"),
                     "gloss": entry["gloss"],
                     "category": "lexical",
                     "video_path": rel if present else None,

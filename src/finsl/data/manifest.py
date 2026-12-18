@@ -17,7 +17,7 @@ from ..schemas_api import validation_errors
 
 SCHEMA = "finsl.manifest/1"
 CORPUS_SOURCES = frozenset({"cfinsl-p1", "cfinsl-p2"})
-DICTIONARY_SOURCES = frozenset({"signbank", "suvi", "spot"})
+DICTIONARY_SOURCES = frozenset({"signbank", "suvi", "spot", "signwiki", "aslcitizen", "slovo", "ytsl25"})
 
 MANIFEST_NAME = "manifest.jsonl"
 FOLDS_NAME = "folds.json"
