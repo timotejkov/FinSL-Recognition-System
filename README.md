@@ -217,6 +217,15 @@ finsl model fit --store work/store-corpus --audit data/reports/audit.json \
 
 The code state that produced the released files was not kept. A model trained with this command follows the same procedure but will not equal the released files.
 
+**Leaving out clips that do not show the sign.** Two kinds of clip carry a sign's name without being an example of it. A corpus token can be one part of a compound: the annotators mark compounds with `@y` on the signer's notes tier, and a part is often shortened or fused with its neighbour. A dictionary entry can hold a video that shows another sign. This script writes copies of the two stores without them:
+
+```bash
+scripts/clean-training-stores.py --corpus-store work/store-corpus \
+  --dictionary-store work/store-dictionary --sessions data/cfinsl/sessions --out work/clean
+```
+
+Train on `work/clean/store-corpus` and `work/clean/store-dictionary` in place of the full stores. A corpus token is left out when a compound note covers at least half of it, unless its own sign is a compound with a dictionary entry of its own. The dictionary videos to leave out, and those compound entries, are listed in [`configs/training-material.json`](configs/training-material.json): eight videos that a signer of Finnish Sign Language marked as another sign when comparing the videos of each entry. On the corpus and dictionary data named under [Data](#data) this removes 1,078 of 17,062 tokens and 8 of 539 videos. `work/clean/report.json` gives the counts for your data. In a comparison of ten training runs each, leaving the compound parts out did not change accuracy on public test videos by more than about three points either way; they are left out because they are not examples of the sign, not because it raises a figure.
+
 ### Step 7: try it on the camera
 
 ```bash
@@ -357,7 +366,7 @@ src/finsl/letters.py   recording of letter samples at the camera
 src/finsl/benchmark.py speed benchmark of landmark extraction
 src/finsl/schemas/     formal descriptions (JSON Schema) of the files the tool reads and writes
 configs/               training settings
-scripts/               the transfer experiment
+scripts/               the transfer experiment, preparing the training material
 docs/                  guides on evaluation, recording and the letter model
 tests/unit/            tests, on synthetic data
 ```
