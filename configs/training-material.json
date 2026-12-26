@@ -1,0 +1,20 @@
+{
+  "description": "Which clips the released models leave out of training (release v0.2.0). Read by scripts/clean-training-stores.py.",
+  "dictionary_videos_left_out": {
+    "reason": "A signer of Finnish Sign Language compared each video with the other videos of its sign and marked these as showing another sign than their entry.",
+    "videos": [
+      {"entry": 57, "video": 2092},
+      {"entry": 57, "video": 4679},
+      {"entry": 93, "video": 1348},
+      {"entry": 455, "video": 1331},
+      {"entry": 455, "video": 1623},
+      {"entry": 455, "video": 2660},
+      {"entry": 2766, "video": 519},
+      {"entry": 2766, "video": 521}
+    ]
+  },
+  "compound_entries": {
+    "reason": "Suomen Signbank entries whose notes carry @y: the sign itself is a compound with an entry of its own, so a corpus token of it under a compound note is the whole sign, not a part.",
+    "entries": [73, 75, 78, 111, 157, 172, 375, 382, 486, 920, 937, 1030, 1738, 2977, 2985]
+  }
+}
