@@ -114,16 +114,22 @@ The full method is in [docs/evaluation.md](docs/evaluation.md).
 
 ## Results so far
 
-**The released models**, with the settings of [Using it from your own program](#using-it-from-your-own-program), on 259 single-sign videos from sources outside the training data (the Kipo corpus lexicon of Suomen Signbank, the archived Suvi dictionary and SignWiki Suomi), listening for 30 signs at a time:
+**The released models**, with the settings of [Using it from your own program](#using-it-from-your-own-program), on 205 single-sign recordings from sources outside the training data (the archived Suvi dictionary, the Kipo corpus lexicon of Suomen Signbank and SignWiki Suomi), listening for 30 signs at a time:
 
 | | Share |
 | --- | --- |
-| Listened signs that get an answer | 89% |
-| Answers that are right | 96% |
-| Other signs of the vocabulary that get an answer | 3% |
+| Listened signs that get an answer | 87.8% |
+| Answers that are right | 95.5% |
+| Other signs of the vocabulary that get an answer | 3.5% |
 | Signs the models were never trained on that get an answer | about 10% |
 
-The settings were chosen on these same videos, so the figures are likely somewhat high; the per-source figures are in [docs/evaluation.md](docs/evaluation.md#the-released-models). These are figures on public videos, not the test of the accuracy target, which is made with fluent signers at a camera ([#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119)). The target is an answer for at least 90% of the signs with at least 95% of the answers right and at most 5% of other signs answered.
+These figures were corrected on 2026-12-27. Until then this table gave 89%, 96% and 3% for 259 videos, of which 54 were second copies of recordings already in the set ([#180](https://github.com/timotejkov/FinSL-Recognition-System/issues/180)); each recording now counts once.
+
+The settings were chosen on these same videos, so the figures are likely somewhat high; the intervals and the per-source figures are in [docs/evaluation.md](docs/evaluation.md#the-released-models).
+
+**Forms of a sign.** A label of the models covers every form that Suomen Signbank files under one entry, and a model learns a form only if its training material shows it ([#74](https://github.com/timotejkov/FinSL-Recognition-System/issues/74)). In a first check the released models answered 93% of the listened signs, with 99% of the answers right, on the 165 test recordings that show a form with a dictionary video in training. On the 34 recordings that show another form they answered 56%, with 59% of the answers right. The second group is small and the forms were judged by one person, so the size of the drop is uncertain; see [docs/evaluation.md](docs/evaluation.md#forms-of-a-sign).
+
+These are figures on public videos, not the test of the accuracy target, which is made with fluent signers at a camera ([#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119)). The target is an answer for at least 90% of the signs with at least 95% of the answers right and at most 5% of other signs answered.
 
 **Earlier figures.** Single signs from dictionary videos of signers the model was not trained on, with a confidence cut-off of 0.3:
 

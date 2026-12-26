@@ -55,15 +55,51 @@ The corpus figures are recorded in [#14](https://github.com/timotejkov/FinSL-Rec
 
 ### The released models
 
-The [release v0.1.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0) holds the recipe 2 models of 2026-12-15 (the same files as that development pre-release) and is meant to be used with `vocabulary=30, min_confidence=0.3, strict=True, strict_lead=2, min_signing=0.3`. These settings were chosen on public videos only, each with its decision rule fixed before its result was read, and registered for the next test signers on [#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119). The fixed rules protect the choice, not the level: the figures below are measured on the same videos the settings were chosen on, so they are likely somewhat high. The registration gives the gain of the lower sign-finder line with an interval: with `strict_lead=2`, 8.1 points more of the listened signs answered and right (95% interval 3.3 to 13.9).
+The [release v0.1.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0) holds the recipe 2 models of 2026-12-15 (the same files as that development pre-release) and is meant to be used with `vocabulary=30, min_confidence=0.3, strict=True, strict_lead=2, min_signing=0.3`. These settings were chosen on public videos only, each with its decision rule fixed before its result was read, and registered for the next test signers on [#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119). The fixed rules protect the choice, not the level: the figures below are measured on the same videos the settings were chosen on, so they are likely somewhat high. With `strict_lead=2`, the lower sign-finder line gives 6.8 points more of the listened signs answered and right (95% interval 2.5 to 12.3).
 
 | Settings, first 30 signs and 20 random sets of 30 | Listened signs answered | Answers right | Other vocabulary signs answered |
 | --- | --- | --- | --- |
-| Firmer refusal (`strict=True`) | 77.6% | 96.3% | 2.0% |
-| ... with `strict_lead=2` | 80.8% | 96.2% | 2.5% |
-| ... and `min_signing=0.3` (the release) | 89.1% | 96.4% | 3.0% |
+| Firmer refusal (`strict=True`) | 77.7% | 95.5% | 2.4% |
+| ... with `strict_lead=2` | 80.9% | 95.3% | 3.0% |
+| ... and `min_signing=0.3` (the release) | 87.8% | 95.5% | 3.5% |
 
-The videos are 259 single signs from sources outside the training data: 122 from the Kipo corpus lexicon of Suomen Signbank, 105 from the archived Suvi dictionary and 32 from SignWiki Suomi. The test videos share no file and no dictionary entry with the training videos. The sources do not record who signs each video, so that the signers are not among the training signers rests on the sources being separate recordings, not on a check of each person. Signs the models were never trained on get one of the 30 signs as an answer in 10.5% of 1,112 Suvi videos, 7.9% of 979 SignWiki videos and 11.0% of 698 dictionary videos held apart. On 101 minutes of people talking and gesturing without signing, 33 movements got an answer. The reasons for the choices are in [#164](https://github.com/timotejkov/FinSL-Recognition-System/issues/164) and [#167](https://github.com/timotejkov/FinSL-Recognition-System/issues/167).
+The 95% intervals of the release's row, from resampling the signs with all their recordings, are 82.8 to 92.5% for the listened signs answered, 90.7 to 98.8% for the answers right and 2.1 to 5.2% for the other vocabulary signs answered.
+
+The videos are 205 single-sign recordings from sources outside the training data: 105 from the archived Suvi dictionary, 68 from the Kipo corpus lexicon of Suomen Signbank and 32 from SignWiki Suomi. With the release's settings:
+
+| Source | Recordings | Listened signs answered | Answers right | Other vocabulary signs answered |
+| --- | --- | --- | --- | --- |
+| Suvi | 105 | 90.7% | 99.4% | 2.8% |
+| Kipo | 68 | 79.5% | 86.0% | 5.3% |
+| SignWiki Suomi | 32 | 94.6% | 99.0% | 2.0% |
+
+The groups are small: for Kipo the 95% interval of the answers right is 69 to 97%.
+
+**Correction of 2026-12-27.** The set was first counted as 259 videos, 122 of them from Kipo. Of those, 54 are the same recordings as 54 of the Suvi videos ([#180](https://github.com/timotejkov/FinSL-Recognition-System/issues/180)). Each recording now counts once, as its Suvi file; which copy stays was fixed without looking at any model's answers. The figures published before the correction counted both copies and were 77.6%, 96.3% and 2.0% for the first row of the table, 80.8%, 96.2% and 2.5% for the second and 89.1%, 96.4% and 3.0% for the release, with a gain of the lower sign-finder line of 8.1 points (3.3 to 13.9). The registration on [#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119) quotes those earlier figures. Its rule for the lower line is also met on the 205 recordings. The models gave the two copies of a recording the same result in all 182 cases in which their sign was listened for.
+
+The test videos share no file and no dictionary entry with the training videos, and no test recording is a copy of a dictionary video used in training. The sources do not record who signs each video, so that the signers are not among the training signers rests on the sources being separate recordings, not on a check of each person. Signs the models were never trained on get one of the 30 signs as an answer in 10.5% of 1,112 Suvi videos, 7.9% of 979 SignWiki videos and 11.0% of 698 dictionary videos held apart. On 101 minutes of people talking and gesturing without signing, 33 movements got an answer. The reasons for the choices are in [#164](https://github.com/timotejkov/FinSL-Recognition-System/issues/164) and [#167](https://github.com/timotejkov/FinSL-Recognition-System/issues/167).
+
+### Forms of a sign
+
+Suomen Signbank files several forms of a sign under one entry, and some entries also hold videos titled with another word. All training videos of an entry were trained under one label ([#74](https://github.com/timotejkov/FinSL-Recognition-System/issues/74)), so a label covers several forms, and the models can only be expected to know the forms that their training material shows. Which form a corpus sign shows is not recorded, so the check below goes by the dictionary videos.
+
+On 2026-12-26 one judge compared every test recording with the dictionary videos that carry the sign's own word. Of the 205 recordings, 165 show a form that has such a video in training and 34 show another form. For 15 of the 34 the judge saw the difference; the other 19 were placed by the form code in the name of the Kipo file, which matches no dictionary video. Six recordings are left out of the comparison: three that the judge found not to show the sign they are labelled with, and three whose sign has no dictionary video under its own word. All six still count in the tables above.
+
+The released models with the release's settings, listening for 30 signs at a time:
+
+| Test recording shows | Recordings | Listened signs answered | Answers right |
+| --- | --- | --- | --- |
+| A form with a dictionary video in training | 165 | 93.4% | 99.4% |
+| Another form | 34 | 56.3% | 59.2% |
+
+The share of listened signs that are answered and right is 92.9% for the first group and 33.3% for the second, a difference of 59.6 points (95% interval 35.1 to 78.8).
+
+Read this with care:
+
+- The second group is 34 recordings of 21 signs. Its share of answers right has a 95% interval of 28 to 94%.
+- One person judged the forms. A second judge has not checked them.
+- The training data also held dictionary videos titled with another word, which were not compared. A recording of the second group may show a form that was in training under such a title.
+- The comparison shows that the models do worse on these recordings, not why. They may be harder for other reasons as well.
 
 ### One live signer
 
