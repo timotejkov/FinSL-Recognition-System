@@ -104,6 +104,8 @@ def test_settings_are_checked() -> None:
         TrainConfig.from_dict({"one_hand": 1.0})
     with pytest.raises(ConfigError):
         TaggerConfig(hand_miss=-0.1)
+    with pytest.raises(ConfigError):
+        TaggerConfig(hand_miss=0.9)  # runs of four frames cannot lose that much
     assert TrainConfig.from_dict({"edge_cut": 0.2}).occlusion() == O.Occlusion(edge_cut=0.2)
     assert TaggerConfig(one_hand=0.3).to_dict()["one_hand"] == 0.3
 

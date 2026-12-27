@@ -24,6 +24,8 @@ L_ELBOW, R_ELBOW = 13, 14
 NOSE = 0
 # Mean length of a run of frames in which the tracker loses a hand.
 BURST_FRAMES = 4.0
+# Runs of that length that start again after one frame lose this share, and no more.
+MOST_FRAMES_LOST = BURST_FRAMES / (BURST_FRAMES + 1)
 # A hand or the mouth counts as out of the picture when this share of its points is.
 OUTSIDE_SHARE = 1 / 3
 # Where the picture may end: under the shoulders (a camera too close or too high) and above
@@ -44,6 +46,7 @@ class Occlusion:
     """How often training views lose points. All zero: nothing is changed."""
 
     # A hand is lost in runs of frames; each view draws its share of lost frames up to this.
+    # At most 0.8: runs of BURST_FRAMES with a gap of one frame cannot lose more.
     hand_miss: float = 0.0
     # Share of views in which the weaker hand is missing throughout. In half of them its
     # arm also takes no part: the elbow and wrist are put at rest.
@@ -55,6 +58,8 @@ class Occlusion:
         for name in ("hand_miss", "one_hand", "edge_cut"):
             if not 0 <= getattr(self, name) < 1:
                 raise ValueError(f"{name} must be at least 0 and under 1")
+        if self.hand_miss > MOST_FRAMES_LOST:
+            raise ValueError(f"hand_miss must be at most {MOST_FRAMES_LOST}")
 
     def __bool__(self) -> bool:
         return bool(self.hand_miss or self.one_hand or self.edge_cut)
