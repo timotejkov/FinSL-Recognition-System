@@ -22,7 +22,7 @@ jobs:
       # uv writes a .gitignore into dist/; it is not a release file.
       - name: Checksums
         run: rm -f dist/.gitignore && cd dist && sha256sum * > SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           generate_release_notes: true
