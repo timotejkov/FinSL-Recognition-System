@@ -528,6 +528,9 @@ def cmd_model_tagger(args: argparse.Namespace, cfg: dict[str, Any]) -> int:
         tagger_cfg = replace(tagger_cfg, epochs=args.epochs)
     if args.begin is not None:
         tagger_cfg = replace(tagger_cfg, begin=args.begin)
+    for name in ("hand_miss", "one_hand", "edge_cut"):
+        if getattr(args, name) is not None:
+            tagger_cfg = replace(tagger_cfg, **{name: getattr(args, name)})
     doc = fit_tagger(
         open_store(args.streams),
         tagger_cfg,
@@ -1105,6 +1108,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--dictionary-store",
         type=Path,
         help="dictionary clips to train on as well: one sign between two rests",
+    )
+    tagger.add_argument(
+        "--hand-miss",
+        type=float,
+        help="train with a hand lost for runs of frames, in up to this share of the frames",
+    )
+    tagger.add_argument(
+        "--one-hand",
+        type=float,
+        help="train this share of the examples with one hand missing throughout",
+    )
+    tagger.add_argument(
+        "--edge-cut",
+        type=float,
+        help="train this share of the examples as if the picture ended early, below or above",
     )
     tagger.add_argument("--quiet", action="store_true")
     tagger.set_defaults(func=cmd_model_tagger)

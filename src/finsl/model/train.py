@@ -37,6 +37,7 @@ from ..errors import ConfigError, DataFormatError, InputMissingError
 from ..io_utils import json_text, read_json, sha256_file, sha256_text, utc_now, write_json
 from . import features
 from .net import NetConfig, SignNet
+from .occlusion import Occlusion, occlude
 from .segment import span_rule
 from .store import Store
 
@@ -65,6 +66,12 @@ class TrainConfig:
     shift: float = 0.1
     frame_drop: float = 0.1
     hand_drop: float = 0.05
+    # Points a webcam loses (see occlusion.Occlusion): a hand missed for runs of frames, the
+    # weaker hand missing throughout (signs made with one hand), a picture that ends above
+    # the waist or below the forehead. 0: off.
+    hand_miss: float = 0.0
+    one_hand: float = 0.0
+    edge_cut: float = 0.0
     threads: int = 0  # 0: leave torch's default
     device: str = "auto"  # auto: CUDA, then Apple MPS, then CPU
     workers: int = 0  # processes preparing batches; 0: in the training process
@@ -120,10 +127,17 @@ class TrainConfig:
             raise ConfigError("background must be 0 or more")
         if self.dictionary_repeat < 1:
             raise ConfigError("dictionary_repeat must be 1 or more")
+        try:
+            self.occlusion()
+        except ValueError as e:
+            raise ConfigError(str(e)) from e
         if self.spot_windows and not self.background:
             raise ConfigError("spot_windows needs the background setting above 0")
         if self.spot_windows and not self.background_windows:
             raise ConfigError("spot_windows is about the windows background_windows leaves out")
+
+    def occlusion(self) -> Occlusion:
+        return Occlusion(self.hand_miss, self.one_hand, self.edge_cut)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> TrainConfig:
@@ -320,8 +334,10 @@ def train_view(
         lo = int(rng.integers(max(0, w0 - j), w0 + j + 1))
         hi = int(rng.integers(max(lo + 1, w1 - j), max(lo + 1, min(len(clip), w1 + j)) + 1))
     clip = _window(clip, lo, hi, features.mirror_for_hands(store.items[i].get("hands")))
+    weak = "left"  # the view is right-dominant
     if cfg.both_views and rng.integers(2):
         clip = features.mirror(clip)
+        weak = "right"
     speed = rng.uniform(*cfg.speed)
     m = max(1, int(round(len(clip) / speed)))
     clip = clip[np.minimum((np.arange(m) * speed).astype(np.int64), len(clip) - 1)]
@@ -330,6 +346,8 @@ def train_view(
         if keep.sum() >= 2:
             clip = clip[keep]
     clip = clip.copy()
+    # Before the geometry below, while the shoulders are still where normalising put them.
+    occlude(clip, cfg.occlusion(), rng, weak)
     a = math.radians(rng.uniform(-cfg.rotate_deg, cfg.rotate_deg))
     s = rng.uniform(*cfg.scale)
     rot = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]], np.float32) * s
@@ -1089,6 +1107,9 @@ def run_fingerprint(
         del learn["both_views"]
     if learn["dictionary_repeat"] == 1:
         del learn["dictionary_repeat"]
+    for k in ("hand_miss", "one_hand", "edge_cut"):
+        if not learn[k]:
+            del learn[k]
     return {
         "vocabulary_sha256": _digest(vocabulary),
         "train_config_sha256": _digest(learn),

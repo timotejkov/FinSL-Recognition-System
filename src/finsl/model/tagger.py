@@ -32,6 +32,7 @@ from .. import __version__
 from ..errors import ConfigError, DataFormatError, InputMissingError
 from ..io_utils import sha256_file, utc_now, write_json
 from . import features
+from .occlusion import Occlusion, occlude
 from .store import LAYOUT, Store
 from .train import resolve_device
 
@@ -70,6 +71,11 @@ class TaggerConfig:
     stretch: tuple[float, float] = (0.9, 1.1)
     rotate_deg: float = 10.0
     hand_drop: float = 0.05  # share of frames that lose a hand
+    # Points a webcam loses (see occlusion.Occlusion): a hand missed for runs of frames, one
+    # hand missing throughout, a picture that ends early. 0: off.
+    hand_miss: float = 0.0
+    one_hand: float = 0.0
+    edge_cut: float = 0.0
     slow_camera: float = 0.3  # share of examples seen through a slower camera
     slow_fps: tuple[float, float] = (12.0, 20.0)
     device: str = "auto"
@@ -81,6 +87,13 @@ class TaggerConfig:
             raise ConfigError("begin_frames must be 1 or more and begin between 0 and 1")
         if self.delay < 0 or self.delay >= self.chunk:
             raise ConfigError("delay must be 0 or more and shorter than a chunk")
+        try:
+            self.occlusion()
+        except ValueError as e:
+            raise ConfigError(str(e)) from e
+
+    def occlusion(self) -> Occlusion:
+        return Occlusion(self.hand_miss, self.one_hand, self.edge_cut)
 
     def to_dict(self) -> dict[str, Any]:
         return {**asdict(self), "stretch": list(self.stretch), "slow_fps": list(self.slow_fps)}
@@ -523,6 +536,11 @@ def fit_tagger(
             clip = clip[(np.floor(np.arange(len(clip)) / step) * step).astype(np.int64)]
         if rng.integers(2):
             clip = features.mirror(clip)
+        frame = features.shoulder_frame(clip) if cfg.occlusion() else None
+        if frame is not None:
+            # Either hand may be the one a signer leaves out: the mirroring above already
+            # shows every signer both ways round.
+            occlude(clip, cfg.occlusion(), rng, "left", frame[0], frame[1])
         angle = math.radians(rng.uniform(-cfg.rotate_deg, cfg.rotate_deg))
         turn = np.array(
             [[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]], np.float32
