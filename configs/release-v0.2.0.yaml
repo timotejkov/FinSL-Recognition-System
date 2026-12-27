@@ -1,0 +1,26 @@
+# The training settings of the sign classifier of release v0.2.0, read by
+# `finsl model fit --train-config`. They are those of cv.yaml with three recording pairs held
+# out for choosing the epoch, the settings of the machine that trained the release (Apple
+# GPU, two loading processes, one thread) and `one_hand`: in 30% of the training views the
+# weaker hand is missing, in half of them with its arm at rest (see README, step 6).
+epochs: 60
+val_groups: 3
+val_every: 5
+batch_size: 64
+lr: 0.001
+weight_decay: 0.05
+warmup_epochs: 3
+label_smoothing: 0.1
+device: mps  # auto picks CUDA, then Apple MPS, then CPU
+workers: 2
+threads: 1
+one_hand: 0.3
+net:
+  dim: 192
+  blocks: 3
+  heads: 4
+  ff_mult: 2
+  kernel: 7
+  dropout: 0.2
+  head_dropout: 0.3
+  max_len: 48

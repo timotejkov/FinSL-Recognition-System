@@ -8,7 +8,7 @@ The repository holds the recognition core: the tools that prepare the data, the 
 
 ## Status
 
-First release: [v0.1.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0), with trained models for 192 signs made one at a time; see [Quick start](#quick-start). On public videos from sources outside the training data they come close to the accuracy target (on the same videos their settings were chosen on, so these figures are likely somewhat high), but they have not yet been tested against it with fluent signers at a camera, which needs at least three ([#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119)). To train your own, use the sources listed under [Data](#data).
+Current release: [v0.2.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.2.0), with trained models for 192 signs made one at a time; see [Quick start](#quick-start). Against the first release, v0.1.0, it was trained on material with compound parts and mislabelled dictionary videos left out, and with one hand removed from part of the training examples, so that it answers more two-handed signs made with one hand; on unchanged public videos the two releases do not differ measurably, and v0.2.0 answers somewhat more signs it never learnt ([Results so far](#results-so-far)). On public videos from sources outside the training data the models come close to the accuracy target (on the same videos their settings were chosen on, so these figures are likely somewhat high), but they have not yet been tested against it with fluent signers at a camera, which needs at least three ([#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119)). To train your own, use the sources listed under [Data](#data).
 
 | Part | State |
 | --- | --- |
@@ -34,7 +34,7 @@ You need Python 3.10, 3.11 or 3.12 on Linux, macOS or Windows. On Linux, also in
 1. Install the package and fetch the MediaPipe landmark model:
 
    ```bash
-   git clone --branch v0.1.0 https://github.com/timotejkov/FinSL-Recognition-System.git
+   git clone --branch v0.2.0 https://github.com/timotejkov/FinSL-Recognition-System.git
    cd FinSL-Recognition-System
    python -m venv .venv
    source .venv/bin/activate          # on Windows: .venv\Scripts\activate
@@ -44,7 +44,7 @@ You need Python 3.10, 3.11 or 3.12 on Linux, macOS or Windows. On Linux, also in
 
    `finsl --version` should now print a version number.
 
-2. Download the four `.pt` files from the [release v0.1.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0) into one folder. `SHA256SUMS.txt` there lets you check them. Read the licence note below before you use them.
+2. Download the four `.pt` files from the [release v0.2.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.2.0) into one folder. `SHA256SUMS.txt` there lets you check them. Read the licence note below before you use them.
 
 3. Start the demo from that folder:
 
@@ -114,20 +114,21 @@ The full method is in [docs/evaluation.md](docs/evaluation.md).
 
 ## Results so far
 
-**The released models**, with the settings of [Using it from your own program](#using-it-from-your-own-program), on 205 single-sign recordings from sources outside the training data (the archived Suvi dictionary, the Kipo corpus lexicon of Suomen Signbank and SignWiki Suomi), listening for 30 signs at a time:
+**The released models** (v0.2.0), with the settings of [Using it from your own program](#using-it-from-your-own-program), on 205 single-sign recordings from sources outside the training data (the archived Suvi dictionary, the Kipo corpus lexicon of Suomen Signbank and SignWiki Suomi), listening for 30 signs at a time. Brackets are 95% intervals:
 
-| | Share |
-| --- | --- |
-| Listened signs that get an answer | 87.8% |
-| Answers that are right | 95.5% |
-| Other signs of the vocabulary that get an answer | 3.5% |
-| Signs the models were never trained on that get an answer | about 10% |
+| | v0.2.0 | v0.1.0 |
+| --- | --- | --- |
+| Listened signs that get an answer | 88.0% (80.8 to 94.0) | 87.8% |
+| Answers that are right | 96.0% (91.4 to 99.0) | 95.5% |
+| Other signs of the vocabulary that get an answer | 3.3% (1.8 to 5.1) | 3.5% |
+| Signs the models were never trained on that get an answer | 11.9% (10.8 to 13.2) | 9.7% |
+| Two-handed signs made with one hand, answered and right (simulated) | 69.7% | 57.6% |
 
-These figures were corrected on 2026-12-27. Until then this table gave 89%, 96% and 3% for 259 videos, of which 54 were second copies of recordings already in the set ([#180](https://github.com/timotejkov/FinSL-Recognition-System/issues/180)); each recording now counts once.
+On the first three rows the two releases do not differ measurably. v0.2.0 answers more two-handed signs made with one hand (12.1 points, 95% interval 3.8 to 20.4) and more signs it never learnt (2.2 points, 1.0 to 3.4). One-handed signing was simulated: the weaker hand's points were removed from 140 public recordings of two-handed signs and that arm was placed at rest. No one-handed signer was recorded.
 
-The settings were chosen on these same videos, so the figures are likely somewhat high; the intervals and the per-source figures are in [docs/evaluation.md](docs/evaluation.md#the-released-models).
+The settings were chosen on these same videos, so the figures are likely somewhat high; the per-source figures and the comparisons are in [docs/evaluation.md](docs/evaluation.md#the-released-models).
 
-**Forms of a sign.** A label of the models covers every form that Suomen Signbank files under one entry, and a model learns a form only if its training material shows it ([#74](https://github.com/timotejkov/FinSL-Recognition-System/issues/74)). In a first check the released models answered 93% of the listened signs, with 99% of the answers right, on the 165 test recordings that show a form with a dictionary video in training. On the 34 recordings that show another form they answered 56%, with 59% of the answers right. The second group is small and the forms were judged by one person, so the size of the drop is uncertain; see [docs/evaluation.md](docs/evaluation.md#forms-of-a-sign).
+**Forms of a sign.** A label of the models covers every form that Suomen Signbank files under one entry, and a model learns a form only if its training material shows it ([#74](https://github.com/timotejkov/FinSL-Recognition-System/issues/74)). In a first check the released models answered 92.5% of the listened signs, with 99.4% of the answers right, on the 165 test recordings that show a form with a dictionary video in training. On the 34 recordings that show another form they answered 62.1%, with 66.7% of the answers right. The second group is small and the forms were judged by one person, so the size of the drop is uncertain; see [docs/evaluation.md](docs/evaluation.md#forms-of-a-sign).
 
 These are figures on public videos, not the test of the accuracy target, which is made with fluent signers at a camera ([#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119)). The target is an answer for at least 90% of the signs with at least 95% of the answers right and at most 5% of other signs answered.
 
@@ -202,20 +203,20 @@ finsl model fit --store work/store-corpus --audit data/reports/audit.json \
 
 The first command turns the landmarks of every token into features and packs them into one folder, so that training does not have to read the cache again. The second trains a classifier for the 30 most frequent candidate signs and saves it as `work/model/model.pt`. Training settings are in [`configs/cv.yaml`](configs/cv.yaml).
 
-**How the released models were trained.** The models of release v0.1.0 were trained with more data and options than the command above:
+**How the released models were trained.** The models of release v0.2.0 were trained with more data and options than the command above:
 
 ```bash
-finsl model fit --store work/store-corpus --audit data/reports/audit.json \
-  --vocabulary-size 209 --train-config configs/cv.yaml --lr 0.001 --epochs 60 \
+finsl model fit --store work/clean/store-corpus --audit data/reports/audit.json \
+  --vocabulary-size 209 --train-config configs/release-v0.2.0.yaml --lr 0.001 --epochs 60 \
   --backbone work/pretrain/backbone.pt \
-  --dictionary-store work/store-dictionary --dictionary-repeat 10 \
+  --dictionary-store work/clean/store-dictionary --dictionary-repeat 10 \
   --background 3 --background-store work/store-background --other-signs-only \
   --aux-store work/store-aslcitizen --seed 0 --out work/model-seed0
 ```
 
-`--backbone` starts from a network pretrained with `finsl model pretrain`. `--dictionary-store` adds dictionary videos of the vocabulary and `--dictionary-repeat` shows each of them ten times an epoch. `--background` trains a "no sign" class, here on whole signs outside the vocabulary and on the items of `--background-store`. `--aux-store` adds a second training task: a store of labelled single signs, built with `finsl model store dictionary` and typically of another sign language (ASL Citizen for the release). Its clips are trained on in the same batches through an output layer of their own, which is dropped when the model is saved, so the saved file is the same kind of model as without the option. The release holds three such models, trained with seeds 0, 1 and 2.
+`--backbone` starts from a network pretrained with `finsl model pretrain`. `--dictionary-store` adds dictionary videos of the vocabulary and `--dictionary-repeat` shows each of them ten times an epoch. `--background` trains a "no sign" class, here on whole signs outside the vocabulary and on the items of `--background-store`. `--aux-store` adds a second training task: a store of labelled single signs, built with `finsl model store dictionary` and typically of another sign language (ASL Citizen for the release). Its clips are trained on in the same batches through an output layer of their own, which is dropped when the model is saved, so the saved file is the same kind of model as without the option. The stores under `work/clean` are those of the next paragraph, and [`configs/release-v0.2.0.yaml`](configs/release-v0.2.0.yaml) sets `one_hand`, described under "Points a webcam loses" below. The release holds three such models, trained with seeds 0, 1 and 2.
 
-The code state that produced the released files was not kept. A model trained with this command follows the same procedure but will not equal the released files.
+The release's files were trained at commit `78a3143`, kept as tag [`training-code-v0.2.0`](https://github.com/timotejkov/FinSL-Recognition-System/tree/training-code-v0.2.0); the code of the release differs from it by one check of a setting the release does not use. On the machine that trained them, a second training of the same recipe and seed gave the same file byte for byte; other hardware was not tested and may give different weights. The models of v0.1.0 used the same command with the full stores and [`configs/cv.yaml`](configs/cv.yaml); its model card says how far they can be rebuilt.
 
 **Leaving out clips that do not show the sign.** Two kinds of clip carry a sign's name without being an example of it. A corpus token can be one part of a compound: the annotators mark compounds with `@y` on the signer's notes tier, and a part is often shortened or fused with its neighbour. A dictionary entry can hold a video that shows another sign. This script writes copies of the two stores without them:
 
@@ -250,7 +251,7 @@ finsl demo --model work/model/model.pt --tagger work/tagger/tagger.pt
 
 The first command stores whole recordings with the positions of their tokens, which is what the tagger learns from. Continuous signing is under development and makes more mistakes than signing one sign at a time. When you sign one sign at a time with a pause in between, add `--single-signs`: a sign is then never split, and it ends after 0.6 s without signing.
 
-Dictionary and corpus videos show both hands, the head and the space in front of the chest. A webcam often does not. Both trainings can therefore remove points as a webcam loses them: a hand missed for a few frames at a time (`hand_miss`, the largest share of frames), one hand missing throughout, as when a two-handed sign is made with one hand (`one_hand`, the share of examples), and a picture that ends above the waist or below the forehead (`edge_cut`, the share of examples). All three are off unless set: in the file given to `finsl model fit --train-config`, and as `--hand-miss`, `--one-hand` and `--edge-cut` of `finsl model tagger`. The code is in [`occlusion.py`](src/finsl/model/occlusion.py). On public recordings with one hand removed and its arm at rest, a classifier trained with `one_hand` 0.3 answered more two-handed signs correctly and did not differ on unchanged recordings, but it also answered more signs it had never learnt; the measurements are in [issue 184](https://github.com/timotejkov/FinSL-Recognition-System/issues/184).
+**Points a webcam loses.** Dictionary and corpus videos show both hands, the head and the space in front of the chest. A webcam often does not. Both trainings can therefore remove points as a webcam loses them: a hand missed for a few frames at a time (`hand_miss`, the largest share of frames), one hand missing throughout, as when a two-handed sign is made with one hand (`one_hand`, the share of examples), and a picture that ends above the waist or below the forehead (`edge_cut`, the share of examples). All three are off unless set: in the file given to `finsl model fit --train-config`, and as `--hand-miss`, `--one-hand` and `--edge-cut` of `finsl model tagger`. The code is in [`occlusion.py`](src/finsl/model/occlusion.py). The models of release v0.2.0 are trained with `one_hand` 0.3: on public recordings with one hand removed and its arm at rest they answered more two-handed signs correctly than the same models trained without it and did not differ on unchanged recordings, but they also answered more signs they had never learnt ([docs/evaluation.md](docs/evaluation.md#the-released-models)). The other two settings are not used by a release; what was measured for them is in [issue 184](https://github.com/timotejkov/FinSL-Recognition-System/issues/184).
 
 The sign finder takes a frame for part of a sign when its probability of a sign is above 0.5. It is less sure of a sign when the hands leave the picture at the bottom, which the recordings it learnt from never show. Framing comes first: keep both hands in the picture, also at rest. For signs it still misses, lower the line with `--min-signing 0.3`. On 259 dictionary videos of people outside the training data, the videos in which no sign was found fell from 19 to 2 with that value. It has a cost: on 101 minutes of footage without signing the finder cut 1,246 movements instead of 1,134, although the answers shown stayed at 29, and signs the model does not know were answered in 7.9% of videos instead of 7.5% (#164). The release's settings use 0.3, chosen on those videos; the default stays at 0.5 until the value has been measured on webcam recordings of new signers.
 
@@ -276,7 +277,7 @@ The package gives your program a result for every sign a person makes, with a pa
            print(best["sign"], best["p"])
    ```
 
-3. With the models of the [release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0), these are the settings it was measured with:
+3. With the models of the [release](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.2.0), these are the settings it was measured with:
 
    ```python
    rec = Recognizer.load(

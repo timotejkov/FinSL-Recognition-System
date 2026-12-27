@@ -3,8 +3,8 @@ message: "If you use this software, please cite it as below."
 title: "FinSL Recognition System"
 type: software
 # On a release, set version to the package version and date-released to the release date.
-version: "0.1.0"
-date-released: "2026-12-16"
+version: "0.2.0"
+date-released: "2026-12-28"
 license: Apache-2.0
 repository-code: "https://github.com/timotejkov/FinSL-Recognition-System"
 authors:
