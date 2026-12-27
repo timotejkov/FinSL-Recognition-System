@@ -206,6 +206,17 @@ def test_pictures_go_through_the_landmark_backend(files: tuple[Path, Path, Store
     assert len(seen) == 1 and seen[0]["segment"]["end_ms"] <= 59 * 40
 
 
+def test_landmark_settings_not_given_keep_their_defaults(files: tuple[Path, Path, Store]) -> None:
+    from finsl.config import DEFAULTS
+
+    model_path, tagger_path, _ = files
+    # What the landmark backend reads when it is built for a video or the camera.
+    assert Recognizer.load([model_path], tagger_path)._landmarks == DEFAULTS["landmarks"]
+    rec = Recognizer.load([model_path], tagger_path, landmarks={"swap_hands": True})
+    assert rec._landmarks == {**DEFAULTS["landmarks"], "swap_hands": True}
+    assert DEFAULTS["landmarks"]["swap_hands"] is False  # the defaults are not changed
+
+
 def test_the_recogniser_refuses_what_it_cannot_use(files: tuple[Path, Path, Store]) -> None:
     model_path, tagger_path, _ = files
     rec = Recognizer.load([model_path], tagger_path)
