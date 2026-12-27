@@ -33,6 +33,7 @@ from typing import Any
 import numpy as np
 
 from . import __version__
+from .config import DEFAULTS
 from .data.glosses import sign_name
 from .errors import ConfigError, InputMissingError
 from .io_utils import sha256_file
@@ -94,7 +95,7 @@ class Recognizer:
         candidates: The most candidates a result lists.
         model_id: Written into every result to say which files the model came from.
         landmarks: Settings for the landmark backend that :meth:`stream` and
-            :meth:`recognize_video` use.
+            :meth:`recognize_video` use. Those not given keep their defaults.
     """
 
     def __init__(
@@ -135,7 +136,7 @@ class Recognizer:
         self.strict_lead = strict_lead
         self.min_signing = min_signing
         self.candidates, self.model_id = candidates, model_id
-        self._landmarks = landmarks or {}
+        self._landmarks = {**DEFAULTS["landmarks"], **(landmarks or {})}
         self._backend: Any = None
         self._sign_of = sign_numbers(model.glosses)
         self.listen_for(vocabulary)
