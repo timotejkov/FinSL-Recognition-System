@@ -55,6 +55,56 @@ The corpus figures are recorded in [#14](https://github.com/timotejkov/FinSL-Rec
 
 ### The released models
 
+#### Release v0.2.0
+
+The [release v0.2.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.2.0) holds three sign classifiers trained with the recipe of v0.1.0 on the training material with compound parts and mislabelled dictionary videos left out ([#182](https://github.com/timotejkov/FinSL-Recognition-System/issues/182)) and with `one_hand: 0.3`: in 30% of the training views the weaker hand is missing, in half of them with its arm at rest ([#184](https://github.com/timotejkov/FinSL-Recognition-System/issues/184)). The sign finder is the file of v0.1.0, and the settings are those of v0.1.0: `vocabulary=30, min_confidence=0.3, strict=True, strict_lead=2, min_signing=0.3`. They were chosen on the public videos below, so the figures are likely somewhat high.
+
+On the 205 recordings described under v0.1.0 below, listening for the first 30 signs and for 20 random sets of 30, with 95% intervals from resampling the signs with all their recordings:
+
+| Source | Recordings | Listened signs answered | Answers right | Answered and right | Other vocabulary signs answered |
+| --- | --- | --- | --- | --- | --- |
+| All | 205 | 88.0% (80.8 to 94.0) | 96.0% (91.4 to 99.0) | 84.5% (75.7 to 92.0) | 3.3% (1.8 to 5.1) |
+| Suvi | 105 | 89.6% (82.7 to 95.3) | 99.7% (99.0 to 100) | 89.3% (82.2 to 95.2) | 2.0% (0.8 to 3.4) |
+| Kipo | 68 | 85.6% (75.4 to 94.9) | 88.6% (73.4 to 97.7) | 75.8% (56.3 to 91.7) | 5.4% (1.7 to 9.7) |
+| SignWiki Suomi | 32 | 87.4% (67.1 to 100) | 97.9% (93.5 to 100) | 85.6% (65.7 to 100) | 3.4% (0.5 to 6.8) |
+
+Signs the models were never trained on get one of the 30 signs as an answer in 12.7% (10.7 to 14.7) of 1,112 Suvi videos, 8.9% (7.2 to 10.7) of 979 SignWiki videos and 15.0% (12.5 to 17.8) of 698 dictionary videos held apart; 11.9% (10.8 to 13.2) of the 2,789 together. On 101 minutes of people talking and gesturing without signing, 32 movements got an answer.
+
+**Against v0.1.0**, with the same sign finder and settings, as paired differences with 95% intervals:
+
+| Measure | v0.2.0 | v0.1.0 | Difference | Sample |
+| --- | --- | --- | --- | --- |
+| Listened signs answered and right | 84.5% | 83.9% | +0.6 (-6.4 to 6.6) | 205 recordings |
+| Answers right | 96.0% | 95.5% | +0.5 (-0.6 to 1.6) | 205 recordings |
+| Listened signs answered | 88.0% | 87.8% | +0.1 (-6.8 to 6.1) | 205 recordings |
+| Other vocabulary signs answered | 3.3% | 3.5% | -0.1 (-1.2 to 1.0) | 205 recordings |
+| Two-handed signs with one hand removed and its arm at rest, answered and right | 69.7% | 57.6% | +12.1 (3.8 to 20.4) | 140 recordings |
+| Never-learnt signs answered | 11.9% | 9.7% | +2.2 (1.0 to 3.4) | 2,789 videos |
+| Answers on footage without signing | 32 | 33 | -1 (-10 to 8) | 101 minutes in 1,476 stretches |
+
+The 205 recordings cannot show a difference smaller than about six points on the first row. The two differences whose intervals exclude zero are the gain on one-handed signing and the cost on never-learnt signs.
+
+**What `one_hand` does**, measured against the same recipe, code and seeds without it. That control is not a second run that happens to be close: trained again, it gave files identical byte for byte to models trained a day earlier, so the differences below come from the setting alone.
+
+| Measure | With `one_hand` 0.3 | Without | Difference | Sample |
+| --- | --- | --- | --- | --- |
+| Two-handed signs with one hand removed and its arm at rest, answered and right | 69.7% | 56.9% | +12.8 (3.5 to 22.0) | 140 recordings |
+| Listened signs answered and right, unchanged recordings | 84.5% | 82.2% | +2.3 (-2.3 to 6.9) | 205 recordings |
+| Never-learnt signs answered | 11.9% | 9.4% | +2.5 (1.4 to 3.7) | 2,789 videos |
+| Answers on footage without signing | 32 | 29 | +3 (-5 to 11) | 101 minutes in 1,476 stretches |
+
+Other simulated conditions, v0.2.0 against v0.1.0, answered and right: the weaker hand not detected while its arm still moves, 78.1% against 72.7% (+5.4, -1.8 to 12.1, 140 recordings); a picture that ends 0.6 shoulder widths above the shoulders, 66.4% against 64.6% (+1.7, -2.2 to 5.8); a hand not detected in 20% of the frames, 76.3% against 75.8% (+0.5, -4.4 to 4.7); a left-handed signer using one hand with the other arm at rest, 68.8% against 57.1% (+11.7, 3.1 to 20.2, 140 recordings).
+
+Read this with care:
+
+- **One-handed signing is simulated.** The weaker hand's points are removed from public recordings of two-handed signs and that arm's elbow and wrist are placed at rest. No one-handed signer was recorded, and the comparison with really cropped video in [#184](https://github.com/timotejkov/FinSL-Recognition-System/issues/184) covers picture edges only.
+- **The cost is real on this material.** Training with a hand removed makes the models answer more signs they never learnt. Why is not known ([#184](https://github.com/timotejkov/FinSL-Recognition-System/issues/184)).
+- **The same videos again.** The settings and many earlier choices were made on these 205 recordings.
+- **Seeds.** Each release is three models with seeds 0, 1 and 2 used together. How much another set of seeds would differ is not measured.
+- **Forms.** On the 165 recordings of a form with a dictionary video in training v0.2.0 answers 92.5% of the listened signs with 99.4% of the answers right; on the 34 recordings of another form 62.1% (45.0 to 79.1) with 66.7% (33.3 to 95.6) right. See [Forms of a sign](#forms-of-a-sign), whose table is for v0.1.0.
+
+#### Release v0.1.0
+
 The [release v0.1.0](https://github.com/timotejkov/FinSL-Recognition-System/releases/tag/v0.1.0) holds the recipe 2 models of 2026-12-15 (the same files as that development pre-release) and is meant to be used with `vocabulary=30, min_confidence=0.3, strict=True, strict_lead=2, min_signing=0.3`. These settings were chosen on public videos only, each with its decision rule fixed before its result was read, and registered for the next test signers on [#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119). The fixed rules protect the choice, not the level: the figures below are measured on the same videos the settings were chosen on, so they are likely somewhat high. With `strict_lead=2`, the lower sign-finder line gives 6.8 points more of the listened signs answered and right (95% interval 2.5 to 12.3).
 
 | Settings, first 30 signs and 20 random sets of 30 | Listened signs answered | Answers right | Other vocabulary signs answered |
@@ -85,7 +135,7 @@ Suomen Signbank files several forms of a sign under one entry, and some entries 
 
 On 2026-12-26 one judge compared every test recording with the dictionary videos that carry the sign's own word. Of the 205 recordings, 165 show a form that has such a video in training and 34 show another form. For 15 of the 34 the judge saw the difference; the other 19 were placed by the form code in the name of the Kipo file, which matches no dictionary video. Six recordings are left out of the comparison: three that the judge found not to show the sign they are labelled with, and three whose sign has no dictionary video under its own word. All six still count in the tables above.
 
-The released models with the release's settings, listening for 30 signs at a time:
+The models of v0.1.0 with the release's settings, listening for 30 signs at a time:
 
 | Test recording shows | Recordings | Listened signs answered | Answers right |
 | --- | --- | --- | --- |
@@ -103,7 +153,7 @@ Read this with care:
 
 ### One live signer
 
-One fluent signer outside the training data made the signs at a camera, in two recordings with three rounds in all. These recordings are now used to find out why signs fail, so they no longer count for the accuracy target. With the release's settings 81 of the 99 prompts for the 30 signs got an answer, 78 of them right, and 1 of the 51 prompts for other signs. The recogniser listened only for the model's first 30 signs, with a confidence cut-off of 0.3. "Strict" means `strict=True` in `finsl.Recognizer`: a movement the model takes for a sign outside the 30 gets no answer.
+One fluent signer outside the training data made the signs at a camera, in two recordings with three rounds in all. These recordings are now used to find out why signs fail, so they no longer count for the accuracy target. With the models and settings of v0.1.0 81 of the 99 prompts for the 30 signs got an answer, 78 of them right, and 1 of the 51 prompts for other signs. The recogniser listened only for the model's first 30 signs, with a confidence cut-off of 0.3. "Strict" means `strict=True` in `finsl.Recognizer`: a movement the model takes for a sign outside the 30 gets no answer.
 
 Earlier readings of the same recordings, under the rules of their time:
 
