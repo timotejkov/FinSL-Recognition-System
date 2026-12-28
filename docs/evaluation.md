@@ -14,7 +14,7 @@ How the models are trained and tested, the results so far, and how to measure a 
 
 **Variations during training.** Each training example is changed slightly every time it is shown: start and end shifted, played faster or slower, scaled, stretched, rotated and moved a little, with some frames and occasionally a hand removed. This makes the model tolerant of different cameras and signing styles.
 
-**A second test on dictionary videos.** Corpus tokens are cut from fluent signing, while a user in front of a camera makes one sign at a time. Models are therefore also tested on dictionary videos of other signers that were kept out of training.
+**A second test on dictionary videos.** Corpus tokens are cut from fluent signing, while a user in front of a camera makes one sign at a time. Models are therefore also tested on dictionary videos that were kept out of training.
 
 **Pretraining.** The classifier can first be trained on the much larger American Sign Language dataset of the Google competition and then continued on FinSL. So far this has made no measurable difference.
 
@@ -67,6 +67,8 @@ On the 205 recordings described under v0.1.0 below, listening for the first 30 s
 | Suvi | 105 | 89.6% (82.7 to 95.3) | 99.7% (99.0 to 100) | 89.3% (82.2 to 95.2) | 2.0% (0.8 to 3.4) |
 | Kipo | 68 | 85.6% (75.4 to 94.9) | 88.6% (73.4 to 97.7) | 75.8% (56.3 to 91.7) | 5.4% (1.7 to 9.7) |
 | SignWiki Suomi | 32 | 87.4% (67.1 to 100) | 97.9% (93.5 to 100) | 85.6% (65.7 to 100) | 3.4% (0.5 to 6.8) |
+
+One of the 32 SignWiki recordings shows a signer of dictionary videos used in training ([#190](https://github.com/timotejkov/FinSL-Recognition-System/issues/190)). The figures above include it; the correction of 2026-12-29 under v0.1.0 below gives them without it.
 
 Signs the models were never trained on get one of the 30 signs as an answer in 12.7% (10.7 to 14.7) of 1,112 Suvi videos, 8.9% (7.2 to 10.7) of 979 SignWiki videos and 15.0% (12.5 to 17.8) of 698 dictionary videos held apart; 11.9% (10.8 to 13.2) of the 2,789 together. On 101 minutes of people talking and gesturing without signing, 32 movements got an answer.
 
@@ -127,7 +129,11 @@ The groups are small: for Kipo the 95% interval of the answers right is 69 to 97
 
 **Correction of 2026-12-27.** The set was first counted as 259 videos, 122 of them from Kipo. Of those, 54 are the same recordings as 54 of the Suvi videos ([#180](https://github.com/timotejkov/FinSL-Recognition-System/issues/180)). Each recording now counts once, as its Suvi file; which copy stays was fixed without looking at any model's answers. The figures published before the correction counted both copies and were 77.6%, 96.3% and 2.0% for the first row of the table, 80.8%, 96.2% and 2.5% for the second and 89.1%, 96.4% and 3.0% for the release, with a gain of the lower sign-finder line of 8.1 points (3.3 to 13.9). The registration on [#119](https://github.com/timotejkov/FinSL-Recognition-System/issues/119) quotes those earlier figures. Its rule for the lower line is also met on the 205 recordings. The models gave the two copies of a recording the same result in all 182 cases in which their sign was listened for.
 
-The test videos share no file and no dictionary entry with the training videos, and no test recording is a copy of a dictionary video used in training. The sources do not record who signs each video, so that the signers are not among the training signers rests on the sources being separate recordings, not on a check of each person. Signs the models were never trained on get one of the 30 signs as an answer in 10.5% of 1,112 Suvi videos, 7.9% of 979 SignWiki videos and 11.0% of 698 dictionary videos held apart. On 101 minutes of people talking and gesturing without signing, 33 movements got an answer. The reasons for the choices are in [#164](https://github.com/timotejkov/FinSL-Recognition-System/issues/164) and [#167](https://github.com/timotejkov/FinSL-Recognition-System/issues/167).
+**Correction of 2026-12-29.** One of the 32 SignWiki recordings shows a signer who also signs Suomen Signbank dictionary videos used in training ([#190](https://github.com/timotejkov/FinSL-Recognition-System/issues/190)). The figures of both releases on this page include it. Without it, on 204 recordings, v0.2.0 answers 87.9% of the listened signs instead of 88.0%, with 96.0% of the answers right as before, and answers 3.2% of the other vocabulary signs instead of 3.3%; v0.1.0 answers 87.9% instead of 87.8%, with 95.7% of the answers right instead of 95.5%, and 3.4% of the other vocabulary signs instead of 3.5%. The SignWiki rows rest on few recordings and move more: for v0.2.0 from 87.4%, 97.9% and 3.4% to 87.2%, 97.9% and 2.6%, and for v0.1.0 from 94.6%, 99.0% and 2.0% to 95.4%, 100% and 1.1%. These are point figures; the intervals were not computed again. From the next release on the recording is left out of the test set.
+
+The test videos share no file and no dictionary entry with the training videos, and no test recording is a copy of a dictionary video used in training. The sources do not record who signs each video. One test recording is known to show a signer of the training videos (see the correction of 2026-12-29 above); for the others, that the signers are not among the training signers rests on the sources being separate recordings, not on a check of each person.
+
+Signs the models were never trained on get one of the 30 signs as an answer in 10.5% of 1,112 Suvi videos, 7.9% of 979 SignWiki videos and 11.0% of 698 dictionary videos held apart. On 101 minutes of people talking and gesturing without signing, 33 movements got an answer. The reasons for the choices are in [#164](https://github.com/timotejkov/FinSL-Recognition-System/issues/164) and [#167](https://github.com/timotejkov/FinSL-Recognition-System/issues/167).
 
 ### Forms of a sign
 
