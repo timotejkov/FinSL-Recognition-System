@@ -1600,9 +1600,9 @@ def summarise(
     prior_hits = np.zeros(len(sizes))
     prior_total = np.zeros(len(sizes))
     for f in folds:
-        train_counts = per_fold.sum(0) - per_fold[f]
+        fold_counts = per_fold.sum(0) - per_fold[f]
         for j, n in enumerate(sizes):
-            top = np.argsort(-train_counts[:n], kind="stable")[:5]
+            top = np.argsort(-fold_counts[:n], kind="stable")[:5]
             prior_hits[j] += per_fold[f, top].sum()
             prior_total[j] += per_fold[f, :n].sum()
 
